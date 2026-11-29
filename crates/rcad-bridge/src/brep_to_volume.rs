@@ -93,11 +93,7 @@ impl VolumeMeshReport {
 /// The BRep must already carry face triangulations (see the module docs);
 /// the walk reads them and the mesher fills the closed shell they form.
 pub fn brep_to_volume_mesh(brep: &BRep, params: &MeshParams) -> Result<Mesh, BridgeError> {
-    let face_count = brep
-        .tshapes
-        .iter()
-        .filter(|t| matches!(t.as_ref(), TShape::Face(_)))
-        .count();
+    let face_count = crate::geometry_source::face_shapes(brep).len();
     if face_count == 0 {
         return Err(BridgeError::EmptyBoundary);
     }
@@ -221,11 +217,15 @@ mod tests {
         let roots: Vec<Shape> = {
             let guard = shared.read().unwrap();
             guard
-                .tshapes
+                .roots
                 .iter()
-                .enumerate()
-                .filter(|(_, t)| matches!(t.as_ref(), TShape::Solid(_) | TShape::Face(_)))
-                .map(|(i, t)| Shape::from_parts(t.clone(), i, 0, Orientation::Forward))
+                .filter(|s| {
+                    matches!(
+                        s.data.as_ref(),
+                        TShape::Solid(_) | TShape::Face(_)
+                    )
+                })
+                .cloned()
                 .collect()
         };
         for root in roots {
@@ -296,12 +296,9 @@ mod tests {
         let shared = Arc::new(RwLock::new(brep));
         let faces: Vec<Shape> = {
             let guard = shared.read().unwrap();
-            guard
-                .tshapes
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| matches!(t.as_ref(), TShape::Face(_)))
-                .map(|(i, t)| Shape::from_parts(t.clone(), i, 0, Orientation::Forward))
+            crate::geometry_source::face_shapes(&guard)
+                .into_iter()
+                .cloned()
                 .collect()
         };
         assert_eq!(faces.len(), 6, "the box has six faces");

@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 
 use glam::DVec3;
 use rcad_kernel::topo_shape::Shape;
-use rcad_kernel::topods::{BRep, Orientation, TShape};
+use rcad_kernel::topods::{BRep, TShape};
 use rcad_tess::b_rep_mesh::facade::IncrementalMesh;
 
 /// A unit box [0,1]^3 BRep tessellated through the open-source
@@ -14,21 +14,14 @@ use rcad_tess::b_rep_mesh::facade::IncrementalMesh;
 /// the mounting happens here.
 pub fn meshed_unit_box() -> Arc<RwLock<BRep>> {
     let brep = unit_box_brep();
-
-    // MakeBox leaves the solid TShape in the pool without keeping the root
-    // Shape handle; reconstruct the wrapper so the mesher's shape walk has a
-    // root (the facade's own tests wrap shapes the same way).
-    let solid_index = brep
-        .tshapes
+    // The solid root occurrence: make_box_brep records it (BRep::roots), so
+    // the mesher's shape walk reads the recorded handle directly.
+    let solid = brep
+        .roots
         .iter()
-        .position(|t| matches!(t.as_ref(), TShape::Solid(_)))
-        .expect("the box carries a solid TShape");
-    let solid = Shape::from_parts(
-        brep.tshapes[solid_index].clone(),
-        solid_index,
-        0,
-        Orientation::Forward,
-    );
+        .find(|s| matches!(s.data.as_ref(), TShape::Solid(_)))
+        .cloned()
+        .expect("the box carries a solid root");
 
     let shared: Arc<RwLock<BRep>> = Arc::new(RwLock::new(brep));
     // The `incmesh shape 0.1` DRAW mapping: linear deflection 0.1, not

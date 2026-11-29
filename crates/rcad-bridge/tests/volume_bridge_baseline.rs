@@ -104,11 +104,10 @@ fn tessellate(brep: &BRep, deflection: f64, angular_deflection: f64) -> Arc<RwLo
     let roots: Vec<Shape> = {
         let guard = shared.read().unwrap();
         guard
-            .tshapes
+            .roots
             .iter()
-            .enumerate()
-            .filter(|(_, t)| matches!(t.as_ref(), TShape::Solid(_)))
-            .map(|(i, t)| Shape::from_parts(t.clone(), i, 0, Orientation::Forward))
+            .filter(|s| matches!(s.data.as_ref(), TShape::Solid(_)))
+            .cloned()
             .collect()
     };
     for root in roots {

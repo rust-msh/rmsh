@@ -87,18 +87,18 @@ impl<'a> RcadGeometrySource<'a> {
     /// keep the nearest hit. `None` when no face carries a surface.
     fn nearest_face_hit(&self, query: DVec3) -> Option<FaceHit<'_>> {
         let mut best: Option<FaceHit> = None;
-        for ts in &self.brep.tshapes {
-            let TShape::Face(fd) = ts.as_ref() else {
+        for face in face_shapes(self.brep) {
+            let TShape::Face(fd) = &*face.data else {
                 continue;
             };
-            let Some(surface) = fd.surface.as_ref() else {
+            let Some(surface) = fd.surface.as_deref() else {
                 continue;
             };
             let location = self.brep.get_location(fd.surface_location);
             let local_query = location.inverse().transform_point3(query);
             let proj = closest_point_on_surface(surface, local_query);
             let is_better = match &best {
-                // Strict `<` keeps the FIRST face on exact ties (pool order).
+                // Strict `<` keeps the FIRST face on exact ties (walk order).
                 None => true,
                 Some(b) => proj.distance < b.distance,
             };
@@ -114,6 +114,67 @@ impl<'a> RcadGeometrySource<'a> {
         }
         best
     }
+}
+
+/// Every distinct face TShape of the roots tree (`TopExp_Explorer(S,
+/// TopAbs_FACE)` over the recorded shapes), one entry per face, borrowed
+/// from `brep`.
+pub(crate) fn face_shapes(brep: &BRep) -> Vec<&rcad_kernel::topods::Shape> {
+    fn descend<'s>(
+        s: &'s rcad_kernel::topods::Shape,
+        seen: &mut std::collections::HashSet<u64>,
+        out: &mut Vec<&'s rcad_kernel::topods::Shape>,
+    ) {
+        if !seen.insert(s.ptr_id()) {
+            return;
+        }
+        if matches!(&*s.data, TShape::Face(_)) {
+            out.push(s);
+        }
+        match &*s.data {
+            TShape::Compound(c) | TShape::CompSolid(c) => {
+                for x in c {
+                    descend(x, seen, out);
+                }
+            }
+            TShape::Solid(sd) => {
+                for x in &sd.my_shapes {
+                    descend(x, seen, out);
+                }
+            }
+            TShape::Shell(sh) => {
+                for x in &sh.my_shapes {
+                    descend(x, seen, out);
+                }
+            }
+            TShape::Face(fd) => {
+                for x in &fd.my_shapes {
+                    descend(x, seen, out);
+                }
+            }
+            TShape::Wire(w) => {
+                for x in &w.my_shapes {
+                    descend(x, seen, out);
+                }
+            }
+            TShape::Edge(e) => {
+                for x in &e.my_shapes {
+                    descend(x, seen, out);
+                }
+            }
+            TShape::Vertex(v) => {
+                for x in &v.my_shapes {
+                    descend(x, seen, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in &brep.roots {
+        descend(root, &mut seen, &mut out);
+    }
+    out
 }
 
 impl GeometrySource for RcadGeometrySource<'_> {
