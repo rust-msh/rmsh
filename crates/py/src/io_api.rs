@@ -224,7 +224,7 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
         "step" | "stp" => {
             // v1: exactly one CAD solid is exportable (a multi-solid model
             // needs an assembly writer).
-            let solids: Vec<&rcad_kernel::BRep> = model
+            let solids: Vec<&rcad_brep::topods::BRep> = model
                 .shapes
                 .values()
                 .filter_map(|s| match s {

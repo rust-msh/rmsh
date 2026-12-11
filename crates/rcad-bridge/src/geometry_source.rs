@@ -47,9 +47,9 @@
 //!   test.
 
 use glam::DVec3;
-use rcad_kernel::base::geom_api::closest_point_on_surface;
-use rcad_kernel::base::geom_lprop::SLProps;
-use rcad_kernel::topods::{BRep, TShape};
+use rcad_kernel::geom_base::geom_api::closest_point_on_surface;
+use rcad_kernel::geom_base::geom_lprop::SLProps;
+use rcad_brep::topods::{BRep, TShape};
 use rmsh_algo::{GeometryHit, GeometrySource};
 
 /// Linear tolerance handed to the `SLProps` evaluations (the kernel's own
@@ -119,11 +119,11 @@ impl<'a> RcadGeometrySource<'a> {
 /// Every distinct face TShape of the roots tree (`TopExp_Explorer(S,
 /// TopAbs_FACE)` over the recorded shapes), one entry per face, borrowed
 /// from `brep`.
-pub(crate) fn face_shapes(brep: &BRep) -> Vec<&rcad_kernel::topods::Shape> {
+pub(crate) fn face_shapes(brep: &BRep) -> Vec<&rcad_brep::topods::Shape> {
     fn descend<'s>(
-        s: &'s rcad_kernel::topods::Shape,
+        s: &'s rcad_brep::topods::Shape,
         seen: &mut std::collections::HashSet<u64>,
-        out: &mut Vec<&'s rcad_kernel::topods::Shape>,
+        out: &mut Vec<&'s rcad_brep::topods::Shape>,
     ) {
         if !seen.insert(s.ptr_id()) {
             return;
@@ -296,7 +296,7 @@ mod tests {
     /// An empty BRep is a legal empty source: `None` twice.
     #[test]
     fn empty_brep_answers_none() {
-        let brep = rcad_kernel::BRep::new();
+        let brep = rcad_brep::topods::BRep::new();
         let source = super::RcadGeometrySource::new(&brep);
         assert_eq!(source.closest_hit(DVec3::ONE), None);
         assert_eq!(source.principal_curvatures(DVec3::ONE), None);

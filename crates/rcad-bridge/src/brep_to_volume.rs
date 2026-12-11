@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use rcad_kernel::topods::{BRep, TShape};
+use rcad_brep::topods::{BRep, TShape};
 use rmsh_algo::{Delaunay3D, MeshParams, Mesher3D, tet_quality_stats, TetQualityStats};
 use rmsh_model::{brep_surface_mesh, Element, ElementType, Mesh};
 use thiserror::Error;
@@ -202,8 +202,8 @@ mod tests {
     use super::*;
     use crate::test_support::meshed_unit_box;
     use glam::DVec3;
-    use rcad_kernel::topods::{Orientation, Shape};
-    use rcad_modeling::make_box_brep;
+    use rcad_brep::topods::{Orientation, Shape};
+    use rcad_algo::make_box_brep;
     use std::sync::{Arc, RwLock};
 
     fn unit_box_params() -> MeshParams {

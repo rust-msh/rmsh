@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 
 use crate::state::{with_current_model, OccShape};
 
-fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rcad_kernel::BRep> {
+fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rcad_brep::topods::BRep> {
     match model.shapes.get_mut(&tag) {
         Some(OccShape::BRep { brep, .. }) => Ok(brep),
         other => Err(PyValueError::new_err(format!(
@@ -23,7 +23,7 @@ fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rcad_k
     }
 }
 
-fn insert_brep(model: &mut crate::state::Model, dim: i32, brep: rcad_kernel::BRep) -> i32 {
+fn insert_brep(model: &mut crate::state::Model, dim: i32, brep: rcad_brep::topods::BRep) -> i32 {
     let tag = model.alloc_tag();
     model.shapes.insert(tag, OccShape::BRep { dim, brep });
     tag
@@ -45,7 +45,7 @@ pub fn model_occ_add_box(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let mut brep = rcad_modeling::prim::primapi::box_brep(dx, dy, dz).map_err(build_err)?;
+        let mut brep = rcad_algo::prim::primapi::box_brep(dx, dy, dz).map_err(build_err)?;
         brep.apply_transform(DAffine3::from_translation(DVec3::new(x, y, z)));
         Ok(match tag {
             -1 => insert_brep(model, 3, brep),
@@ -62,7 +62,7 @@ pub fn model_occ_add_box(
 pub fn model_occ_add_sphere(x: f64, y: f64, z: f64, r: f64, tag: i32) -> PyResult<i32> {
     with_current_model(|model| {
         let brep =
-            rcad_modeling::prim::primapi::sphere_brep(DVec3::new(x, y, z), r).map_err(build_err)?;
+            rcad_algo::prim::primapi::sphere_brep(DVec3::new(x, y, z), r).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_brep(model, 3, brep),
             t => {
@@ -86,7 +86,7 @@ pub fn model_occ_add_cylinder(
         if height <= 0.0 {
             return Err(PyValueError::new_err("cylinder axis vector is zero"));
         }
-        let brep = rcad_modeling::prim::primapi::cylinder_brep(
+        let brep = rcad_algo::prim::primapi::cylinder_brep(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -115,7 +115,7 @@ pub fn model_occ_add_cone(
         if height <= 0.0 {
             return Err(PyValueError::new_err("cone axis vector is zero"));
         }
-        let brep = rcad_modeling::prim::primapi::cone_brep(
+        let brep = rcad_algo::prim::primapi::cone_brep(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -146,7 +146,7 @@ pub fn model_occ_add_torus(
         if axis.length() <= 0.0 {
             return Err(PyValueError::new_err("torus axis vector is zero"));
         }
-        let brep = rcad_modeling::prim::primapi::torus_brep(
+        let brep = rcad_algo::prim::primapi::torus_brep(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -170,7 +170,7 @@ pub fn model_occ_add_rectangle(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let brep = rcad_modeling::prim::primapi::make_planar_rect_brep(
+        let brep = rcad_algo::prim::primapi::make_planar_rect_brep(
             DVec3::new(x, y, z),
             DVec3::X,
             DVec3::Y,
@@ -204,7 +204,7 @@ pub fn model_occ_add_disk(xc: f64, yc: f64, zc: f64, rx: f64, ry: f64, tag: i32)
                 DVec3::new(xc + rx * t.cos(), yc + ry * t.sin(), zc)
             })
             .collect();
-        let brep = rcad_modeling::prim::primapi::make_planar_polygon_brep(
+        let brep = rcad_algo::prim::primapi::make_planar_polygon_brep(
             DVec3::new(xc, yc, zc),
             DVec3::Z,
             &outer,
@@ -352,7 +352,7 @@ pub fn model_occ_add_plane_surface(wire_tags: Vec<i32>, tag: i32) -> PyResult<i3
         }
         let origin = pts[0];
         let normal = (pts[1] - origin).cross(pts[2] - origin).normalize_or_zero();
-        let brep = rcad_modeling::prim::primapi::make_planar_polygon_brep(origin, normal, &pts, &[])
+        let brep = rcad_algo::prim::primapi::make_planar_polygon_brep(origin, normal, &pts, &[])
             .map_err(build_err)?;
         Ok(match tag {
             -1 => insert_brep(model, 2, brep),
@@ -724,7 +724,7 @@ pub fn model_occ_import_shapes(
 #[pyfunction]
 pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
     with_current_model(|model| match model.shapes.get(&tag) {
-        Some(OccShape::BRep { brep, .. }) => Ok(rcad_kernel::volume(brep)),
+        Some(OccShape::BRep { brep, .. }) => Ok(rcad_algo::topalgo::brep_gprop::gprop_volume::volume(brep)),
         Some(_) => Ok(0.0),
         None => Err(PyValueError::new_err(format!("entity {tag} not found"))),
     })
@@ -734,9 +734,9 @@ pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
 pub fn model_occ_get_properties(tag: i32) -> PyResult<(f64, f64, f64, f64, f64)> {
     with_current_model(|model| match model.shapes.get(&tag) {
         Some(OccShape::BRep { brep, .. }) => {
-            let vol = rcad_kernel::volume(brep);
-            let area = rcad_kernel::surface_area(brep);
-            let c = rcad_kernel::centroid(brep);
+            let vol = rcad_algo::topalgo::brep_gprop::gprop_volume::volume(brep);
+            let area = rcad_algo::topalgo::brep_gprop::gprop_surface::surface_area(brep);
+            let c = rcad_algo::topalgo::brep_gprop::gprop_volume::centroid(brep);
             Ok((vol, area, c.x, c.y, c.z))
         }
         Some(_) => Ok((0.0, 0.0, 0.0, 0.0, 0.0)),
@@ -801,14 +801,14 @@ pub fn model_occ_heal_shapes(tag: i32, tolerance: f64) -> PyResult<()> {
 /// adapted from rcad-render's tessellate route (the pool is moved into the
 /// shared lock and taken back — face TShapes are Arc-shared, so the mounts
 /// stay consistent).
-fn triangulate_brep(brep: &mut rcad_kernel::BRep, deflection: f64) -> bool {
+fn triangulate_brep(brep: &mut rcad_brep::topods::BRep, deflection: f64) -> bool {
     let Some(root) = top_level_root(brep) else {
         return false;
     };
     let mut params = rcad_tess::i_mesh_tools::IMeshToolsParameters::default();
     params.deflection = deflection;
     params.deflection_interior = deflection;
-    let shared: Arc<RwLock<rcad_kernel::BRep>> =
+    let shared: Arc<RwLock<rcad_brep::topods::BRep>> =
         Arc::new(RwLock::new(std::mem::take(brep)));
     // The mesher's worker threads can panic on retired/degenerate face
     // data (observed: the boolean result's retired sphere-half faces). A
@@ -842,81 +842,12 @@ fn triangulate_brep(brep: &mut rcad_kernel::BRep, deflection: f64) -> bool {
 /// The unreferenced top-level shapes of the pool (a single one, or a
 /// compound of several) — the mesher's traversal root. Adapted from
 /// rcad-render tessellate's top_level_root.
-pub(crate) fn top_level_root(brep: &mut rcad_kernel::BRep) -> Option<rcad_kernel::topods::Shape> {
-    use rcad_kernel::topods::Shape;
-    if brep.tshapes.is_empty() {
-        return None;
-    }
-    let mut referenced = vec![false; brep.tshapes.len()];
-    for ts in &brep.tshapes {
-        for_each_child_shape(ts, &mut |child: &Shape| {
-            if child.index < referenced.len() {
-                referenced[child.index] = true;
-            }
-        });
-    }
-    let tops: Vec<Shape> = (0..brep.tshapes.len())
-        .filter(|&i| !referenced[i])
-        .map(|i| brep.shape_at(i))
-        .collect();
-    match tops.len() {
+pub(crate) fn top_level_root(brep: &mut rcad_brep::topods::BRep) -> Option<rcad_brep::topods::Shape> {
+    // The pool's roots carry the top-level occurrences directly.
+    match brep.roots.len() {
         0 => None,
-        1 => Some(tops.into_iter().next().expect("one top shape")),
-        _ => Some(brep.add_tcompound(tops)),
-    }
-}
-
-/// Visit the topological containment children of a TShape. Adapted from
-/// rcad-render tessellate (the pool layout lives in the kernel; render
-/// keeps its own walker local, and so does this binding).
-fn for_each_child_shape(the_ts: &rcad_kernel::topods::TShape, the_f: &mut dyn FnMut(&rcad_kernel::topods::Shape)) {
-    use rcad_kernel::topods::TShape;
-    match the_ts {
-        TShape::Vertex(_) => {}
-        TShape::Edge(a_ed) => {
-            the_f(&a_ed.first);
-            the_f(&a_ed.last);
-        }
-        TShape::Wire(a_wd) => {
-            for a_e in &a_wd.edges {
-                the_f(a_e);
-            }
-        }
-        TShape::Face(a_fd) => {
-            the_f(&a_fd.outer_wire);
-            for a_w in &a_fd.inner_wires {
-                the_f(a_w);
-            }
-            for a_v in &a_fd.internal_vertices {
-                the_f(a_v);
-            }
-        }
-        TShape::Shell(a_shd) => {
-            for a_face in &a_shd.faces {
-                the_f(a_face);
-            }
-        }
-        TShape::Solid(a_sd) => {
-            for a_s in &a_sd.shells {
-                the_f(a_s);
-            }
-            for a_v in &a_sd.internal_vertices {
-                the_f(a_v);
-            }
-            for a_e in &a_sd.internal_edges {
-                the_f(a_e);
-            }
-        }
-        TShape::Compound(a_cd) => {
-            for a_s in a_cd.iter() {
-                the_f(a_s);
-            }
-        }
-        TShape::CompSolid(a_cd) => {
-            for a_s in a_cd.iter() {
-                the_f(a_s);
-            }
-        }
+        1 => Some(brep.roots[0].clone()),
+        _ => Some(brep.add_tcompound(brep.roots.clone())),
     }
 }
 

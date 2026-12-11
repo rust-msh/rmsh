@@ -11,6 +11,7 @@ rmsh-algo = { workspace = true }
 # single import path.
 rmsh-model = { workspace = true }
 rcad-kernel = { workspace = true }
+rcad-brep = { workspace = true }
 glam = { workspace = true }
 thiserror = { workspace = true }
 
@@ -18,7 +19,7 @@ thiserror = { workspace = true }
 # The geometry-source tests build their fixture with rcad-modeling; the
 # BRep -> Mesh consumability pins and the bridge tests mount triangulations
 # through rcad-tess and consume the rmsh-algo / rmsh-io crates.
-rcad-modeling = { workspace = true }
+rcad-algo = { workspace = true }
 rcad-tess = { workspace = true }
 rmsh-io = { workspace = true }
 # The tracked volume-bridge baseline is a JSON corpus read (and re-blessed)

@@ -35,9 +35,9 @@
 use std::sync::{Arc, RwLock};
 
 use glam::DVec3;
-use rcad_kernel::topo_shape::Shape;
-use rcad_kernel::topods::{BRep, Orientation, TShape};
-use rcad_modeling::{make_box_brep, make_cylinder_brep, make_sphere_brep};
+use rcad_brep::topo_shape::Shape;
+use rcad_brep::topods::{BRep, Orientation, TShape};
+use rcad_algo::{make_box_brep, make_cylinder_brep, make_sphere_brep};
 use rcad_tess::b_rep_mesh::facade::IncrementalMesh;
 use rmsh_algo::MeshParams;
 use rmsh_bridge::{VolumeMeshReport, brep_to_volume_mesh, inspect_volume_mesh};
