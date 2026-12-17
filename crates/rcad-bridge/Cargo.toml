@@ -10,17 +10,17 @@ rmsh-algo = { workspace = true }
 # walk, consumed here through the rmsh re-export so the mesh product keeps a
 # single import path.
 rmsh-model = { workspace = true }
-rcad-kernel = { workspace = true }
-rcad-brep = { workspace = true }
+rocct-kernel = { workspace = true }
+rocct-brep = { workspace = true }
 glam = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 # The geometry-source tests build their fixture with rcad-modeling; the
 # BRep -> Mesh consumability pins and the bridge tests mount triangulations
-# through rcad-tess and consume the rmsh-algo / rmsh-io crates.
-rcad-algo = { workspace = true }
-rcad-tess = { workspace = true }
+# through rocct-tess and consume the rmsh-algo / rmsh-io crates.
+rocct-algo = { workspace = true }
+rocct-tess = { workspace = true }
 rmsh-io = { workspace = true }
 # The tracked volume-bridge baseline is a JSON corpus read (and re-blessed)
 # by tests/volume_bridge_baseline.rs.

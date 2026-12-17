@@ -3,7 +3,7 @@
 //! The gmsh API is procedural with process-global state (`initialize`,
 //! `model.occ.addBox`, ...), so the bindings keep one global registry of
 //! named models behind a mutex. A [`Model`] carries the CAD entities
-//! created through `model.occ.*` (real `rcad_brep::topods::BRep` solids built
+//! created through `model.occ.*` (real `rocct_brep::topods::BRep` solids built
 //! by rcad-modeling primitives and the OCCT-aligned rcad-algo booleans),
 //! the synchronized [`rmsh_model::Mesh`], physical groups and the option
 //! overrides.
@@ -18,7 +18,7 @@ use pyo3::PyResult;
 /// One CAD entity of a model.
 pub enum OccShape {
     /// A real B-Rep solid or face (rcad kernel).
-    BRep { dim: i32, brep: rcad_brep::topods::BRep },
+    BRep { dim: i32, brep: rocct_brep::topods::BRep },
     /// A point entity (construction geometry; meshing ignores it).
     Point(DVec3),
     /// A line segment entity (construction geometry).

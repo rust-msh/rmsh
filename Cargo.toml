@@ -38,14 +38,14 @@ rmsh-renderer = { path = "crates/renderer" }
 
 # RCAD — the open-source rcad this project is built on, consumed from the
 # local monorepo checkout (the published standalone repo predates the
-# monorepo merge; the old rcad-algorithms package is now rcad-algo).
-rcad-kernel = { path = "../rcad/libs/rcad-kernel" }
-rcad-brep = { path = "../rcad/libs/rcad-brep" }
-rcad-algo = { path = "../rcad/libs/rcad-algo" }
-rcad-step = { path = "../rcad/libs/rcad-step" }
+# monorepo merge; the old rcad-algorithms package is now rocct-algo).
+rocct-kernel = { path = "../rocct/libs/rocct-kernel" }
+rocct-brep = { path = "../rocct/libs/rocct-brep" }
+rocct-algo = { path = "../rocct/libs/rocct-algo" }
+rocct-step = { path = "../rocct/libs/rocct-step" }
 rcad-render = { path = "../rcad/libs/rcad-render" }
 rcad-scene = { path = "../rcad/libs/rcad-scene" }
-rcad-tess = { path = "../rcad/libs/rcad-tess" }
+rocct-tess = { path = "../rocct/libs/rocct-tess" }
 rcad-mesh = { path = "../rcad/libs/rcad-mesh" }
 rcad-core = { path = "../rcad/libs/rcad-core" }
 

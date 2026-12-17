@@ -4,9 +4,9 @@
 use std::sync::{Arc, RwLock};
 
 use glam::DVec3;
-use rcad_brep::topo_shape::Shape;
-use rcad_brep::topods::{BRep, TShape};
-use rcad_tess::b_rep_mesh::facade::IncrementalMesh;
+use rocct_brep::topo_shape::Shape;
+use rocct_brep::topods::{BRep, TShape};
+use rocct_tess::b_rep_mesh::facade::IncrementalMesh;
 
 /// A unit box [0,1]^3 BRep tessellated through the open-source
 /// `IncrementalMesh` facade, returned shared because the mesher keeps its
@@ -36,6 +36,6 @@ pub fn meshed_unit_box() -> Arc<RwLock<BRep>> {
 /// A fresh (untessellated) unit box [0,1]^3 BRep for the geometry-source
 /// queries: they project onto the face surfaces and need no triangulation.
 pub fn unit_box_brep() -> BRep {
-    rcad_algo::make_box_brep(DVec3::ZERO, DVec3::X, DVec3::Y, 1.0, 1.0, 1.0)
+    rocct_algo::make_box_brep(DVec3::ZERO, DVec3::X, DVec3::Y, 1.0, 1.0, 1.0)
         .expect("the unit box builds")
 }

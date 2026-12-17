@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 
 use crate::state::{with_current_model, OccShape};
 
-fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rcad_brep::topods::BRep> {
+fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rocct_brep::topods::BRep> {
     match model.shapes.get_mut(&tag) {
         Some(OccShape::BRep { brep, .. }) => Ok(brep),
         other => Err(PyValueError::new_err(format!(
@@ -23,7 +23,7 @@ fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rcad_b
     }
 }
 
-fn insert_brep(model: &mut crate::state::Model, dim: i32, brep: rcad_brep::topods::BRep) -> i32 {
+fn insert_brep(model: &mut crate::state::Model, dim: i32, brep: rocct_brep::topods::BRep) -> i32 {
     let tag = model.alloc_tag();
     model.shapes.insert(tag, OccShape::BRep { dim, brep });
     tag
@@ -45,7 +45,7 @@ pub fn model_occ_add_box(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let mut brep = rcad_algo::prim::primapi::box_brep(dx, dy, dz).map_err(build_err)?;
+        let mut brep = rocct_algo::prim::primapi::box_brep(dx, dy, dz).map_err(build_err)?;
         brep.apply_transform(DAffine3::from_translation(DVec3::new(x, y, z)));
         Ok(match tag {
             -1 => insert_brep(model, 3, brep),
@@ -62,7 +62,7 @@ pub fn model_occ_add_box(
 pub fn model_occ_add_sphere(x: f64, y: f64, z: f64, r: f64, tag: i32) -> PyResult<i32> {
     with_current_model(|model| {
         let brep =
-            rcad_algo::prim::primapi::sphere_brep(DVec3::new(x, y, z), r).map_err(build_err)?;
+            rocct_algo::prim::primapi::sphere_brep(DVec3::new(x, y, z), r).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_brep(model, 3, brep),
             t => {
@@ -86,7 +86,7 @@ pub fn model_occ_add_cylinder(
         if height <= 0.0 {
             return Err(PyValueError::new_err("cylinder axis vector is zero"));
         }
-        let brep = rcad_algo::prim::primapi::cylinder_brep(
+        let brep = rocct_algo::prim::primapi::cylinder_brep(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -115,7 +115,7 @@ pub fn model_occ_add_cone(
         if height <= 0.0 {
             return Err(PyValueError::new_err("cone axis vector is zero"));
         }
-        let brep = rcad_algo::prim::primapi::cone_brep(
+        let brep = rocct_algo::prim::primapi::cone_brep(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -146,7 +146,7 @@ pub fn model_occ_add_torus(
         if axis.length() <= 0.0 {
             return Err(PyValueError::new_err("torus axis vector is zero"));
         }
-        let brep = rcad_algo::prim::primapi::torus_brep(
+        let brep = rocct_algo::prim::primapi::torus_brep(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -170,7 +170,7 @@ pub fn model_occ_add_rectangle(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let brep = rcad_algo::prim::primapi::make_planar_rect_brep(
+        let brep = rocct_algo::prim::primapi::make_planar_rect_brep(
             DVec3::new(x, y, z),
             DVec3::X,
             DVec3::Y,
@@ -204,7 +204,7 @@ pub fn model_occ_add_disk(xc: f64, yc: f64, zc: f64, rx: f64, ry: f64, tag: i32)
                 DVec3::new(xc + rx * t.cos(), yc + ry * t.sin(), zc)
             })
             .collect();
-        let brep = rcad_algo::prim::primapi::make_planar_polygon_brep(
+        let brep = rocct_algo::prim::primapi::make_planar_polygon_brep(
             DVec3::new(xc, yc, zc),
             DVec3::Z,
             &outer,
@@ -352,7 +352,7 @@ pub fn model_occ_add_plane_surface(wire_tags: Vec<i32>, tag: i32) -> PyResult<i3
         }
         let origin = pts[0];
         let normal = (pts[1] - origin).cross(pts[2] - origin).normalize_or_zero();
-        let brep = rcad_algo::prim::primapi::make_planar_polygon_brep(origin, normal, &pts, &[])
+        let brep = rocct_algo::prim::primapi::make_planar_polygon_brep(origin, normal, &pts, &[])
             .map_err(build_err)?;
         Ok(match tag {
             -1 => insert_brep(model, 2, brep),
@@ -431,8 +431,8 @@ fn fold_boolean(
             };
             current = match flavor {
                 // Within the object list, cut/intersect group with fuse.
-                BooleanFlavor::Cut | BooleanFlavor::Fuse => rcad_algo::fuse(&current, &next),
-                BooleanFlavor::Intersect => rcad_algo::common(&current, &next),
+                BooleanFlavor::Cut | BooleanFlavor::Fuse => rocct_algo::fuse(&current, &next),
+                BooleanFlavor::Intersect => rocct_algo::common(&current, &next),
             }
             .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e:?}")))?;
         }
@@ -446,9 +446,9 @@ fn fold_boolean(
                 }
             };
             current = match flavor {
-                BooleanFlavor::Cut => rcad_algo::cut(&current, &tool),
-                BooleanFlavor::Fuse => rcad_algo::fuse(&current, &tool),
-                BooleanFlavor::Intersect => rcad_algo::common(&current, &tool),
+                BooleanFlavor::Cut => rocct_algo::cut(&current, &tool),
+                BooleanFlavor::Fuse => rocct_algo::fuse(&current, &tool),
+                BooleanFlavor::Intersect => rocct_algo::common(&current, &tool),
             }
             .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e:?}")))?;
         }
@@ -712,7 +712,7 @@ pub fn model_occ_import_shapes(
 ) -> PyResult<Vec<(i32, i32)>> {
     let _ = (highest_dim_only, format);
     with_current_model(|model| {
-        let brep = rcad_step::StepReader::read_file(&file_name)
+        let brep = rocct_step::StepReader::read_file(&file_name)
             .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))?;
         let tag = insert_brep(model, 3, brep);
         Ok(vec![(3, tag)])
@@ -724,7 +724,7 @@ pub fn model_occ_import_shapes(
 #[pyfunction]
 pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
     with_current_model(|model| match model.shapes.get(&tag) {
-        Some(OccShape::BRep { brep, .. }) => Ok(rcad_algo::topalgo::brep_gprop::gprop_volume::volume(brep)),
+        Some(OccShape::BRep { brep, .. }) => Ok(rocct_algo::topalgo::brep_gprop::gprop_volume::volume(brep)),
         Some(_) => Ok(0.0),
         None => Err(PyValueError::new_err(format!("entity {tag} not found"))),
     })
@@ -734,9 +734,9 @@ pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
 pub fn model_occ_get_properties(tag: i32) -> PyResult<(f64, f64, f64, f64, f64)> {
     with_current_model(|model| match model.shapes.get(&tag) {
         Some(OccShape::BRep { brep, .. }) => {
-            let vol = rcad_algo::topalgo::brep_gprop::gprop_volume::volume(brep);
-            let area = rcad_algo::topalgo::brep_gprop::gprop_surface::surface_area(brep);
-            let c = rcad_algo::topalgo::brep_gprop::gprop_volume::centroid(brep);
+            let vol = rocct_algo::topalgo::brep_gprop::gprop_volume::volume(brep);
+            let area = rocct_algo::topalgo::brep_gprop::gprop_surface::surface_area(brep);
+            let c = rocct_algo::topalgo::brep_gprop::gprop_volume::centroid(brep);
             Ok((vol, area, c.x, c.y, c.z))
         }
         Some(_) => Ok((0.0, 0.0, 0.0, 0.0, 0.0)),
@@ -801,21 +801,21 @@ pub fn model_occ_heal_shapes(tag: i32, tolerance: f64) -> PyResult<()> {
 /// adapted from rcad-render's tessellate route (the pool is moved into the
 /// shared lock and taken back — face TShapes are Arc-shared, so the mounts
 /// stay consistent).
-fn triangulate_brep(brep: &mut rcad_brep::topods::BRep, deflection: f64) -> bool {
+fn triangulate_brep(brep: &mut rocct_brep::topods::BRep, deflection: f64) -> bool {
     let Some(root) = top_level_root(brep) else {
         return false;
     };
-    let mut params = rcad_tess::i_mesh_tools::IMeshToolsParameters::default();
+    let mut params = rocct_tess::i_mesh_tools::IMeshToolsParameters::default();
     params.deflection = deflection;
     params.deflection_interior = deflection;
-    let shared: Arc<RwLock<rcad_brep::topods::BRep>> =
+    let shared: Arc<RwLock<rocct_brep::topods::BRep>> =
         Arc::new(RwLock::new(std::mem::take(brep)));
     // The mesher's worker threads can panic on retired/degenerate face
     // data (observed: the boolean result's retired sphere-half faces). A
     // Rust panic crossing the FFI boundary aborts the Python process, so
     // the perform is contained here - the rcad-render R23 pattern.
     let perform = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mesher = rcad_tess::b_rep_mesh::facade::IncrementalMesh::perform(
+        let mesher = rocct_tess::b_rep_mesh::facade::IncrementalMesh::perform(
             Arc::clone(&shared),
             &root,
             params,
@@ -842,7 +842,7 @@ fn triangulate_brep(brep: &mut rcad_brep::topods::BRep, deflection: f64) -> bool
 /// The unreferenced top-level shapes of the pool (a single one, or a
 /// compound of several) — the mesher's traversal root. Adapted from
 /// rcad-render tessellate's top_level_root.
-pub(crate) fn top_level_root(brep: &mut rcad_brep::topods::BRep) -> Option<rcad_brep::topods::Shape> {
+pub(crate) fn top_level_root(brep: &mut rocct_brep::topods::BRep) -> Option<rocct_brep::topods::Shape> {
     // The pool's roots carry the top-level occurrences directly.
     match brep.roots.len() {
         0 => None,

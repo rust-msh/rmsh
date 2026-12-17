@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use rcad_brep::topods::{BRep, TShape};
+use rocct_brep::topods::{BRep, TShape};
 use rmsh_algo::{Delaunay3D, MeshParams, Mesher3D, tet_quality_stats, TetQualityStats};
 use rmsh_model::{brep_surface_mesh, Element, ElementType, Mesh};
 use thiserror::Error;
@@ -202,8 +202,8 @@ mod tests {
     use super::*;
     use crate::test_support::meshed_unit_box;
     use glam::DVec3;
-    use rcad_brep::topods::{Orientation, Shape};
-    use rcad_algo::make_box_brep;
+    use rocct_brep::topods::{Orientation, Shape};
+    use rocct_algo::make_box_brep;
     use std::sync::{Arc, RwLock};
 
     fn unit_box_params() -> MeshParams {
@@ -229,7 +229,7 @@ mod tests {
                 .collect()
         };
         for root in roots {
-            let mesher = rcad_tess::b_rep_mesh::facade::IncrementalMesh::perform_with_deflection(
+            let mesher = rocct_tess::b_rep_mesh::facade::IncrementalMesh::perform_with_deflection(
                 Arc::clone(&shared),
                 &root,
                 0.1,
@@ -303,7 +303,7 @@ mod tests {
         };
         assert_eq!(faces.len(), 6, "the box has six faces");
         for root in faces.iter().skip(1) {
-            let mesher = rcad_tess::b_rep_mesh::facade::IncrementalMesh::perform_with_deflection(
+            let mesher = rocct_tess::b_rep_mesh::facade::IncrementalMesh::perform_with_deflection(
                 Arc::clone(&shared),
                 root,
                 0.1,

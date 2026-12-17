@@ -14,9 +14,9 @@ pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39", "generat
 rmsh-model.workspace = true
 rmsh-io.workspace = true
 rmsh-algo.workspace = true
-rcad-kernel.workspace = true
-rcad-brep.workspace = true
-rcad-step.workspace = true
-rcad-tess.workspace = true
-rcad-algo.workspace = true
+rocct-kernel.workspace = true
+rocct-brep.workspace = true
+rocct-step.workspace = true
+rocct-tess.workspace = true
+rocct-algo.workspace = true
 glam.workspace = true

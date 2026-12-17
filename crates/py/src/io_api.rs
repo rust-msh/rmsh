@@ -74,7 +74,7 @@ pub fn open_impl(file_name: &str) -> PyResult<()> {
             Ok(())
         }
         "step" | "stp" => {
-            let brep = rcad_step::StepReader::read_file(path)
+            let brep = rocct_step::StepReader::read_file(path)
                 .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))?;
             let mut model = Model::new(stem.clone());
             let tag = model.alloc_tag();
@@ -134,7 +134,7 @@ pub fn merge_impl(file_name: &str) -> PyResult<()> {
             Ok(())
         }
         "step" | "stp" => {
-            let brep = rcad_step::StepReader::read_file(path)
+            let brep = rocct_step::StepReader::read_file(path)
                 .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))?;
             let model = state.models.get_mut(&name).unwrap();
             let tag = model.alloc_tag();
@@ -224,7 +224,7 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
         "step" | "stp" => {
             // v1: exactly one CAD solid is exportable (a multi-solid model
             // needs an assembly writer).
-            let solids: Vec<&rcad_brep::topods::BRep> = model
+            let solids: Vec<&rocct_brep::topods::BRep> = model
                 .shapes
                 .values()
                 .filter_map(|s| match s {
@@ -238,11 +238,11 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
                     solids.len()
                 )));
             }
-            let selection = rcad_step::ExportSelection {
+            let selection = rocct_step::ExportSelection {
                 selected_faces: &[],
                 selected_edges: &[],
             };
-            let content = rcad_step::StepWriter::write_string(solids[0], selection);
+            let content = rocct_step::StepWriter::write_string(solids[0], selection);
             std::fs::write(path, content).map_err(|e| PyIOError::new_err(e.to_string()))
         }
         "vtu" => {
