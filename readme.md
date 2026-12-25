@@ -56,6 +56,17 @@ unchanged.
 cargo test --workspace
 ```
 
+## Benchmarks
+
+```sh
+cargo xtask bench --list          # cases + discovered external tools
+cargo xtask-release bench         # release timings + quality, reports in target/bench/
+```
+
+The harness also drives external meshers (gmsh, and TetGen/MMG/Netgen when
+installed) through a common adapter. See [benchmarks/README.md](benchmarks/README.md)
+for the case matrix, report formats and the optional baseline gate.
+
 ## Python bindings
 
 The bindings bind against `rmsh-springrep` as the default kernel.

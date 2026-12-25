@@ -134,6 +134,11 @@
 - 验收：高阶 corpus 场景 + 重网格 metric 收敛
 
 ### P6 — 产品化（2026-10-13 排期裁定更新）
+- [x] **benchmark harness**（✅ 2026-12-26）：`xtask` + `cargo xtask bench`，
+  复用 `rmsh_algo::corpus` 场景；rmsh 各算法 + 外部工具适配器
+  （gmsh 已验证，tetgen/mmg/netgen 发现即跳过）；产出 JSON/CSV/Markdown
+  到 `target/bench/`，并提供可选 baseline 回归门禁（`--gate`）。
+  见 `benchmarks/README.md`。
 - [x] CLI（convert / refine / quality 三动词起步）——早已建成
   （crates/cli，rmsh bin 26 测全绿），勾账补正 2026-10-13
 - [x] **Python 绑定**（✅ 2026-10-13，gmsh 迁移路径重建）：用户裁定

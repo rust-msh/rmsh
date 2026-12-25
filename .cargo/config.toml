@@ -1,2 +1,6 @@
 [env]
 PYO3_NO_PYTHON = "1"
+
+[alias]
+xtask = "run --package xtask --"
+xtask-release = "run --release --package xtask --"

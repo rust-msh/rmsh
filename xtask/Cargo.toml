@@ -1,0 +1,15 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Repository automation, driven by `cargo xtask` (see .cargo/config.toml).
+# It is a workspace member but deliberately not a default member.
+[dependencies]
+rmsh-algo = { workspace = true }
+rmsh-io = { workspace = true }
+rmsh-model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
