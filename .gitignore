@@ -6,3 +6,7 @@ Cargo.lock
 /*.step
 /.worktrees
 *.log
+
+# Local scratch scripts (not part of the product)
+/.tmp_*
+/tmp_*.py
