@@ -13,9 +13,14 @@ pub use rcad_mesh::{
     Element, ElementType, GhostElement, GhostEntity, Mesh, Node, PartitionInfo, PartitionedEntity,
     PeriodicLink, Point3, Vector3, gmsh_node_count,
 };
-// The neutral body -> surface mesh conversion lives in rcad-core's
-// mesh_convert; the re-export keeps the single rmsh_model import path.
-pub use rcad_core::mesh_convert::surface_mesh;
+/// The geometry-body -> FEA surface mesh bridge (rmsh's single import path).
+/// `rcad-core` owns the neutral display triangulation; `rcad-mesh` owns the
+/// FEA data model; this adapter mounts the body's triangle arrays as a
+/// deduplicated `rcad_mesh::Mesh`.
+pub fn surface_mesh(body: &rcad_core::Body) -> Mesh {
+    let (nodes, indices) = body.triangle_arrays();
+    rcad_mesh::mesh_from_triangles(&nodes, &indices)
+}
 
 // Backward compatibility aliases
 pub use topology::{TopoEdge, TopoFace, TopoSelection, TopoVertex, TopoVolume, Topology};
