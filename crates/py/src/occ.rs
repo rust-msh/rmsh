@@ -1,31 +1,21 @@
-//! `model.occ.*` bindings: OCC-style CAD construction over the real rcad
-//! kernel — primitives from rcad-modeling, booleans from the OCCT-aligned
-//! rcad-algo BOP pipeline, transforms via `BRep::apply_transform`, STEP
-//! import via rcad-step and surface synchronization through the
-//! rmsh-bridge B-Rep walker.
+//! `model.occ.*` bindings: OCC-style CAD construction over the neutral
+//! `rcad_core::Body` boundary — primitives from the `Body` constructors,
+//! booleans from `Body::boolean`, transforms via `Body::apply_transform`,
+//! STEP import via `rcad-io-step` and surface synchronization through the
+//! neutral `rmsh_model::surface_mesh` conversion.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
 
-use glam::{DAffine3, DMat3, DVec3, DQuat};
-use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
+use glam::{DAffine3, DMat3, DQuat, DVec3};
+use pyo3::exceptions::{PyIOError, PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use rcad_core::{Body, BoolOp, ProfileSegment};
 
 use crate::state::{with_current_model, OccShape};
 
-fn shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<&mut rocct_brep::topods::BRep> {
-    match model.shapes.get_mut(&tag) {
-        Some(OccShape::BRep { brep, .. }) => Ok(brep),
-        other => Err(PyValueError::new_err(format!(
-            "entity {tag} is not a CAD shape (found dimension {:?})",
-            other.map(|s| s.dimension()).unwrap_or(-1)
-        ))),
-    }
-}
-
-fn insert_brep(model: &mut crate::state::Model, dim: i32, brep: rocct_brep::topods::BRep) -> i32 {
+fn insert_body(model: &mut crate::state::Model, dim: i32, body: Body) -> i32 {
     let tag = model.alloc_tag();
-    model.shapes.insert(tag, OccShape::BRep { dim, brep });
+    model.shapes.insert(tag, OccShape::Body { dim, body });
     tag
 }
 
@@ -39,18 +29,35 @@ fn ref_dir_for(axis: DVec3) -> DVec3 {
     candidate.cross(a).normalize_or_zero()
 }
 
+/// A planar face bounded by a closed polygon through `points`.
+fn polygon_face(points: &[DVec3]) -> rcad_core::Result<Body> {
+    let n = points.len();
+    if n < 3 {
+        return Err(rcad_core::GeometryError::Invalid(
+            "a polygon face needs at least three points".into(),
+        ));
+    }
+    let segments: Vec<ProfileSegment> = (0..n)
+        .map(|i| ProfileSegment::Line {
+            p0: points[i],
+            p1: points[(i + 1) % n],
+        })
+        .collect();
+    Body::patch_profile(&segments)
+}
+
 #[pyfunction]
 #[pyo3(signature = (x, y, z, dx, dy, dz, tag=-1))]
 pub fn model_occ_add_box(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let mut brep = rocct_algo::prim::primapi::box_brep(dx, dy, dz).map_err(build_err)?;
-        brep.apply_transform(DAffine3::from_translation(DVec3::new(x, y, z)));
+        let body = Body::box_solid(dx, dy, dz).map_err(build_err)?;
+        body.apply_transform(DAffine3::from_translation(DVec3::new(x, y, z)));
         Ok(match tag {
-            -1 => insert_brep(model, 3, brep),
+            -1 => insert_body(model, 3, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 3, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 3, body });
                 t
             }
         })
@@ -61,12 +68,11 @@ pub fn model_occ_add_box(
 #[pyo3(signature = (x, y, z, r, tag=-1))]
 pub fn model_occ_add_sphere(x: f64, y: f64, z: f64, r: f64, tag: i32) -> PyResult<i32> {
     with_current_model(|model| {
-        let brep =
-            rocct_algo::prim::primapi::sphere_brep(DVec3::new(x, y, z), r).map_err(build_err)?;
+        let body = Body::sphere(DVec3::new(x, y, z), r).map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 3, brep),
+            -1 => insert_body(model, 3, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 3, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 3, body });
                 t
             }
         })
@@ -86,7 +92,7 @@ pub fn model_occ_add_cylinder(
         if height <= 0.0 {
             return Err(PyValueError::new_err("cylinder axis vector is zero"));
         }
-        let brep = rocct_algo::prim::primapi::cylinder_brep(
+        let body = Body::cylinder(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -95,9 +101,9 @@ pub fn model_occ_add_cylinder(
         )
         .map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 3, brep),
+            -1 => insert_body(model, 3, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 3, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 3, body });
                 t
             }
         })
@@ -115,7 +121,7 @@ pub fn model_occ_add_cone(
         if height <= 0.0 {
             return Err(PyValueError::new_err("cone axis vector is zero"));
         }
-        let brep = rocct_algo::prim::primapi::cone_brep(
+        let body = Body::cone(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -125,9 +131,9 @@ pub fn model_occ_add_cone(
         )
         .map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 3, brep),
+            -1 => insert_body(model, 3, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 3, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 3, body });
                 t
             }
         })
@@ -146,7 +152,7 @@ pub fn model_occ_add_torus(
         if axis.length() <= 0.0 {
             return Err(PyValueError::new_err("torus axis vector is zero"));
         }
-        let brep = rocct_algo::prim::primapi::torus_brep(
+        let body = Body::torus(
             DVec3::new(x, y, z),
             axis,
             ref_dir_for(axis),
@@ -155,9 +161,9 @@ pub fn model_occ_add_torus(
         )
         .map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 3, brep),
+            -1 => insert_body(model, 3, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 3, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 3, body });
                 t
             }
         })
@@ -170,7 +176,7 @@ pub fn model_occ_add_rectangle(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let brep = rocct_algo::prim::primapi::make_planar_rect_brep(
+        let body = Body::planar_rect(
             DVec3::new(x, y, z),
             DVec3::X,
             DVec3::Y,
@@ -181,9 +187,9 @@ pub fn model_occ_add_rectangle(
         )
         .map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 2, brep),
+            -1 => insert_body(model, 2, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 2, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 2, body });
                 t
             }
         })
@@ -204,17 +210,11 @@ pub fn model_occ_add_disk(xc: f64, yc: f64, zc: f64, rx: f64, ry: f64, tag: i32)
                 DVec3::new(xc + rx * t.cos(), yc + ry * t.sin(), zc)
             })
             .collect();
-        let brep = rocct_algo::prim::primapi::make_planar_polygon_brep(
-            DVec3::new(xc, yc, zc),
-            DVec3::Z,
-            &outer,
-            &[],
-        )
-        .map_err(build_err)?;
+        let body = polygon_face(&outer).map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 2, brep),
+            -1 => insert_body(model, 2, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 2, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 2, body });
                 t
             }
         })
@@ -350,14 +350,11 @@ pub fn model_occ_add_plane_surface(wire_tags: Vec<i32>, tag: i32) -> PyResult<i3
                 _ => return Err(surface_err()),
             }
         }
-        let origin = pts[0];
-        let normal = (pts[1] - origin).cross(pts[2] - origin).normalize_or_zero();
-        let brep = rocct_algo::prim::primapi::make_planar_polygon_brep(origin, normal, &pts, &[])
-            .map_err(build_err)?;
+        let body = polygon_face(&pts).map_err(build_err)?;
         Ok(match tag {
-            -1 => insert_brep(model, 2, brep),
+            -1 => insert_body(model, 2, body),
             t => {
-                model.shapes.insert(t, OccShape::BRep { dim: 2, brep });
+                model.shapes.insert(t, OccShape::Body { dim: 2, body });
                 t
             }
         })
@@ -413,7 +410,7 @@ fn fold_boolean(
         let mut objects_iter = objects.iter();
         let (_, first_tag) = objects_iter.next().unwrap();
         let mut current = match model.shapes.get(first_tag) {
-            Some(OccShape::BRep { brep, .. }) => brep.clone(),
+            Some(OccShape::Body { body, .. }) => body.clone(),
             _ => {
                 return Err(PyValueError::new_err(format!(
                     "boolean object entity {first_tag} is not a CAD shape"
@@ -422,37 +419,41 @@ fn fold_boolean(
         };
         for (_, t) in objects_iter {
             let next = match model.shapes.get(t) {
-                Some(OccShape::BRep { brep, .. }) => brep.clone(),
+                Some(OccShape::Body { body, .. }) => body.clone(),
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "boolean object entity {t} is not a CAD shape"
                     )))
                 }
             };
-            current = match flavor {
+            let op = match flavor {
                 // Within the object list, cut/intersect group with fuse.
-                BooleanFlavor::Cut | BooleanFlavor::Fuse => rocct_algo::fuse(&current, &next),
-                BooleanFlavor::Intersect => rocct_algo::common(&current, &next),
-            }
-            .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e:?}")))?;
+                BooleanFlavor::Cut | BooleanFlavor::Fuse => BoolOp::Union,
+                BooleanFlavor::Intersect => BoolOp::Intersection,
+            };
+            current = current
+                .boolean(&next, op)
+                .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))?;
         }
         for (_, t) in &tools {
             let tool = match model.shapes.get(t) {
-                Some(OccShape::BRep { brep, .. }) => brep.clone(),
+                Some(OccShape::Body { body, .. }) => body.clone(),
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "boolean tool entity {t} is not a CAD shape"
                     )))
                 }
             };
-            current = match flavor {
-                BooleanFlavor::Cut => rocct_algo::cut(&current, &tool),
-                BooleanFlavor::Fuse => rocct_algo::fuse(&current, &tool),
-                BooleanFlavor::Intersect => rocct_algo::common(&current, &tool),
-            }
-            .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e:?}")))?;
+            let op = match flavor {
+                BooleanFlavor::Cut => BoolOp::Cut,
+                BooleanFlavor::Fuse => BoolOp::Union,
+                BooleanFlavor::Intersect => BoolOp::Intersection,
+            };
+            current = current
+                .boolean(&tool, op)
+                .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))?;
         }
-        let tag = insert_brep(model, 3, current);
+        let tag = insert_body(model, 3, current);
         let out = vec![(3, tag)];
         // v1: the per-input-output map is a single pass-through entry.
         let map = objects.iter().map(|&dt| vec![dt]).collect();
@@ -575,8 +576,8 @@ pub fn model_occ_translate(dim_tags: Vec<(i32, i32)>, dx: f64, dy: f64, dz: f64)
     with_current_model(|model| {
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::BRep { brep, .. }) => {
-                    brep.apply_transform(DAffine3::from_translation(DVec3::new(dx, dy, dz)));
+                Some(OccShape::Body { body, .. }) => {
+                    body.apply_transform(DAffine3::from_translation(DVec3::new(dx, dy, dz)));
                 }
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
@@ -603,7 +604,7 @@ pub fn model_occ_rotate(
         ) * DAffine3::from_translation(-pivot);
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::BRep { brep, .. }) => brep.apply_transform(rot),
+                Some(OccShape::Body { body, .. }) => body.apply_transform(rot),
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
             }
@@ -629,7 +630,7 @@ pub fn model_occ_dilate(
             * DAffine3::from_translation(-pivot);
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::BRep { brep, .. }) => brep.apply_transform(m),
+                Some(OccShape::Body { body, .. }) => body.apply_transform(m),
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
             }
@@ -654,7 +655,7 @@ pub fn model_occ_mirror(dim_tags: Vec<(i32, i32)>, a: f64, b: f64, c: f64, d: f6
         let m = DAffine3::from_mat3_translation(DMat3::IDENTITY - 2.0 * nn, -2.0 * d * n);
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::BRep { brep, .. }) => brep.apply_transform(m),
+                Some(OccShape::Body { body, .. }) => body.apply_transform(m),
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
             }
@@ -669,9 +670,9 @@ pub fn model_occ_copy(dim_tags: Vec<(i32, i32)>) -> PyResult<Vec<(i32, i32)>> {
         let mut out = Vec::new();
         for (d, t) in &dim_tags {
             let cloned = match model.shapes.get(t) {
-                Some(OccShape::BRep { dim, brep }) => OccShape::BRep {
+                Some(OccShape::Body { dim, body }) => OccShape::Body {
                     dim: *dim,
-                    brep: brep.clone(),
+                    body: body.deep_clone(),
                 },
                 Some(OccShape::Point(p)) => OccShape::Point(*p),
                 Some(OccShape::Line(a, b)) => OccShape::Line(*a, *b),
@@ -711,10 +712,12 @@ pub fn model_occ_import_shapes(
     format: &str,
 ) -> PyResult<Vec<(i32, i32)>> {
     let _ = (highest_dim_only, format);
+    let text = std::fs::read_to_string(&file_name)
+        .map_err(|e| PyIOError::new_err(e.to_string()))?;
+    let body = rcad_io_step::load_cad_text(Some(&file_name), &text)
+        .map_err(|e| PyValueError::new_err(format!("shape import failed: {e}")))?;
     with_current_model(|model| {
-        let brep = rocct_step::StepReader::read_file(&file_name)
-            .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))?;
-        let tag = insert_brep(model, 3, brep);
+        let tag = insert_body(model, 3, body);
         Ok(vec![(3, tag)])
     })
 }
@@ -724,7 +727,7 @@ pub fn model_occ_import_shapes(
 #[pyfunction]
 pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
     with_current_model(|model| match model.shapes.get(&tag) {
-        Some(OccShape::BRep { brep, .. }) => Ok(rocct_algo::topalgo::brep_gprop::gprop_volume::volume(brep)),
+        Some(OccShape::Body { body, .. }) => Ok(body.volume()),
         Some(_) => Ok(0.0),
         None => Err(PyValueError::new_err(format!("entity {tag} not found"))),
     })
@@ -733,10 +736,10 @@ pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
 #[pyfunction]
 pub fn model_occ_get_properties(tag: i32) -> PyResult<(f64, f64, f64, f64, f64)> {
     with_current_model(|model| match model.shapes.get(&tag) {
-        Some(OccShape::BRep { brep, .. }) => {
-            let vol = rocct_algo::topalgo::brep_gprop::gprop_volume::volume(brep);
-            let area = rocct_algo::topalgo::brep_gprop::gprop_surface::surface_area(brep);
-            let c = rocct_algo::topalgo::brep_gprop::gprop_volume::centroid(brep);
+        Some(OccShape::Body { body, .. }) => {
+            let vol = body.volume();
+            let area = body.area();
+            let c = body.centroid();
             Ok((vol, area, c.x, c.y, c.z))
         }
         Some(_) => Ok((0.0, 0.0, 0.0, 0.0, 0.0)),
@@ -790,85 +793,23 @@ pub fn model_occ_revolve(tag: i32, face_idx: i32, ax: f64, ay: f64, az: f64, dx:
 pub fn model_occ_heal_shapes(tag: i32, tolerance: f64) -> PyResult<()> {
     let _ = (tag, tolerance);
     Err(PyNotImplementedError::new_err(
-        "occ.healShapes is not wired in v1 (rcad shape healing runs inside STEP import)",
+        "occ.healShapes is not wired in v1 (shape healing runs inside STEP import)",
     ))
 }
 
 // ── synchronize ──────────────────────────────────────────────────────
 
-/// Triangulate a B-Rep through the kernel's OCCT-port incremental mesher,
-/// so the rmsh-bridge walker can read the face triangulations. Pattern
-/// adapted from rcad-render's tessellate route (the pool is moved into the
-/// shared lock and taken back — face TShapes are Arc-shared, so the mounts
-/// stay consistent).
-fn triangulate_brep(brep: &mut rocct_brep::topods::BRep, deflection: f64) -> bool {
-    let Some(root) = top_level_root(brep) else {
-        return false;
-    };
-    let mut params = rocct_tess::i_mesh_tools::IMeshToolsParameters::default();
-    params.deflection = deflection;
-    params.deflection_interior = deflection;
-    let shared: Arc<RwLock<rocct_brep::topods::BRep>> =
-        Arc::new(RwLock::new(std::mem::take(brep)));
-    // The mesher's worker threads can panic on retired/degenerate face
-    // data (observed: the boolean result's retired sphere-half faces). A
-    // Rust panic crossing the FFI boundary aborts the Python process, so
-    // the perform is contained here - the rcad-render R23 pattern.
-    let perform = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mesher = rocct_tess::b_rep_mesh::facade::IncrementalMesh::perform(
-            Arc::clone(&shared),
-            &root,
-            params,
-        );
-        let done = mesher.is_done();
-        drop(mesher);
-        done
-    }));
-    let done = perform.unwrap_or(false);
-    // best-effort pool recovery even on panic (the lock may be poisoned)
-    let mut meshed = match Arc::try_unwrap(shared) {
-        Ok(lock) => lock
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        Err(shared) => shared
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone(),
-    };
-    std::mem::swap(brep, &mut meshed);
-    done
-}
-
-/// The unreferenced top-level shapes of the pool (a single one, or a
-/// compound of several) — the mesher's traversal root. Adapted from
-/// rcad-render tessellate's top_level_root.
-pub(crate) fn top_level_root(brep: &mut rocct_brep::topods::BRep) -> Option<rocct_brep::topods::Shape> {
-    // The pool's roots carry the top-level occurrences directly.
-    match brep.roots.len() {
-        0 => None,
-        1 => Some(brep.roots[0].clone()),
-        _ => Some(brep.add_tcompound(brep.roots.clone())),
-    }
-}
-
-/// Synchronize: triangulate every CAD shape through the kernel mesher,
-/// walk it through the rmsh-bridge B-Rep reader into the model's mesh
-/// (welded Triangle3 per entity), and record the element -> entity map so
-/// physical groups apply at write time.
+/// Synchronize: convert every CAD body through the neutral surface mesh
+/// door into the model's mesh (welded Triangle3 per entity), and record the
+/// element -> entity map so physical groups apply at write time.
 #[pyfunction]
 pub fn model_occ_synchronize() -> PyResult<()> {
     with_current_model(|model| {
         let mut mesh = rmsh_model::Mesh::new();
         let mut element_entity: BTreeMap<u64, i32> = BTreeMap::new();
-        let deflection = model
-            .mesh_size
-            .map(|s| (s * 0.1).max(1.0e-4))
-            .unwrap_or(0.01);
         for (&tag, shape) in &model.shapes {
-            if let OccShape::BRep { brep, .. } = shape {
-                let mut working = brep.clone();
-                triangulate_brep(&mut working, deflection);
-                let part = rmsh_model::brep_surface_mesh(&working);
+            if let OccShape::Body { body, .. } = shape {
+                let part = rmsh_model::surface_mesh(body);
                 let offset = mesh.nodes.keys().copied().max().unwrap_or(0);
                 let mut map: BTreeMap<u64, u64> = BTreeMap::new();
                 for node in part.nodes.values() {
@@ -895,11 +836,4 @@ pub fn model_occ_synchronize() -> PyResult<()> {
         model.element_entity = element_entity;
         Ok(())
     })
-}
-
-// keep shape_brep reachable for future cards (mesh entity queries);
-// currently unused because all v1 paths clone the brep.
-#[allow(dead_code)]
-fn _keep_shape_brep(model: &mut crate::state::Model, tag: i32) -> PyResult<()> {
-    shape_brep(model, tag).map(|_| ())
 }

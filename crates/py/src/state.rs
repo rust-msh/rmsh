@@ -3,10 +3,9 @@
 //! The gmsh API is procedural with process-global state (`initialize`,
 //! `model.occ.addBox`, ...), so the bindings keep one global registry of
 //! named models behind a mutex. A [`Model`] carries the CAD entities
-//! created through `model.occ.*` (real `rocct_brep::topods::BRep` solids built
-//! by rcad-modeling primitives and the OCCT-aligned rcad-algo booleans),
-//! the synchronized [`rmsh_model::Mesh`], physical groups and the option
-//! overrides.
+//! created through `model.occ.*` (neutral `rcad_core::Body` solids built by
+//! the boundary primitives and booleans), the synchronized
+//! [`rmsh_model::Mesh`], physical groups and the option overrides.
 
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
@@ -17,8 +16,8 @@ use pyo3::PyResult;
 
 /// One CAD entity of a model.
 pub enum OccShape {
-    /// A real B-Rep solid or face (rcad kernel).
-    BRep { dim: i32, brep: rocct_brep::topods::BRep },
+    /// A neutral solid or face body.
+    Body { dim: i32, body: rcad_core::Body },
     /// A point entity (construction geometry; meshing ignores it).
     Point(DVec3),
     /// A line segment entity (construction geometry).
@@ -34,7 +33,7 @@ pub enum OccShape {
 impl OccShape {
     pub fn dimension(&self) -> i32 {
         match self {
-            OccShape::BRep { dim, .. } => *dim,
+            OccShape::Body { dim, .. } => *dim,
             OccShape::Point(_) => 0,
             OccShape::Line(..) | OccShape::Arc(..) | OccShape::Spline(_) => 1,
             OccShape::Loop { dim, .. } => *dim,
@@ -93,11 +92,14 @@ impl Model {
         let mut max = [f64::NEG_INFINITY; 3];
         for shape in self.shapes.values() {
             match shape {
-                OccShape::BRep { brep, .. } => {
-                    if let Some([bmin, bmax]) = brep.bounding_box() {
-                        for d in 0..3 {
-                            min[d] = min[d].min(bmin[d]);
-                            max[d] = max[d].max(bmax[d]);
+                OccShape::Body { body, .. } => {
+                    if let Some([bmin, bmax]) = body.bounding_box() {
+                        for p in [bmin, bmax] {
+                            let p = [p.x, p.y, p.z];
+                            for d in 0..3 {
+                                min[d] = min[d].min(p[d]);
+                                max[d] = max[d].max(p[d]);
+                            }
                         }
                     }
                 }

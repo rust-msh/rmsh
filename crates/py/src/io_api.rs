@@ -11,6 +11,12 @@ fn load_msh(path: &Path) -> PyResult<rmsh_model::Mesh> {
     rmsh_io::load_msh_from_path(path).map_err(|e| PyIOError::new_err(e.to_string()))
 }
 
+fn load_step_body(path: &Path) -> PyResult<rcad_core::Body> {
+    let text = std::fs::read_to_string(path).map_err(|e| PyIOError::new_err(e.to_string()))?;
+    rcad_io_step::import_step_string(&text)
+        .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))
+}
+
 #[pyfunction]
 #[pyo3(signature = (argv0="", read_config_files=true, run_in_background=false))]
 pub fn initialize_impl(argv0: &str, read_config_files: bool, run_in_background: bool) -> PyResult<()> {
@@ -74,11 +80,10 @@ pub fn open_impl(file_name: &str) -> PyResult<()> {
             Ok(())
         }
         "step" | "stp" => {
-            let brep = rocct_step::StepReader::read_file(path)
-                .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))?;
+            let body = load_step_body(path)?;
             let mut model = Model::new(stem.clone());
             let tag = model.alloc_tag();
-            model.shapes.insert(tag, OccShape::BRep { dim: 3, brep });
+            model.shapes.insert(tag, OccShape::Body { dim: 3, body });
             state.models.insert(stem.clone(), model);
             state.current = Some(stem);
             Ok(())
@@ -134,11 +139,10 @@ pub fn merge_impl(file_name: &str) -> PyResult<()> {
             Ok(())
         }
         "step" | "stp" => {
-            let brep = rocct_step::StepReader::read_file(path)
-                .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))?;
+            let body = load_step_body(path)?;
             let model = state.models.get_mut(&name).unwrap();
             let tag = model.alloc_tag();
-            model.shapes.insert(tag, OccShape::BRep { dim: 3, brep });
+            model.shapes.insert(tag, OccShape::Body { dim: 3, body });
             Ok(())
         }
         other => Err(PyValueError::new_err(format!(
@@ -224,11 +228,11 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
         "step" | "stp" => {
             // v1: exactly one CAD solid is exportable (a multi-solid model
             // needs an assembly writer).
-            let solids: Vec<&rocct_brep::topods::BRep> = model
+            let solids: Vec<&rcad_core::Body> = model
                 .shapes
                 .values()
                 .filter_map(|s| match s {
-                    OccShape::BRep { dim: 3, brep } => Some(brep),
+                    OccShape::Body { dim: 3, body } => Some(body),
                     _ => None,
                 })
                 .collect();
@@ -238,11 +242,8 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
                     solids.len()
                 )));
             }
-            let selection = rocct_step::ExportSelection {
-                selected_faces: &[],
-                selected_edges: &[],
-            };
-            let content = rocct_step::StepWriter::write_string(solids[0], selection);
+            let content = rcad_io_step::export_step_string(solids[0])
+                .map_err(|e| PyValueError::new_err(format!("STEP export failed: {e}")))?;
             std::fs::write(path, content).map_err(|e| PyIOError::new_err(e.to_string()))
         }
         "vtu" => {

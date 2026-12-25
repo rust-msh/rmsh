@@ -1,4 +1,4 @@
-//! The tracked baseline of the general BRep -> volume-mesh half bridge.
+//! The tracked baseline of the general body -> volume-mesh half bridge.
 //!
 //! The corpus (geometry + mesher prescription) lives in this file; the
 //! measured reference values live in `tests/baseline/volume_bridge.json`,
@@ -23,22 +23,9 @@
 //! ```bash
 //! RMSH_BRIDGE_BLESS=1 cargo test -p rmsh-bridge --test volume_bridge_baseline
 //! ```
-//!
-//! # Tessellation note
-//!
-//! The boundary is mounted by meshing the **solid root only**. Meshing the
-//! solid and then each face again (the box fixtures' habit) re-meshes faces
-//! whose `active_triangulation` index has already been rewritten, which
-//! panics the cylinder's pcurve reader; the solid root meshes every face
-//! exactly once.
-
-use std::sync::{Arc, RwLock};
 
 use glam::DVec3;
-use rocct_brep::topo_shape::Shape;
-use rocct_brep::topods::{BRep, Orientation, TShape};
-use rocct_algo::{make_box_brep, make_cylinder_brep, make_sphere_brep};
-use rocct_tess::b_rep_mesh::facade::IncrementalMesh;
+use rcad_core::Body;
 use rmsh_algo::MeshParams;
 use rmsh_bridge::{VolumeMeshReport, brep_to_volume_mesh, inspect_volume_mesh};
 use serde_json::{Value, json};
@@ -46,18 +33,12 @@ use serde_json::{Value, json};
 /// Path of the tracked baseline, relative to this test file.
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/baseline/volume_bridge.json");
 
-/// One corpus case: a BRep with an analytically known volume, the mesher
-/// prescription, and the tessellation deflections that mount its boundary.
+/// One corpus case: a body with an analytically known volume and the mesher
+/// prescription.
 struct Case {
     name: &'static str,
-    brep: BRep,
+    body: Body,
     params: MeshParams,
-    /// Linear deflection of the boundary triangulation.
-    deflection: f64,
-    /// Angular deflection of the boundary triangulation (radians). For a
-    /// curved surface this dominates the chordal volume deficit, so the
-    /// sphere and cylinder tighten it.
-    angular_deflection: f64,
     analytic_volume: f64,
     /// Relative tolerance of the mesh volume against the analytic value.
     volume_rel_tol: f64,
@@ -67,68 +48,32 @@ fn corpus() -> Vec<Case> {
     vec![
         Case {
             name: "box_unit",
-            brep: make_box_brep(DVec3::ZERO, DVec3::X, DVec3::Y, 1.0, 1.0, 1.0)
-                .expect("the unit box builds"),
+            body: Body::box_solid(1.0, 1.0, 1.0).expect("the unit box builds"),
             params: MeshParams::with_size(0.4),
-            deflection: 0.1,
-            angular_deflection: 0.5,
             analytic_volume: 1.0,
             volume_rel_tol: 1.0e-12,
         },
         Case {
             name: "sphere_r1",
-            brep: make_sphere_brep(DVec3::ZERO, 1.0).expect("the sphere builds"),
+            body: Body::sphere(DVec3::ZERO, 1.0).expect("the sphere builds"),
             params: MeshParams::with_size(0.5),
-            deflection: 0.1,
-            angular_deflection: 0.3,
             analytic_volume: 4.0 * std::f64::consts::PI / 3.0,
             volume_rel_tol: 2.0e-2,
         },
         Case {
             name: "cylinder_r1_h2",
-            brep: make_cylinder_brep(DVec3::ZERO, DVec3::Z, DVec3::X, 1.0, 2.0)
+            body: Body::cylinder(DVec3::ZERO, DVec3::Z, DVec3::X, 1.0, 2.0)
                 .expect("the cylinder builds"),
             params: MeshParams::with_size(0.5),
-            deflection: 0.1,
-            angular_deflection: 0.8,
             analytic_volume: 2.0 * std::f64::consts::PI,
             volume_rel_tol: 3.0e-2,
         },
     ]
 }
 
-/// Mount a triangulation on every top-level solid, exactly as a caller does
-/// before bridging, and return the shared BRep.
-fn tessellate(brep: &BRep, deflection: f64, angular_deflection: f64) -> Arc<RwLock<BRep>> {
-    let shared = Arc::new(RwLock::new(brep.clone()));
-    let roots: Vec<Shape> = {
-        let guard = shared.read().unwrap();
-        guard
-            .roots
-            .iter()
-            .filter(|s| matches!(s.data.as_ref(), TShape::Solid(_)))
-            .cloned()
-            .collect()
-    };
-    for root in roots {
-        let mesher = IncrementalMesh::perform_with_deflection(
-            Arc::clone(&shared),
-            &root,
-            deflection,
-            false,
-            angular_deflection,
-            false,
-        );
-        assert!(mesher.is_done(), "IncrementalMesh::Perform is done");
-    }
-    shared
-}
-
 /// Bridge one case and return the mesh plus its no-solver report.
 fn bridge_case(case: &Case) -> (rmsh_model::Mesh, VolumeMeshReport) {
-    let shared = tessellate(&case.brep, case.deflection, case.angular_deflection);
-    let brep = shared.read().unwrap();
-    let mesh = brep_to_volume_mesh(&brep, &case.params)
+    let mesh = brep_to_volume_mesh(&case.body, &case.params)
         .unwrap_or_else(|e| panic!("{} must bridge: {e}", case.name));
     let report = inspect_volume_mesh(&mesh);
     (mesh, report)
@@ -184,7 +129,7 @@ fn the_half_bridge_conserves_analytic_volumes_and_holds_quality() {
     let baseline: Value = if bless {
         let document = json!({
             "version": 1,
-            "note": "Measured rmsh BRep -> volume-mesh half bridge (rmsh_algo::Delaunay3D). Volume is also checked against the analytic value in the test; tet_count is an exact pin and the quality fields are regression bands. Re-bless with RMSH_BRIDGE_BLESS=1.",
+            "note": "Measured rmsh body -> volume-mesh half bridge (rmsh_algo::Delaunay3D). Volume is also checked against the analytic value in the test; tet_count is an exact pin and the quality fields are regression bands. Re-bless with RMSH_BRIDGE_BLESS=1.",
             "notes": {
                 "box_unit": "Planar faces, so the tetrahedralization conserves the volume exactly.",
                 "sphere_r1": "The lat-long boundary triangulation's pole fan limits min_dihedral; the mesher respects the boundary, so the pole tets stay thin. The angular deflection is the accuracy/quality knob.",

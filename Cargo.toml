@@ -38,16 +38,12 @@ rmsh-renderer = { path = "crates/renderer" }
 
 # RCAD — the open-source rcad this project is built on, consumed from the
 # local monorepo checkout (the published standalone repo predates the
-# monorepo merge; the old rcad-algorithms package is now rocct-algo).
-rocct-kernel = { path = "../rocct/libs/rocct-kernel" }
-rocct-brep = { path = "../rocct/libs/rocct-brep" }
-rocct-algo = { path = "../rocct/libs/rocct-algo" }
-rocct-step = { path = "../rocct/libs/rocct-step" }
+# monorepo merge).
 rcad-render = { path = "../rcad/libs/rcad-render" }
 rcad-scene = { path = "../rcad/libs/rcad-scene" }
-rocct-tess = { path = "../rocct/libs/rocct-tess" }
 rcad-mesh = { path = "../rcad/libs/rcad-mesh" }
 rcad-core = { path = "../rcad/libs/rcad-core" }
+rcad-io-step = { path = "../rcad/libs/rcad-io-step" }
 
 # Math
 nalgebra = { version = "0.33", features = ["serde-serialize"] }

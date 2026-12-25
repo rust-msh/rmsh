@@ -1,19 +1,17 @@
-//! The BRep -> volume mesh bridge.
+//! The body -> volume mesh bridge.
 //!
 //! This is the composition of the two halves the charter already owns:
 //!
-//! 1. `rmsh_model::brep_surface_mesh` (re-exported from `rcad-mesh`) walks a
-//!    BRep's mounted face triangulations into a closed, edge-manifold
-//!    triangle [`Mesh`].
+//! 1. `rmsh_model::surface_mesh` (re-exported from `rcad-core`) tessellates a
+//!    neutral [`rcad_core::Body`] into a closed, edge-manifold triangle
+//!    [`Mesh`].
 //! 2. [`rmsh_algo::Delaunay3D`] (the production 3-D mesher) fills that shell
 //!    with tetrahedra.
 //!
-//! The bridge adds the gates between them: a BRep with no triangulation, an
+//! The bridge adds the gates between them: a body with no faces, an
 //! empty boundary, or a boundary that is not a closed manifold shell is
 //! reported as a typed error rather than silently producing a partial volume
-//! mesh. Tessellation itself stays the caller's step (the `rcad-tess`
-//! `IncrementalMesh` facade mounts the triangulations); the
-//! [`BridgeError::MissingTriangulation`] message names it.
+//! mesh.
 //!
 //! [`inspect_volume_mesh`] is the no-solver validation: total volume and the
 //! tetrahedral quality statistics, so a bridge consumer can assert volume
@@ -27,23 +25,23 @@
 
 use std::collections::HashMap;
 
-use rocct_brep::topods::{BRep, TShape};
-use rmsh_algo::{Delaunay3D, MeshParams, Mesher3D, tet_quality_stats, TetQualityStats};
-use rmsh_model::{brep_surface_mesh, Element, ElementType, Mesh};
+use rcad_core::Body;
+use rmsh_algo::{Delaunay3D, MeshParams, Mesher3D, TetQualityStats, tet_quality_stats};
+use rmsh_model::{Element, ElementType, Mesh};
 use thiserror::Error;
 
 /// A bridge failure, with the reason a consumer needs to act on.
 #[derive(Debug, Error, PartialEq)]
 pub enum BridgeError {
-    /// The BRep has no face TShapes at all.
-    #[error("the B-rep carries no faces")]
+    /// The body has no faces at all.
+    #[error("the body carries no faces")]
     EmptyBoundary,
-    /// The BRep has faces but none carries a triangulation, so there is no
-    /// boundary to fill.
-    #[error("the B-rep faces carry no triangulation; mount one first with the rcad-tess IncrementalMesh facade")]
+    /// The body has faces but its surface mesh carries no triangles, so
+    /// there is no boundary to fill.
+    #[error("the body faces carry no surface triangles")]
     MissingTriangulation,
-    /// The walked boundary is not a closed manifold triangle shell.
-    #[error("the B-rep boundary is not a closed manifold shell: {0}")]
+    /// The surface mesh is not a closed manifold triangle shell.
+    #[error("the body boundary is not a closed manifold shell: {0}")]
     NotClosed(String),
     /// The volume mesher refused the surface.
     #[error("volume meshing failed: {0}")]
@@ -88,17 +86,16 @@ impl VolumeMeshReport {
     }
 }
 
-/// Fill a BRep's interior with a tetrahedral volume mesh.
+/// Fill a body's interior with a tetrahedral volume mesh.
 ///
-/// The BRep must already carry face triangulations (see the module docs);
-/// the walk reads them and the mesher fills the closed shell they form.
-pub fn brep_to_volume_mesh(brep: &BRep, params: &MeshParams) -> Result<Mesh, BridgeError> {
-    let face_count = crate::geometry_source::face_shapes(brep).len();
-    if face_count == 0 {
+/// The surface mesh is produced from the body through the neutral
+/// `Body::surface_mesh` door; the mesher fills the closed shell it forms.
+pub fn brep_to_volume_mesh(body: &Body, params: &MeshParams) -> Result<Mesh, BridgeError> {
+    if body.face_count() == 0 {
         return Err(BridgeError::EmptyBoundary);
     }
 
-    let surface = brep_surface_mesh(brep);
+    let surface = rmsh_model::surface_mesh(body);
     let triangle_count = surface
         .elements
         .iter()
@@ -200,53 +197,17 @@ pub fn tetrahedra(mesh: &Mesh) -> Vec<[u64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::meshed_unit_box;
     use glam::DVec3;
-    use rocct_brep::topods::{Orientation, Shape};
-    use rocct_algo::make_box_brep;
-    use std::sync::{Arc, RwLock};
+    use rcad_core::Body;
 
     fn unit_box_params() -> MeshParams {
         MeshParams::with_size(0.4)
     }
 
-    /// Mount a triangulation on every top-level solid / face of `brep`,
-    /// exactly as a caller would before bridging.
-    fn tessellate(brep: &BRep) -> Arc<RwLock<BRep>> {
-        let shared = Arc::new(RwLock::new(brep.clone()));
-        let roots: Vec<Shape> = {
-            let guard = shared.read().unwrap();
-            guard
-                .roots
-                .iter()
-                .filter(|s| {
-                    matches!(
-                        s.data.as_ref(),
-                        TShape::Solid(_) | TShape::Face(_)
-                    )
-                })
-                .cloned()
-                .collect()
-        };
-        for root in roots {
-            let mesher = rocct_tess::b_rep_mesh::facade::IncrementalMesh::perform_with_deflection(
-                Arc::clone(&shared),
-                &root,
-                0.1,
-                false,
-                0.5,
-                false,
-            );
-            assert!(mesher.is_done(), "IncrementalMesh::Perform is done");
-        }
-        shared
-    }
-
     #[test]
     fn a_closed_box_fills_with_tetrahedra() {
-        let brep = meshed_unit_box();
-        let brep = brep.read().unwrap();
-        let mesh = brep_to_volume_mesh(&brep, &unit_box_params()).expect("the box bridges");
+        let body = Body::box_solid(1.0, 1.0, 1.0).expect("the unit box builds");
+        let mesh = brep_to_volume_mesh(&body, &unit_box_params()).expect("the box bridges");
 
         let report = inspect_volume_mesh(&mesh);
         assert!(report.tet_count > 0, "the box must tetrahedralize");
@@ -264,57 +225,26 @@ mod tests {
 
     #[test]
     fn a_larger_box_scales_its_volume() {
-        let brep = make_box_brep(DVec3::ZERO, DVec3::X, DVec3::Y, 2.0, 3.0, 4.0).unwrap();
-        let shared = tessellate(&brep);
-        let brep = shared.read().unwrap();
+        let body = Body::box_solid(2.0, 3.0, 4.0).expect("the box builds");
         let mesh =
-            brep_to_volume_mesh(&brep, &MeshParams::with_size(0.6)).expect("the box bridges");
+            brep_to_volume_mesh(&body, &MeshParams::with_size(0.6)).expect("the box bridges");
         let report = inspect_volume_mesh(&mesh);
         assert!(report.volume_error(24.0) < 0.02, "volume {}", report.volume);
     }
 
     #[test]
-    fn an_untessellated_brep_is_reported_not_guessed() {
-        let brep = crate::test_support::unit_box_brep();
-        let err = brep_to_volume_mesh(&brep, &unit_box_params()).unwrap_err();
-        assert_eq!(err, BridgeError::MissingTriangulation);
-    }
-
-    #[test]
-    fn a_brep_without_faces_is_reported() {
-        let brep = BRep::new();
-        let err = brep_to_volume_mesh(&brep, &unit_box_params()).unwrap_err();
+    fn an_empty_body_is_reported() {
+        let body = Body::empty();
+        let err = brep_to_volume_mesh(&body, &unit_box_params()).unwrap_err();
         assert_eq!(err, BridgeError::EmptyBoundary);
     }
 
     #[test]
     fn an_open_shell_is_reported() {
-        // A box with one face left untessellated: the walk skips that face,
-        // so the boundary has a rectangular hole and the closed-shell gate
-        // must reject it.
-        let brep = crate::test_support::unit_box_brep();
-        let shared = Arc::new(RwLock::new(brep));
-        let faces: Vec<Shape> = {
-            let guard = shared.read().unwrap();
-            crate::geometry_source::face_shapes(&guard)
-                .into_iter()
-                .cloned()
-                .collect()
-        };
-        assert_eq!(faces.len(), 6, "the box has six faces");
-        for root in faces.iter().skip(1) {
-            let mesher = rocct_tess::b_rep_mesh::facade::IncrementalMesh::perform_with_deflection(
-                Arc::clone(&shared),
-                root,
-                0.1,
-                false,
-                0.5,
-                false,
-            );
-            assert!(mesher.is_done());
-        }
-        let brep = shared.read().unwrap();
-        let err = brep_to_volume_mesh(&brep, &unit_box_params()).unwrap_err();
+        // A single planar face: a triangle surface with an open boundary.
+        let body = Body::planar_rect(DVec3::ZERO, DVec3::X, DVec3::Y, 0.0, 1.0, 0.0, 1.0)
+            .expect("the planar face builds");
+        let err = brep_to_volume_mesh(&body, &unit_box_params()).unwrap_err();
         assert!(
             matches!(err, BridgeError::NotClosed(_)),
             "expected NotClosed, got {err:?}"

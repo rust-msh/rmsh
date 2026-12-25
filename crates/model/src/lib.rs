@@ -13,10 +13,9 @@ pub use rcad_mesh::{
     Element, ElementType, GhostElement, GhostEntity, Mesh, Node, PartitionInfo, PartitionedEntity,
     PeriodicLink, Point3, Vector3, gmsh_node_count,
 };
-// The BRep -> Mesh walk moved to rcad-core's mesh_convert
-// (the kernel-boundary campaign): the re-export keeps the single
-// rmsh_model import path.
-pub use rcad_core::occt::mesh_convert::brep_to_mesh::brep_surface_mesh;
+// The neutral body -> surface mesh conversion lives in rcad-core's
+// mesh_convert; the re-export keeps the single rmsh_model import path.
+pub use rcad_core::mesh_convert::surface_mesh;
 
 // Backward compatibility aliases
 pub use topology::{TopoEdge, TopoFace, TopoSelection, TopoVertex, TopoVolume, Topology};

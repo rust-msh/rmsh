@@ -6,21 +6,18 @@ license.workspace = true
 
 [dependencies]
 rmsh-algo = { workspace = true }
-# The shared mesh data model (Mesh / Node / Element) and the BRep -> Mesh
-# walk, consumed here through the rmsh re-export so the mesh product keeps a
-# single import path.
+# The shared mesh data model (Mesh / Node / Element) and the surface mesh
+# conversion, consumed here through the rmsh re-export so the mesh product
+# keeps a single import path.
 rmsh-model = { workspace = true }
-rocct-kernel = { workspace = true }
-rocct-brep = { workspace = true }
+# The neutral geometry boundary: the bridge consumes `rcad_core::Body` only.
+rcad-core = { workspace = true }
 glam = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# The geometry-source tests build their fixture with rcad-modeling; the
-# BRep -> Mesh consumability pins and the bridge tests mount triangulations
-# through rocct-tess and consume the rmsh-algo / rmsh-io crates.
-rocct-algo = { workspace = true }
-rocct-tess = { workspace = true }
+# The bridge tests build fixtures from the neutral `Body` primitives and
+# consume the rmsh-algo / rmsh-io crates.
 rmsh-io = { workspace = true }
 # The tracked volume-bridge baseline is a JSON corpus read (and re-blessed)
 # by tests/volume_bridge_baseline.rs.

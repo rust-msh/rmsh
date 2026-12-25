@@ -103,12 +103,10 @@ pub fn model_get_bounding_box(dim: i32, tag: i32) -> PyResult<(f64, f64, f64, f6
         match model.shapes.get(&tag) {
             Some(shape) => {
                 let (min, max) = match shape {
-                    state::OccShape::BRep { brep, .. } => {
-                        let bb = brep
-                            .bounding_box()
-                            .ok_or_else(|| {
-                                PyValueError::new_err("empty shape has no bounding box")
-                            })?;
+                    state::OccShape::Body { body, .. } => {
+                        let bb = body.bounding_box().ok_or_else(|| {
+                            PyValueError::new_err("empty shape has no bounding box")
+                        })?;
                         (
                             [bb[0].x, bb[0].y, bb[0].z],
                             [bb[1].x, bb[1].y, bb[1].z],
