@@ -146,7 +146,7 @@ Functions in this namespace **must correspond 1:1 with `gmsh.model.occ.*`** in n
 
 ### `rmsh_*` — rmsh extensions
 
-Functions with the `rmsh_` prefix are **rmsh-specific** and have no Gmsh equivalent. They expose capabilities from the rcad CAD kernel that go beyond what Gmsh provides.
+Functions with the `rmsh_` prefix are **rmsh-specific** and have no Gmsh equivalent. They expose capabilities from the kernel integration that go beyond what Gmsh provides.
 
 | rmsh Python name | Purpose |
 |---|---|

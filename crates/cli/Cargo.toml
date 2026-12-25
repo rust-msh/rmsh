@@ -6,8 +6,8 @@ license.workspace = true
 description = "Command-line interface for the rmsh mesh toolchain"
 
 # Dependency charter (rmsh ROADMAP.md section 0, hard constraint): std +
-# rmsh-owned crates + open-source rcad only. No clap: argument parsing for
-# the three verbs is hand-rolled in src/lib.rs.
+# rmsh-owned crates only; the CLI is kernel-independent. No clap: argument
+# parsing for the three verbs is hand-rolled in src/lib.rs.
 [dependencies]
 rmsh-model = { workspace = true }
 rmsh-geo = { workspace = true }

@@ -2,13 +2,13 @@
 //! rmsh meshing algorithms query geometry truth (closest point, normal,
 //! curvature) without depending on any CAD kernel.
 //!
-//! # Layering (charter, ROADMAP §0; adjudication in the landscape doc §C)
+//! # Layering
 //!
-//! The trait is DEFINED here in rmsh-algo — a zero-rcad crate — and
-//! IMPLEMENTED by rcad-consuming adapters (the `rmsh-bridge` crate wraps the
-//! open-source rcad kernel). The dependency direction is always
-//! rcad → rmsh: rmsh never implements this trait against a concrete kernel,
-//! and the core rmsh crates stay rcad-free. Purely mathematical sources
+//! The trait is DEFINED here in rmsh-algo, a kernel-independent crate, and
+//! IMPLEMENTED by kernel integration crates (for example `rmsh-springrep`
+//! wraps the springrep kernel). The dependency direction is always
+//! kernel → rmsh: the core rmsh crates never implement this trait against a
+//! concrete kernel, so they stay kernel-free. Purely mathematical sources
 //! (distance to a point cloud, analytic fields) live in rmsh itself and do
 //! not need this trait's kernel half.
 //!
@@ -33,9 +33,10 @@
 //! # Adjudications recorded for the main line
 //!
 //! - Points are [`glam::DVec3`]: the meshing-facing query layer aligns with
-//!   the rcad kernel's math type so adapters convert nothing. The rmsh core
-//!   model/geo crates keep nalgebra and are untouched by this (rmsh-io
-//!   already uses glam; glam is plain open-source math, not an rcad crate).
+//!   the math type the kernel integrations convert from so adapters convert
+//!   nothing. The rmsh core model/geo crates keep nalgebra and are untouched
+//!   by this (rmsh-io already uses glam; glam is plain open-source math, not
+//!   a kernel crate).
 //! - `uv` IS carried in v1: (point, normal, uv) is the triple a surface
 //!   local-property evaluation answers in one shot (GeomLProp_SLProps
 //!   semantics), and the size-field framework needs the hit parameters to
@@ -81,7 +82,7 @@ pub struct GeometryHit {
 /// The meshing-oriented geometry abstraction (module docs carry the full
 /// layering + contract).
 ///
-/// Implemented by rcad adapters (see the `rmsh-bridge` crate), never by
+/// Implemented by kernel integration crates (see `rmsh-springrep`), never by
 /// rmsh itself against a concrete kernel.
 pub trait GeometrySource {
     /// Closest point on the geometry to `query`, with the surface normal
@@ -102,7 +103,7 @@ mod tests {
     ///
     /// `closest_hit` returns the query's own (x, y) with z clamped to 0 and
     /// the +Z normal; curvature is exactly `[0, 0]` (defined, not `None` —
-    /// this is what the rcad kernel answers for planes and the contract the
+    /// this is what a kernel answers for planes and the contract the
     /// curvature field will rely on).
     struct FakePlaneSource;
 

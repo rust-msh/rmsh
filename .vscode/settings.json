@@ -6,7 +6,6 @@
         "Pop-Location": true,
         "git config": true,
         "Test-Path": true,
-        "git -C vendor/rcad": true,
         "git add": true,
         "git commit": true,
         "&": true,

@@ -1,49 +1,36 @@
-//! `model.occ.*` bindings: OCC-style CAD construction over the neutral
-//! `rcad_core::Body` boundary — primitives from the `Body` constructors,
-//! booleans from `Body::boolean`, transforms via `Body::apply_transform`,
-//! STEP import via `rcad-io-step` and surface synchronization through the
-//! neutral `rmsh_model::surface_mesh` conversion.
+//! `model.occ.*` bindings: OCC-style CAD construction over the default
+//! kernel integration ([`rmsh_springrep`]) — primitives, booleans,
+//! transforms, mass properties and STEP import, with the surface mesh mounted
+//! through the kernel-neutral tessellation door.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use glam::{DAffine3, DMat3, DQuat, DVec3};
-use pyo3::exceptions::{PyIOError, PyNotImplementedError, PyRuntimeError, PyValueError};
+use glam::DVec3;
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use rcad_core::{Body, BoolOp, ProfileSegment};
+use rmsh_springrep::{Solid, boolean, measure, primitives, step, transform};
 
 use crate::state::{with_current_model, OccShape};
 
-fn insert_body(model: &mut crate::state::Model, dim: i32, body: Body) -> i32 {
+fn insert_body(model: &mut crate::state::Model, dim: i32, body: Solid) -> i32 {
     let tag = model.alloc_tag();
     model.shapes.insert(tag, OccShape::Body { dim, body });
     tag
 }
 
 fn build_err(e: impl std::fmt::Display) -> PyErr {
-    PyValueError::new_err(format!("rcad primitive build failed: {e}"))
+    PyValueError::new_err(format!("primitive build failed: {e}"))
 }
 
-fn ref_dir_for(axis: DVec3) -> DVec3 {
-    let a = axis.normalize_or_zero();
-    let candidate = if a.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
-    candidate.cross(a).normalize_or_zero()
+fn to_arr(p: DVec3) -> [f64; 3] {
+    [p.x, p.y, p.z]
 }
 
 /// A planar face bounded by a closed polygon through `points`.
-fn polygon_face(points: &[DVec3]) -> rcad_core::Result<Body> {
-    let n = points.len();
-    if n < 3 {
-        return Err(rcad_core::GeometryError::Invalid(
-            "a polygon face needs at least three points".into(),
-        ));
-    }
-    let segments: Vec<ProfileSegment> = (0..n)
-        .map(|i| ProfileSegment::Line {
-            p0: points[i],
-            p1: points[(i + 1) % n],
-        })
-        .collect();
-    Body::patch_profile(&segments)
+fn polygon_face(points: &[DVec3]) -> rmsh_springrep::Result<Solid> {
+    let points: Vec<[f64; 3]> = points.iter().map(|p| to_arr(*p)).collect();
+    primitives::planar_polygon(&points)
 }
 
 #[pyfunction]
@@ -52,8 +39,7 @@ pub fn model_occ_add_box(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let body = Body::box_solid(dx, dy, dz).map_err(build_err)?;
-        body.apply_transform(DAffine3::from_translation(DVec3::new(x, y, z)));
+        let body = primitives::box_solid([x, y, z], [dx, dy, dz]).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_body(model, 3, body),
             t => {
@@ -68,7 +54,7 @@ pub fn model_occ_add_box(
 #[pyo3(signature = (x, y, z, r, tag=-1))]
 pub fn model_occ_add_sphere(x: f64, y: f64, z: f64, r: f64, tag: i32) -> PyResult<i32> {
     with_current_model(|model| {
-        let body = Body::sphere(DVec3::new(x, y, z), r).map_err(build_err)?;
+        let body = primitives::sphere([x, y, z], r).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_body(model, 3, body),
             t => {
@@ -88,18 +74,10 @@ pub fn model_occ_add_cylinder(
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let axis = DVec3::new(dx, dy, dz);
-        let height = axis.length();
-        if height <= 0.0 {
+        if axis.length() <= 0.0 {
             return Err(PyValueError::new_err("cylinder axis vector is zero"));
         }
-        let body = Body::cylinder(
-            DVec3::new(x, y, z),
-            axis,
-            ref_dir_for(axis),
-            r,
-            height,
-        )
-        .map_err(build_err)?;
+        let body = primitives::cylinder([x, y, z], [dx, dy, dz], r).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_body(model, 3, body),
             t => {
@@ -117,19 +95,10 @@ pub fn model_occ_add_cone(
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let axis = DVec3::new(dx, dy, dz);
-        let height = axis.length();
-        if height <= 0.0 {
+        if axis.length() <= 0.0 {
             return Err(PyValueError::new_err("cone axis vector is zero"));
         }
-        let body = Body::cone(
-            DVec3::new(x, y, z),
-            axis,
-            ref_dir_for(axis),
-            r1,
-            r2,
-            height,
-        )
-        .map_err(build_err)?;
+        let body = primitives::cone([x, y, z], [dx, dy, dz], r1, r2).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_body(model, 3, body),
             t => {
@@ -152,14 +121,7 @@ pub fn model_occ_add_torus(
         if axis.length() <= 0.0 {
             return Err(PyValueError::new_err("torus axis vector is zero"));
         }
-        let body = Body::torus(
-            DVec3::new(x, y, z),
-            axis,
-            ref_dir_for(axis),
-            r1,
-            r2,
-        )
-        .map_err(build_err)?;
+        let body = primitives::torus([x, y, z], [dx, dy, dz], r1, r2).map_err(build_err)?;
         Ok(match tag {
             -1 => insert_body(model, 3, body),
             t => {
@@ -176,10 +138,10 @@ pub fn model_occ_add_rectangle(
     x: f64, y: f64, z: f64, dx: f64, dy: f64, tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
-        let body = Body::planar_rect(
-            DVec3::new(x, y, z),
-            DVec3::X,
-            DVec3::Y,
+        let body = primitives::planar_rect(
+            [x, y, z],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
             0.0,
             dx,
             0.0,
@@ -196,9 +158,9 @@ pub fn model_occ_add_rectangle(
     })
 }
 
-/// v1 fidelity note: the disk is a 64-gon planar face (rcad has no analytic
-/// ellipse face primitive yet) - the same documented-deviation pattern as
-/// the P3 corpus field discretization.
+/// v1 fidelity note: the disk is a 64-gon planar face (the kernel has no
+/// analytic ellipse face primitive exposed here) — the same documented
+/// deviation pattern as the P3 corpus field discretization.
 #[pyfunction]
 #[pyo3(signature = (xc, yc, zc, rx, ry, tag=-1))]
 pub fn model_occ_add_disk(xc: f64, yc: f64, zc: f64, rx: f64, ry: f64, tag: i32) -> PyResult<i32> {
@@ -426,14 +388,12 @@ fn fold_boolean(
                     )))
                 }
             };
-            let op = match flavor {
+            current = match flavor {
                 // Within the object list, cut/intersect group with fuse.
-                BooleanFlavor::Cut | BooleanFlavor::Fuse => BoolOp::Union,
-                BooleanFlavor::Intersect => BoolOp::Intersection,
-            };
-            current = current
-                .boolean(&next, op)
-                .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))?;
+                BooleanFlavor::Cut | BooleanFlavor::Fuse => boolean::union(&current, &next),
+                BooleanFlavor::Intersect => boolean::intersection(&current, &next),
+            }
+            .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))?;
         }
         for (_, t) in &tools {
             let tool = match model.shapes.get(t) {
@@ -444,14 +404,12 @@ fn fold_boolean(
                     )))
                 }
             };
-            let op = match flavor {
-                BooleanFlavor::Cut => BoolOp::Cut,
-                BooleanFlavor::Fuse => BoolOp::Union,
-                BooleanFlavor::Intersect => BoolOp::Intersection,
-            };
-            current = current
-                .boolean(&tool, op)
-                .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))?;
+            current = match flavor {
+                BooleanFlavor::Cut => boolean::difference(&current, &tool),
+                BooleanFlavor::Fuse => boolean::union(&current, &tool),
+                BooleanFlavor::Intersect => boolean::intersection(&current, &tool),
+            }
+            .map_err(|e| PyRuntimeError::new_err(format!("boolean failed: {e}")))?;
         }
         let tag = insert_body(model, 3, current);
         let out = vec![(3, tag)];
@@ -577,7 +535,7 @@ pub fn model_occ_translate(dim_tags: Vec<(i32, i32)>, dx: f64, dy: f64, dz: f64)
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
                 Some(OccShape::Body { body, .. }) => {
-                    body.apply_transform(DAffine3::from_translation(DVec3::new(dx, dy, dz)));
+                    *body = transform::translate(body, [dx, dy, dz]).map_err(build_err)?;
                 }
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
@@ -597,14 +555,12 @@ pub fn model_occ_rotate(
         if axis.length() == 0.0 {
             return Err(PyValueError::new_err("rotation axis is zero"));
         }
-        let pivot = DVec3::new(x, y, z);
-        let rot = DAffine3::from_rotation_translation(
-            DQuat::from_axis_angle(axis.normalize(), angle),
-            pivot,
-        ) * DAffine3::from_translation(-pivot);
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::Body { body, .. }) => body.apply_transform(rot),
+                Some(OccShape::Body { body, .. }) => {
+                    *body = transform::rotate(body, [x, y, z], [ax, ay, az], angle)
+                        .map_err(build_err)?;
+                }
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
             }
@@ -619,18 +575,11 @@ pub fn model_occ_dilate(
     dim_tags: Vec<(i32, i32)>, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64,
 ) -> PyResult<()> {
     with_current_model(|model| {
-        let pivot = DVec3::new(x, y, z);
-        let scale = DMat3::from_cols(
-            DVec3::new(a, 0.0, 0.0),
-            DVec3::new(0.0, b, 0.0),
-            DVec3::new(0.0, 0.0, c),
-        );
-        let m = DAffine3::from_translation(pivot)
-            * DAffine3::from_mat3(scale)
-            * DAffine3::from_translation(-pivot);
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::Body { body, .. }) => body.apply_transform(m),
+                Some(OccShape::Body { body, .. }) => {
+                    *body = transform::scale(body, [x, y, z], a, b, c).map_err(build_err)?;
+                }
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
             }
@@ -644,18 +593,14 @@ pub fn model_occ_dilate(
 pub fn model_occ_mirror(dim_tags: Vec<(i32, i32)>, a: f64, b: f64, c: f64, d: f64) -> PyResult<()> {
     with_current_model(|model| {
         let n = DVec3::new(a, b, c);
-        let len = n.length();
-        if len == 0.0 {
+        if n.length() == 0.0 {
             return Err(PyValueError::new_err("mirror plane normal is zero"));
         }
-        let n = n / len;
-        let d = d / len;
-        // Reflection across the plane n.x + d = 0: x' = x - 2 (n.x + d) n.
-        let nn = DMat3::from_cols(n * n.x, n * n.y, n * n.z);
-        let m = DAffine3::from_mat3_translation(DMat3::IDENTITY - 2.0 * nn, -2.0 * d * n);
         for (_, t) in &dim_tags {
             match model.shapes.get_mut(t) {
-                Some(OccShape::Body { body, .. }) => body.apply_transform(m),
+                Some(OccShape::Body { body, .. }) => {
+                    *body = transform::mirror(body, [a, b, c], d).map_err(build_err)?;
+                }
                 Some(_) => {}
                 None => return Err(PyValueError::new_err(format!("entity {t} not found"))),
             }
@@ -672,7 +617,7 @@ pub fn model_occ_copy(dim_tags: Vec<(i32, i32)>) -> PyResult<Vec<(i32, i32)>> {
             let cloned = match model.shapes.get(t) {
                 Some(OccShape::Body { dim, body }) => OccShape::Body {
                     dim: *dim,
-                    body: body.deep_clone(),
+                    body: body.clone(),
                 },
                 Some(OccShape::Point(p)) => OccShape::Point(*p),
                 Some(OccShape::Line(a, b)) => OccShape::Line(*a, *b),
@@ -712,9 +657,7 @@ pub fn model_occ_import_shapes(
     format: &str,
 ) -> PyResult<Vec<(i32, i32)>> {
     let _ = (highest_dim_only, format);
-    let text = std::fs::read_to_string(&file_name)
-        .map_err(|e| PyIOError::new_err(e.to_string()))?;
-    let body = rcad_io_step::load_cad_text(Some(&file_name), &text)
+    let body = step::read_step_file(Path::new(&file_name))
         .map_err(|e| PyValueError::new_err(format!("shape import failed: {e}")))?;
     with_current_model(|model| {
         let tag = insert_body(model, 3, body);
@@ -727,7 +670,7 @@ pub fn model_occ_import_shapes(
 #[pyfunction]
 pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
     with_current_model(|model| match model.shapes.get(&tag) {
-        Some(OccShape::Body { body, .. }) => Ok(body.volume()),
+        Some(OccShape::Body { body, .. }) => Ok(measure::volume(body)),
         Some(_) => Ok(0.0),
         None => Err(PyValueError::new_err(format!("entity {tag} not found"))),
     })
@@ -737,10 +680,10 @@ pub fn model_occ_get_mass(tag: i32) -> PyResult<f64> {
 pub fn model_occ_get_properties(tag: i32) -> PyResult<(f64, f64, f64, f64, f64)> {
     with_current_model(|model| match model.shapes.get(&tag) {
         Some(OccShape::Body { body, .. }) => {
-            let vol = body.volume();
-            let area = body.area();
-            let c = body.centroid();
-            Ok((vol, area, c.x, c.y, c.z))
+            let vol = measure::volume(body);
+            let area = measure::area(body);
+            let c = measure::centroid(body);
+            Ok((vol, area, c[0], c[1], c[2]))
         }
         Some(_) => Ok((0.0, 0.0, 0.0, 0.0, 0.0)),
         None => Err(PyValueError::new_err(format!("entity {tag} not found"))),
@@ -754,7 +697,7 @@ pub fn model_occ_get_properties(tag: i32) -> PyResult<(f64, f64, f64, f64, f64)>
 pub fn model_occ_fillet(tag: i32, curve_tags: Vec<i32>, radii: Vec<f64>) -> PyResult<i32> {
     let _ = (tag, curve_tags, radii);
     Err(PyNotImplementedError::new_err(
-        "occ.fillet needs the fillet kernel (TKFillet port) - not available yet",
+        "occ.fillet needs the fillet kernel - not available yet",
     ))
 }
 
@@ -763,7 +706,7 @@ pub fn model_occ_fillet(tag: i32, curve_tags: Vec<i32>, radii: Vec<f64>) -> PyRe
 pub fn model_occ_chamfer(tag: i32, curve_tags: Vec<i32>, distances: Vec<f64>) -> PyResult<i32> {
     let _ = (tag, curve_tags, distances);
     Err(PyNotImplementedError::new_err(
-        "occ.chamfer needs the fillet kernel (TKFillet port) - not available yet",
+        "occ.chamfer needs the fillet kernel - not available yet",
     ))
 }
 
@@ -799,7 +742,19 @@ pub fn model_occ_heal_shapes(tag: i32, tolerance: f64) -> PyResult<()> {
 
 // ── synchronize ──────────────────────────────────────────────────────
 
-/// Synchronize: convert every CAD body through the neutral surface mesh
+/// The tessellation deflection for synchronization: a fraction of the
+/// shape's bounding-box diagonal.
+fn sync_deflection(body: &Solid) -> f64 {
+    let diagonal = measure::bounding_box(body)
+        .map(|(lo, hi)| {
+            let d = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        })
+        .unwrap_or(1.0);
+    (diagonal * 0.01).max(1.0e-4)
+}
+
+/// Synchronize: convert every CAD body through the kernel-neutral surface mesh
 /// door into the model's mesh (welded Triangle3 per entity), and record the
 /// element -> entity map so physical groups apply at write time.
 #[pyfunction]
@@ -809,7 +764,8 @@ pub fn model_occ_synchronize() -> PyResult<()> {
         let mut element_entity: BTreeMap<u64, i32> = BTreeMap::new();
         for (&tag, shape) in &model.shapes {
             if let OccShape::Body { body, .. } = shape {
-                let part = rmsh_model::surface_mesh(body);
+                let part = rmsh_springrep::surface_mesh(body, sync_deflection(body))
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
                 let offset = mesh.nodes.keys().copied().max().unwrap_or(0);
                 let mut map: BTreeMap<u64, u64> = BTreeMap::new();
                 for node in part.nodes.values() {

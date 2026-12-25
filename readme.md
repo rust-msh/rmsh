@@ -1,49 +1,54 @@
 # rmsh
 
-A Rust mesh generation and optimization framework with CAD kernel integration.
+A Rust mesh generation and optimization framework, independent of any CAD
+kernel.
+
+The core crates (`model`, `geo`, `io`, `algo`, `cli`) know nothing about a CAD
+kernel. A consumer opts into geometry by depending on a kernel integration
+crate; this workspace ships one, [`rmsh-springrep`](crates/springrep), built on
+the [springrep](https://github.com/springcraft-ai/springrep) exact B-rep
+kernel.
 
 ## Features
 
 - 2D/3D mesh generation (Delaunay, frontal, paving)
 - Mesh optimization (Laplacian smoothing, quality optimization)
-- CAD boolean operations (union, intersection, difference) via rcad2
-- STEP and Gmsh MSH file I/O
-- Interactive 3D viewer (desktop via egui + wgpu)
-- Python bindings (PyO3)
+- Kernel-independent meshing seams: a `GeometrySource` trait (closest point,
+  normal, curvature) and a closed-surface → volume-mesh bridge
+- STEP and Gmsh MSH file I/O (STEP through the kernel integration)
+- Kernel integration via `rmsh-springrep` (primitives, booleans, transforms,
+  mass properties, tessellation)
+- Python bindings (PyO3) over the default kernel integration
 
 ## Project Structure
 
 ```
 rmsh/
 ├── crates/
-│   ├── algo/        # Mesh generation & optimization algorithms
-│   ├── model/       # Mesh data structures (Node, Element, GModel)
+│   ├── model/       # Mesh data model (Mesh, Node, Element, GModel) — kernel-independent
 │   ├── geo/         # Geometry processing & topology classification
-│   ├── io/          # File I/O (STEP, Gmsh MSH v2/v4)
-│   ├── renderer/    # WebGPU rendering pipeline
-│   ├── viewer/      # Desktop viewer application
-│   └── py/          # Python bindings
-├── vendor/
-│   └── rcad2/       # CAD kernel submodule (BRep, boolean ops, STEP)
-│       ├── libs/rcad-kernel/       # BRep data structures
-│       ├── libs/rcad-modeling/     # Primitive shape builders
-│       ├── libs/rcad-algorithms/   # Boolean operations
-│       ├── libs/rcad-step/         # STEP reader/writer
-│       └── libs/rcad-render/       # GPU tessellation & rendering
+│   ├── io/          # File I/O (Gmsh MSH v2/v4, VTK)
+│   ├── algo/        # Mesh generation & optimization algorithms, GeometrySource, surface→volume bridge
+│   ├── springrep/   # springrep kernel integration (optional default)
+│   ├── cli/         # Command-line interface (kernel-independent)
+│   └── py/          # Python bindings (over rmsh-springrep)
 └── testdata/
 ```
 
-## Run viewer as desktop app
+## Kernel integration
 
-```
-cargo run -p rmsh-viewer
-```
+The mesh product never names a CAD kernel. To mesh real geometry, a consumer
+implements the kernel seams in an integration crate:
 
-## Run viewer as web app
+- tessellate the kernel's geometry into an `rmsh_model::Mesh` (see
+  `rmsh_model::mesh_from_triangles`), then call
+  `rmsh_algo::volume_mesh_from_surface` to fill a closed shell;
+- optionally implement `rmsh_algo::GeometrySource` for closest-point, normal
+  and curvature queries.
 
-```
-trunk serve
-```
+`rmsh-springrep` is the reference implementation of both seams. A user with a
+different kernel can write the same two adapters and keep the rest of rmsh
+unchanged.
 
 ## Run tests
 
@@ -52,6 +57,8 @@ cargo test --workspace
 ```
 
 ## Python bindings
+
+The bindings bind against `rmsh-springrep` as the default kernel.
 
 ```sh
 cd crates/py

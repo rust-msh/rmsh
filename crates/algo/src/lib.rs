@@ -41,10 +41,20 @@ pub use traits::{
 // ─── Geometry-source abstraction (dependency inversion, P2) ───────────────────
 
 /// The meshing-oriented geometry abstraction: closest-point / normal /
-/// curvature queries, defined here (zero-rcad) and implemented by rcad
-/// adapters on the consuming side (see the `rmsh-bridge` crate).
+/// curvature queries, defined here in the kernel-independent core and
+/// implemented by a kernel integration crate (see `rmsh-springrep`).
 pub mod geometry_source;
 pub use geometry_source::{GeometryHit, GeometrySource};
+
+// ─── Surface -> volume bridge (kernel-neutral) ────────────────────────────────
+
+/// The general meshing bridge: a closed triangle surface mesh -> volume mesh,
+/// with the closed-shell gate and the no-solver quality report. A kernel
+/// integration tessellates its geometry into the surface mesh and calls this.
+pub mod volume;
+pub use volume::{
+    VolumeMeshError, VolumeMeshReport, inspect_volume_mesh, tetrahedra, volume_mesh_from_surface,
+};
 
 // ─── Size-field framework (adaptive sizing, P2) ───────────────────────────────
 

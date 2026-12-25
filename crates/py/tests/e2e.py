@@ -2,7 +2,7 @@
 #
 # The rmsh Python API deliberately mirrors the gmsh API (replace `gmsh.`
 # with `rmsh.`). This script pins the end-to-end contract on the CURRENT
-# rmsh + rcad reality: OCC-style primitives, the real boolean kernel,
+# rmsh + springrep reality: OCC-style primitives, the real boolean kernel,
 # STEP import/export, surface + volume meshing, and the gmsh-shaped
 # getNodes/getElements data layout (element type numbers are the gmsh
 # MSH type ids - Tet4 = 4, Tri3 = 2).
@@ -110,15 +110,11 @@ def main():
 
     imported = rmsh.model.occ.importShapes(step_path)
     assert imported and imported[0][0] == 3, "STEP must re-import as a solid"
-    # The exported file is structurally exact (1 MANIFOLD_SOLID_BREP,
-    # 7 ADVANCED_FACE, the spherical notch face). The reader-side
-    # reconstruction of the spherical trim face carries a KNOWN rcad-step
-    # defect: mass 1.7319 (= box minus the FULL sphere) against the kernel
-    # 1.8660 (= box minus the half sphere). Pinned here as the defect
-    # itself - when the rcad-step reader is fixed, this assert flips and
-    # the pin updates to the exact value.
+    # The exported file carries the notch face exactly; the kernel
+    # integration's STEP reader reconstructs the trimmed spherical face, so
+    # the re-imported mass is the exact box-minus-half-sphere volume.
     mass_i = rmsh.model.occ.getMass(imported[0][1])
-    approx(mass_i, 1.7319, 0.01)
+    approx(mass_i, expect, 1e-2)
     bb_i = rmsh.model.getBoundingBox(3, imported[0][1])
     for a, b in zip(bb_i, rmsh.model.getBoundingBox(3, solid)):
         approx(a, b, 1e-5)

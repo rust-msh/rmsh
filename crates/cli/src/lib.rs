@@ -3,8 +3,8 @@
 //! Adjudications pinned here:
 //!
 //! - **Hand-rolled argument parsing, no clap.** The dependency charter
-//!   (rmsh ROADMAP.md section 0, hard constraint) whitelists only `std`,
-//!   rmsh-owned crates and open-source rcad kernel crates. clap is none of
+//!   (rmsh ROADMAP.md section 0, hard constraint) whitelists only `std` and
+//!   rmsh-owned crates; the CLI is kernel-independent. clap is none of
 //!   those, and a three-verb CLI is small enough that hand-rolled subcommand
 //!   matching keeps the charter intact.
 //! - **Output flavor by flags, never inferred from the file name.** `.msh`

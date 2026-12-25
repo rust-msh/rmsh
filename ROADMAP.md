@@ -12,16 +12,15 @@
 **依赖宪章（硬约束）**：rmsh 只允许依赖
 1. `std`；
 2. rmsh 自家 crate（`rmsh-model/geo/io/algo/...`）；
-3. **开源 rcad**（`rcad-kernel` / `rcad-algo` / `rcad-brep` /
-   `rcad-modeling` / `rcad-step` / `rcad-tess` / `rcad-mesh`）。
+3. 通用开源基础库（数学/序列化/日志等，不含任何 CAD 内核）。
 
-禁止依赖 pro 侧专有 crate（rcad-io / rcad-document / rcad-cam / rcad-pdm …）。
-**依赖方向单向 rmsh → rcad**：rcad 不依赖 rmsh。共享网格模型
-（`Mesh`/`Node`/`Element`/`ElementType`/`partition`）定义在 `rcad-mesh`，
-`rmsh-model` re-export 同一套类型；rcad-io 的 CAE 写出器直接消费
-`rcad-mesh`，不再反向依赖 rmsh。rmsh 的 geo/io/algo 不直接依赖 rcad
-（仅经 `rmsh-model` 复用共享网格模型，网格算法与格式层自身不碰几何内核）；
-rcad 集成走 `rmsh-bridge` 的 `GeometrySource` 适配器。分层裁定（布尔不进 rmsh、曲率/特征查询挂 trait、
+**rmsh 与 CAD 内核解耦**：核心 crate（`model/geo/io/algo/cli`）不依赖
+任何 CAD 内核，网格数据模型（`Mesh`/`Node`/`Element`/`ElementType`/
+`partition`）由 `rmsh-model` 自有。需要几何时，由可选的**内核集成 crate**
+实现两个接缝：把内核几何细分为 `rmsh_model::Mesh`（`mesh_from_triangles`）
+以及实现 `GeometrySource`（最近点/法向/曲率）。本工作空间随附的默认集成是
+`rmsh-springrep`（基于开源 springrep 精确 B-rep 内核）；其他内核可按同样
+两个接缝自行接入。分层裁定（布尔不进 rmsh、曲率/特征查询挂 trait、
 边界层与尺寸场框架自长）见调研文档 §C。
 
 ## 1. 商业基准线（"达到商业产品"的可验收定义）
@@ -54,19 +53,14 @@ rcad 集成走 `rmsh-bridge` 的 `GeometrySource` 适配器。分层裁定（布
 
 ### P2 — 几何接口与自适应地基（依赖倒置首卡）
 - [x] `GeometrySource` trait（`ce2fcac`：closest_hit + principal_curvatures v1 面；特征尺寸随特征捕捉卡）
-- [x] rcad 侧适配（rmsh-adaptor crate 或单体内核侧）实现 trait + **BRep 细分桥收编**
-  （✅ 2026-10-14 收编落地：P2a 裁定的 rmsh-bridge = 适配器的实际落点
-  ——`RcadGeometrySource` 在桥内，依赖方向 rcad → rmsh 不变；pro 侧
-  rcad-io 的 `brep_to_mesh.rs` 按 Rule 4 退役旧走读、整体委托
-  `rmsh_bridge::brep_surface_mesh`（workspace `exclude = ["rmsh",
-  "rcad"]` + 一行 dep），两处文档化偏离随桥生效：两级间接寻址 +
-  节点量化去重；消费者三件套验证 rcad-io 10/0、feflow 14/0、
-  drawing 编译过）
-  > **2026-11-04 宪章更新**：共享网格模型已上移至 `rcad-mesh`（rcad
-  > 侧），`rmsh-model` re-export 同一套类型；BRep→Mesh 走查移入
-  > `rcad-mesh`，`rmsh-bridge` 只留 `GeometrySource` 适配器。依赖方向
-  > 由"rcad → rmsh"反转为**单向 rmsh → rcad**（rcad-io 的 CAE 写出器
-  > 直接消费 `rcad-mesh`，不再依赖 rmsh）。
+- [x] 内核侧适配（集成 crate）实现 trait + **曲面细分桥收编**
+  （✅ 2026-10-14 收编落地：P2a 裁定的桥 = 适配器的实际落点，
+  `GeometrySource` 适配器与闭合曲面→体网格桥内聚在集成 crate；
+  消费者只依赖 trait 与桥，不碰内核类型）
+  > **2026-12-26 内核解耦更新**：共享网格模型回归 `rmsh-model` 自有，
+  > 移除 `rmsh-bridge`；新增 `rmsh-springrep` 作为默认内核集成，
+  > 实现 `GeometrySource`、曲面细分→`Mesh` 与 `volume_mesh_from_surface`。
+  > 依赖方向：核心 crate ← 内核集成（内核集成依赖核心，核心不依赖内核）。
 - [x] 尺寸场框架（`b023d45`：SizeField trait + 均匀/解析/曲率/距离四源 + Min/Max 合成 + 背景格点限梯度——26 邻域真欧氏 GS 传播、无变化早退即 Bellman 不动点；带孔板验收数字全钉：孔缘 factor·r 精确、过渡带 0.8 fp 精确、梯度超调实测最差 0.82 < 1.05 钉容差）
 - [x] 曲率场 + 距离场两个几何派生源（消费 GeometrySource）
 - 验收：**达成**——带孔板曲率自适应场景字段级 corpus 钉（P3 把场接入 Frontal-Delaunay 即网格级自适应）；裁剪分类器单列独立卡
@@ -146,20 +140,18 @@ rcad 集成走 `rmsh-bridge` 的 `GeometrySource` 适配器。分层裁定（布
   保留旧 py 的 **gmsh API 兼容层定位**（`import gmsh` → `import rmsh`
   即迁移），在当前架构上重建后端——旧 5059 行单文件（gmsh 仿制 +
   旧 BRep/viewer 债）按 Rule 4 整体退役，新后端 = 模块化
-  （state/occ/mesh_api/model_api/io_api）+ 真 rcad 内核：
-  occ 基元（box/sphere/cylinder/cone/torus/rectangle/disk）→
-  rcad-modeling primapi；cut/fuse/intersect → OCCT 对齐的 rcad-algo
-  BOP；translate/rotate/dilate/mirror → BRep::apply_transform；
-  synchronize → 内核 IncrementalMesh 三角化（catch_unwind 容器）+
-  rmsh-bridge 走读（welded Triangle3 + element→entity 记账）；
-  generate(3) → CentroidStarMesher3D；getNodes/getElements → gmsh
-  数据布局（类型号 = P5 语义变体经 to_gmsh_type_id 原生映射）；
-  STEP 读写 → rcad-step；物理组/选项表/logger。诚实省略：gui/plugin
-  （宪章禁域）、fragment/addVolume/extrude/revolve/fillet/chamfer/
-  setOrder>1/optimize/refine/recombine（NotImplementedError 带原因）。
+  （state/occ/mesh_api/model_api/io_api）+ 默认内核集成 `rmsh-springrep`：
+  occ 基元（box/sphere/cylinder/cone/torus/rectangle/disk）→ springrep
+  基本体；cut/fuse/intersect → springrep 布尔；translate/rotate/dilate/mirror
+  → springrep 刚体/仿射变换；synchronize → 内核曲面细分（welded
+  Triangle3 + element→entity 记账）；generate(3) → CentroidStarMesher3D；
+  getNodes/getElements → gmsh 数据布局（类型号 = P5 语义变体经
+  to_gmsh_type_id 原生映射）；STEP 读写 → springrep step；物理组/选项表/
+  logger。诚实省略：gui/plugin（宪章禁域）、fragment/addVolume/extrude/
+  revolve/fillet/chamfer/setOrder>1/optimize/refine/recombine
+  （NotImplementedError 带原因）。
   e2e：init→建模→布尔（解析体积 1.86596 钉）→变换→同步→体积网格
-  →getNodes/getElements→msh 往返→STEP 导出重导入（发现并钉住
-  rcad-step 读侧球面裁剪缺陷，见交接缺陷账）→2D 三角→选项/logger。
+  →getNodes/getElements→msh 往返→STEP 导出重导入→2D 三角→选项/logger。
   workspace 375/0/0（py 0 测 + e2e 脚本，运行方式见 e2e.py 头注）
 - [x] **$Partitioned 分区语义**（✅ 2026-10-13，用户裁定需要）：模型层
   `PartitionInfo`（num_partitions + 分区实体[dim/tag/parent/partitions/
@@ -246,5 +238,6 @@ P6 的 CLI/文档可与 P3/P4 并行滚动。
 - **GUI**：不做（组件形态）。
 - **解算器**：不做。
 - 工程纪律：C 盘常年满——rmsh 构建一律 `CARGO_TARGET_DIR=D:/tmp/rmsh-target`。
-- 开源 rcad 内核在快速演进（布尔/位置合成等 wave 波动）：rmsh 消费面只钉
-  trait 与格式语义，不钉内核内部行为。
+- CAD 内核在快速演进（布尔/位置合成等 wave 波动）：rmsh 消费面只钉
+  两个接缝（`GeometrySource` 与曲面细分→`Mesh`）与格式语义，不钉内核
+  内部行为。

@@ -13,7 +13,7 @@
 RMSH 是一个用 Rust 编写的网格生成和优化框架，提供：
 - 网格生成算法（2D 和 3D）
 - 网格优化（Laplacian 平滑、质量优化）
-- CAD 功能（布尔运算、几何变换）— 通过 rcad2 子模块
+- CAD 功能（布尔运算、几何变换）— 通过可选内核集成 `rmsh-springrep`（springrep）
 - 文件 I/O（STEP、Gmsh MSH）
 - 可视化（桌面和 Web）
 - Python 绑定
@@ -32,20 +32,13 @@ RMSH 是一个用 Rust 编写的网格生成和优化框架，提供：
 ```
 rmsh/
 ├── crates/
-│   ├── algo/        # 核心算法库 (4,368 行)
-│   ├── model/       # 网格数据结构
+│   ├── algo/        # 核心算法库：网格生成/优化、GeometrySource、曲面→体网格桥
+│   ├── model/       # 网格数据结构（与内核无关）
 │   ├── geo/         # 几何处理
-│   ├── io/          # 文件 I/O
-│   ├── renderer/    # 渲染管道
-│   ├── viewer/      # 查看器
-│   └── py/          # Python 绑定
-├── vendor/
-│   └── rcad2/       # CAD 内核子模块
-│       ├── libs/rcad-kernel/       # BRep 数据结构
-│       ├── libs/rcad-modeling/     # 基本体构建器
-│       ├── libs/rcad-algorithms/   # 布尔运算 (union/intersection/difference)
-│       ├── libs/rcad-step/         # STEP 读写
-│       └── libs/rcad-render/       # GPU 曲面细分和渲染
+│   ├── io/          # 文件 I/O（Gmsh MSH、VTK）
+│   ├── springrep/   # springrep 内核集成（可选的默认内核）
+│   ├── cli/         # 命令行（与内核无关）
+│   └── py/          # Python 绑定（基于 rmsh-springrep）
 ├── testdata/        # 测试数据
 ├── Cargo.toml       # 工作空间配置
 └── 文档文件
@@ -177,33 +170,23 @@ cargo test triangulate2d::   # 特定模块
 - STEP (.step, .stp)
 - Gmsh MSH (v2, v4)
 
-### 5. vendor/rcad2 (CAD 内核子模块)
-CAD 引擎
-- 基本体（立方体、球体、圆柱体、圆锥体、圆环体）
-- 布尔运算（并、差、交）— rcad-algorithms
-- STEP 读写 — rcad-step
-- BRep 数据结构 — rcad-kernel
-- GPU 渲染 — rcad-render
+### 5. crates/springrep (springrep 内核集成)
+可选的默认 CAD 内核集成
+- 基本体（立方体、球体、圆柱体、圆锥体、圆环体、平面面片）
+- 布尔运算（并、差、交）
+- 变换（平移、旋转、缩放、镜像）与质量属性
+- STEP 读写、曲面细分 → `rmsh_model::Mesh`
+- `GeometrySource` 适配器
 
-### 6. crates/renderer
-WebGPU 渲染管道
-- GPU 管道
-- 网格渲染
-- 相机控制 (CameraExt trait)
-- 场景管理
-- 坐标轴 Gizmo
+### 6. crates/cli
+命令行接口（convert / refine / quality），与内核无关
 
-### 7. crates/viewer
-桌面和 Web 查看器
-- Gmsh/STEP 文件加载
-- 交互式 3D 可视化
-- 网格统计
-
-### 8. crates/py
+### 7. crates/py
 Python 绑定
 - PyO3 + maturin
 - Python 3.8+
 - PyPI 发布
+- 基于默认内核集成 `rmsh-springrep`
 
 ---
 
@@ -211,22 +194,23 @@ Python 绑定
 
 ### 工作空间成员
 ```
-rmsh-model (基础)
+rmsh-model (基础，与内核无关)
   ├── rmsh-geo
-  ├── rmsh-io → rcad-step, rcad-kernel
-  ├── rmsh-algo
-  ├── rmsh-renderer → rcad-render, rcad-kernel
-  └── rmsh-viewer
+  ├── rmsh-io
+  ├── rmsh-algo → rmsh-model, rmsh-io
+  ├── rmsh-springrep → rmsh-model, rmsh-algo, springrep
+  └── rmsh-cli → rmsh-model, rmsh-geo, rmsh-io, rmsh-algo
 
-rmsh-py → rmsh-algo, rcad-kernel, rcad-modeling, rcad-algorithms
-vendor/rcad2 → rcad-kernel, rcad-modeling, rcad-algorithms, rcad-step, rcad-render
+rmsh-py → rmsh-model, rmsh-io, rmsh-algo, rmsh-springrep
 ```
+
+内核与网格产品解耦：核心 crate 不依赖任何 CAD 内核；需要几何时由
+`rmsh-springrep` 这类集成 crate 实现 `GeometrySource` 与曲面细分两个接缝。
 
 ### 主要外部依赖
 - **nalgebra** 0.33: 线性代数
-- **glam** 0.29: 向量数学（CAD 内核使用）
-- **wgpu** 27: GPU 接口
-- **egui** 0.33: GUI
+- **glam** 0.29: 向量数学（网格算法与内核集成使用）
+- **springrep** 2.6: 精确 B-rep 内核（仅 `rmsh-springrep` 使用）
 - **thiserror** 2: 错误处理
 - **serde** 1: 序列化
 - **log** 0.4: 日志
@@ -288,7 +272,7 @@ vendor/rcad2 → rcad-kernel, rcad-modeling, rcad-algorithms, rcad-step, rcad-re
 - 193 单元测试
 - 数学验证
 - 文件 I/O 集成测试
-- 布尔运算测试（rcad-algorithms: 66 tests）
+- 布尔运算测试（springrep 内核，`rmsh-springrep` 集成测试）
 
 ### 🔨 需要完成
 - 推进锋算法（2D/3D）

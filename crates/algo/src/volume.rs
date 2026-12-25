@@ -1,47 +1,31 @@
-//! The body -> volume mesh bridge.
+//! The general meshing bridge: a closed surface mesh -> volume mesh.
 //!
-//! This is the composition of the two halves the charter already owns:
-//!
-//! 1. `rmsh_model::surface_mesh` (re-exported from `rcad-core`) tessellates a
-//!    neutral [`rcad_core::Body`] into a closed, edge-manifold triangle
-//!    [`Mesh`].
-//! 2. [`rmsh_algo::Delaunay3D`] (the production 3-D mesher) fills that shell
-//!    with tetrahedra.
-//!
-//! The bridge adds the gates between them: a body with no faces, an
-//! empty boundary, or a boundary that is not a closed manifold shell is
-//! reported as a typed error rather than silently producing a partial volume
-//! mesh.
+//! This is the kernel-neutral half the old kernel bridge carried. It starts
+//! from an [`rmsh_model::Mesh`] of triangles (any kernel integration can
+//! produce one), validates that it is a closed manifold shell, and fills it
+//! with tetrahedra through [`Delaunay3D`].
 //!
 //! [`inspect_volume_mesh`] is the no-solver validation: total volume and the
-//! tetrahedral quality statistics, so a bridge consumer can assert volume
+//! tetrahedral quality statistics, so a consumer can assert volume
 //! conservation and quality without a solver in the loop.
-//!
-//! This crate is the general meshing half only: it names `rcad-mesh` types
-//! and stays clear of the CAE contract. Projecting the mesh into
-//! `rcad_cae::VolumeMesh` (and composing the two) belongs to the domain
-//! consumer, not to rmsh (rmsh ROADMAP §0 whitelists the rcad crates it may
-//! depend on, and `rcad-cae` is not one of them).
 
 use std::collections::HashMap;
 
-use rcad_core::Body;
-use rmsh_algo::{Delaunay3D, MeshParams, Mesher3D, TetQualityStats, tet_quality_stats};
 use rmsh_model::{Element, ElementType, Mesh};
 use thiserror::Error;
 
-/// A bridge failure, with the reason a consumer needs to act on.
+use crate::corpus::{TetQualityStats, tet_quality_stats};
+use crate::delaunay_3d::Delaunay3D;
+use crate::traits::{MeshParams, Mesher3D};
+
+/// A volume-meshing failure, with the reason a consumer needs to act on.
 #[derive(Debug, Error, PartialEq)]
-pub enum BridgeError {
-    /// The body has no faces at all.
-    #[error("the body carries no faces")]
-    EmptyBoundary,
-    /// The body has faces but its surface mesh carries no triangles, so
-    /// there is no boundary to fill.
-    #[error("the body faces carry no surface triangles")]
-    MissingTriangulation,
-    /// The surface mesh is not a closed manifold triangle shell.
-    #[error("the body boundary is not a closed manifold shell: {0}")]
+pub enum VolumeMeshError {
+    /// The surface carries no triangles at all.
+    #[error("the surface carries no triangles")]
+    EmptySurface,
+    /// The surface is not a closed manifold triangle shell.
+    #[error("the surface is not a closed manifold shell: {0}")]
     NotClosed(String),
     /// The volume mesher refused the surface.
     #[error("volume meshing failed: {0}")]
@@ -86,29 +70,27 @@ impl VolumeMeshReport {
     }
 }
 
-/// Fill a body's interior with a tetrahedral volume mesh.
+/// Fill a closed surface mesh's interior with a tetrahedral volume mesh.
 ///
-/// The surface mesh is produced from the body through the neutral
-/// `Body::surface_mesh` door; the mesher fills the closed shell it forms.
-pub fn brep_to_volume_mesh(body: &Body, params: &MeshParams) -> Result<Mesh, BridgeError> {
-    if body.face_count() == 0 {
-        return Err(BridgeError::EmptyBoundary);
-    }
-
-    let surface = rmsh_model::surface_mesh(body);
+/// The surface must be a closed manifold triangle shell; anything else is a
+/// typed error rather than a partial volume mesh.
+pub fn volume_mesh_from_surface(
+    surface: &Mesh,
+    params: &MeshParams,
+) -> Result<Mesh, VolumeMeshError> {
     let triangle_count = surface
         .elements
         .iter()
         .filter(|e| e.etype == ElementType::Triangle3 && e.node_ids.len() == 3)
         .count();
     if triangle_count == 0 {
-        return Err(BridgeError::MissingTriangulation);
+        return Err(VolumeMeshError::EmptySurface);
     }
-    check_closed_shell(&surface).map_err(BridgeError::NotClosed)?;
+    check_closed_shell(surface).map_err(VolumeMeshError::NotClosed)?;
 
     Delaunay3D::new()
-        .mesh_3d(&surface, params)
-        .map_err(|e| BridgeError::Meshing(e.to_string()))
+        .mesh_3d(surface, params)
+        .map_err(|e| VolumeMeshError::Meshing(e.to_string()))
 }
 
 /// Validate a volume mesh without a solver: volume plus tet quality.
@@ -197,23 +179,50 @@ pub fn tetrahedra(mesh: &Mesh) -> Vec<[u64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::DVec3;
-    use rcad_core::Body;
+    use rmsh_model::{Element, Mesh, Node, mesh_from_triangles};
 
     fn unit_box_params() -> MeshParams {
         MeshParams::with_size(0.4)
     }
 
+    /// A unit cube as a closed triangle shell (12 triangles, outward wound).
+    fn box_shell(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
+        let p = [
+            [lo[0], lo[1], lo[2]],
+            [hi[0], lo[1], lo[2]],
+            [hi[0], hi[1], lo[2]],
+            [lo[0], hi[1], lo[2]],
+            [lo[0], lo[1], hi[2]],
+            [hi[0], lo[1], hi[2]],
+            [hi[0], hi[1], hi[2]],
+            [lo[0], hi[1], hi[2]],
+        ];
+        let tris: [[u32; 3]; 12] = [
+            [0, 2, 1],
+            [0, 3, 2], // z = lo
+            [4, 5, 6],
+            [4, 6, 7], // z = hi
+            [0, 1, 5],
+            [0, 5, 4], // y = lo
+            [1, 2, 6],
+            [1, 6, 5], // x = hi
+            [2, 3, 7],
+            [2, 7, 6], // y = hi
+            [3, 0, 4],
+            [3, 4, 7], // x = lo
+        ];
+        mesh_from_triangles(&p, &tris)
+    }
+
     #[test]
     fn a_closed_box_fills_with_tetrahedra() {
-        let body = Body::box_solid(1.0, 1.0, 1.0).expect("the unit box builds");
-        let mesh = brep_to_volume_mesh(&body, &unit_box_params()).expect("the box bridges");
+        let surface = box_shell([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+        let mesh = volume_mesh_from_surface(&surface, &unit_box_params()).expect("the box bridges");
 
         let report = inspect_volume_mesh(&mesh);
         assert!(report.tet_count > 0, "the box must tetrahedralize");
         assert!(!mesh.elements.is_empty());
         assert!(tetrahedra(&mesh).len() == report.tet_count);
-        // The unit box has volume 1: the mesh must conserve it.
         assert!(
             report.volume_error(1.0) < 0.02,
             "volume {} vs 1 ({}% off)",
@@ -224,30 +233,31 @@ mod tests {
     }
 
     #[test]
-    fn a_larger_box_scales_its_volume() {
-        let body = Body::box_solid(2.0, 3.0, 4.0).expect("the box builds");
-        let mesh =
-            brep_to_volume_mesh(&body, &MeshParams::with_size(0.6)).expect("the box bridges");
-        let report = inspect_volume_mesh(&mesh);
-        assert!(report.volume_error(24.0) < 0.02, "volume {}", report.volume);
-    }
-
-    #[test]
-    fn an_empty_body_is_reported() {
-        let body = Body::empty();
-        let err = brep_to_volume_mesh(&body, &unit_box_params()).unwrap_err();
-        assert_eq!(err, BridgeError::EmptyBoundary);
-    }
-
-    #[test]
     fn an_open_shell_is_reported() {
-        // A single planar face: a triangle surface with an open boundary.
-        let body = Body::planar_rect(DVec3::ZERO, DVec3::X, DVec3::Y, 0.0, 1.0, 0.0, 1.0)
-            .expect("the planar face builds");
-        let err = brep_to_volume_mesh(&body, &unit_box_params()).unwrap_err();
+        // A single planar triangle: an open boundary.
+        let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let surface = mesh_from_triangles(&positions, &[[0, 1, 2]]);
+        let err = volume_mesh_from_surface(&surface, &unit_box_params()).unwrap_err();
         assert!(
-            matches!(err, BridgeError::NotClosed(_)),
+            matches!(err, VolumeMeshError::NotClosed(_)),
             "expected NotClosed, got {err:?}"
         );
+    }
+
+    #[test]
+    fn an_empty_surface_is_reported() {
+        let surface = Mesh::new();
+        let err = volume_mesh_from_surface(&surface, &unit_box_params()).unwrap_err();
+        assert_eq!(err, VolumeMeshError::EmptySurface);
+    }
+
+    #[test]
+    fn a_single_triangle_surface_is_not_a_volume() {
+        let mut surface = Mesh::new();
+        surface.add_node(Node::new(1, 0.0, 0.0, 0.0));
+        surface.add_node(Node::new(2, 1.0, 0.0, 0.0));
+        surface.add_node(Node::new(3, 0.0, 1.0, 0.0));
+        surface.add_element(Element::new(1, ElementType::Triangle3, vec![1, 2, 3]));
+        assert!(volume_mesh_from_surface(&surface, &unit_box_params()).is_err());
     }
 }

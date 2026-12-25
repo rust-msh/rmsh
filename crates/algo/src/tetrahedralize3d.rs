@@ -643,8 +643,8 @@ mod tests {
         // The fixture is the product's own format (Gmsh MSH v2.2 ASCII, the
         // outward-oriented unit cube): the retired rmsh STEP reader's
         // last in-repo consumer was this test, and the meshing product
-        // reads MSH — the STEP hand-off belongs to the upstream rcad
-        // toolchain, not to rmsh's own test fixtures.
+        // reads MSH — the STEP hand-off belongs to a kernel integration
+        // crate, not to rmsh's own test fixtures.
         let msh_path = testdata_path("simple_cube.msh");
         let surface_mesh =
             load_msh_from_path(&msh_path).expect("the cube surface fixture should parse");

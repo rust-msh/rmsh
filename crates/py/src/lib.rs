@@ -1,11 +1,11 @@
 //! The `rmsh` Python extension module (`rmsh._rmsh`).
 //!
-//! A gmsh-compatible procedural API over the current rmsh + rcad reality:
-//! CAD construction binds the real rcad kernel (primitives, the
-//! OCCT-aligned boolean pipeline, STEP I/O), meshing binds the rmsh algo
-//! crates through the rmsh-bridge B-Rep walker, and the msh I/O binds
-//! rmsh-io with the P5 semantic element variants feeding the gmsh type-id
-//! data layout natively.
+//! A gmsh-compatible procedural API over the current rmsh mesh product and
+//! its default kernel integration: CAD construction binds `rmsh-springrep`
+//! (primitives, booleans, transforms, STEP I/O), meshing binds the
+//! kernel-independent rmsh-algo crates, and the msh I/O binds rmsh-io with
+//! the P5 semantic element variants feeding the gmsh type-id data layout
+//! natively.
 //!
 //! Deliberate omissions (charter: no GUI/viewer in the rmsh product):
 //! `gui.*` and `plugin.*` are gone; `model.geo.*` (gmsh's built-in CAD

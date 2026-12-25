@@ -1339,7 +1339,7 @@ mod tests {
 
     // ── adaptive corpus: plate with a circular hole (P2b field) ───────────
 
-    /// The P2b acceptance fake, reused verbatim (zero-rcad): a rim circle
+    /// The P2b acceptance fake, reused verbatim (kernel-free): a rim circle
     /// of radius `radius` in the z=0 plane answering [1/r, 1/r] within
     /// `delta` of the rim, None elsewhere.
     #[derive(Debug)]

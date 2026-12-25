@@ -11,9 +11,8 @@ fn load_msh(path: &Path) -> PyResult<rmsh_model::Mesh> {
     rmsh_io::load_msh_from_path(path).map_err(|e| PyIOError::new_err(e.to_string()))
 }
 
-fn load_step_body(path: &Path) -> PyResult<rcad_core::Body> {
-    let text = std::fs::read_to_string(path).map_err(|e| PyIOError::new_err(e.to_string()))?;
-    rcad_io_step::import_step_string(&text)
+fn load_step_body(path: &Path) -> PyResult<rmsh_springrep::Solid> {
+    rmsh_springrep::step::read_step_file(path)
         .map_err(|e| PyValueError::new_err(format!("STEP import failed: {e}")))
 }
 
@@ -228,7 +227,7 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
         "step" | "stp" => {
             // v1: exactly one CAD solid is exportable (a multi-solid model
             // needs an assembly writer).
-            let solids: Vec<&rcad_core::Body> = model
+            let solids: Vec<&rmsh_springrep::Solid> = model
                 .shapes
                 .values()
                 .filter_map(|s| match s {
@@ -242,7 +241,7 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
                     solids.len()
                 )));
             }
-            let content = rcad_io_step::export_step_string(solids[0])
+            let content = rmsh_springrep::step::write_step(solids[0], "model")
                 .map_err(|e| PyValueError::new_err(format!("STEP export failed: {e}")))?;
             std::fs::write(path, content).map_err(|e| PyIOError::new_err(e.to_string()))
         }

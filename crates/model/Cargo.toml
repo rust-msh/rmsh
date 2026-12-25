@@ -4,11 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# The shared mesh data model is defined in rcad-mesh and re-exported; the
-# Gmsh-style geometry topology model below is rmsh-specific.
-rcad-mesh = { workspace = true }
-rcad-core = { workspace = true }
-serde = "1"
+# The mesh data model is owned here and is independent of any CAD kernel.
+nalgebra = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
 serde_json = "1"

@@ -1,0 +1,20 @@
+[package]
+name = "rmsh-springrep"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "springrep kernel integration for the rmsh mesh product"
+
+# This is the optional kernel half of rmsh: it is the only place in the mesh
+# product that names a CAD kernel. The core crates (model/geo/io/algo) stay
+# kernel-independent, and a consumer opts into this integration by depending
+# on this crate.
+[dependencies]
+rmsh-model = { workspace = true }
+rmsh-algo = { workspace = true }
+springrep = { workspace = true }
+glam = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rmsh-io = { workspace = true }

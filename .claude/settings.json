@@ -10,7 +10,6 @@
       "WebFetch(domain:raw.githubusercontent.com)",
       "Bash(git submodule:*)",
       "Bash(mkdir -p vendor)",
-      "Bash(mv rcad2:*)",
       "Bash(git add:*)",
       "Bash(git commit -m ':*)",
       "WebSearch",
@@ -54,7 +53,6 @@
       "Bash(taskkill /f /fi \"IMAGENAME eq gmsh_parity*\")"
     ],
     "additionalDirectories": [
-      "c:\\Users\\lilu\\works\\rmsh\\vendor\\rcad2",
       "C:\\Users\\lilu\\works\\rmsh\\docs\\superpowers",
       "c:\\Users\\lilu\\.claude\\plans"
     ]

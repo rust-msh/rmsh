@@ -3,8 +3,8 @@
 //! The gmsh API is procedural with process-global state (`initialize`,
 //! `model.occ.addBox`, ...), so the bindings keep one global registry of
 //! named models behind a mutex. A [`Model`] carries the CAD entities
-//! created through `model.occ.*` (neutral `rcad_core::Body` solids built by
-//! the boundary primitives and booleans), the synchronized
+//! created through `model.occ.*` (solids from the default kernel
+//! integration, `rmsh-springrep`), the synchronized
 //! [`rmsh_model::Mesh`], physical groups and the option overrides.
 
 use std::collections::BTreeMap;
@@ -16,8 +16,8 @@ use pyo3::PyResult;
 
 /// One CAD entity of a model.
 pub enum OccShape {
-    /// A neutral solid or face body.
-    Body { dim: i32, body: rcad_core::Body },
+    /// A solid or sheet from the kernel integration.
+    Body { dim: i32, body: rmsh_springrep::Solid },
     /// A point entity (construction geometry; meshing ignores it).
     Point(DVec3),
     /// A line segment entity (construction geometry).
@@ -93,9 +93,8 @@ impl Model {
         for shape in self.shapes.values() {
             match shape {
                 OccShape::Body { body, .. } => {
-                    if let Some([bmin, bmax]) = body.bounding_box() {
+                    if let Some((bmin, bmax)) = rmsh_springrep::measure::bounding_box(body) {
                         for p in [bmin, bmax] {
-                            let p = [p.x, p.y, p.z];
                             for d in 0..3 {
                                 min[d] = min[d].min(p[d]);
                                 max[d] = max[d].max(p[d]);

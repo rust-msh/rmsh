@@ -14,6 +14,8 @@ pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39", "generat
 rmsh-model.workspace = true
 rmsh-io.workspace = true
 rmsh-algo.workspace = true
-rcad-core.workspace = true
-rcad-io-step.workspace = true
+# The Python bindings use the default kernel integration shipped with the
+# workspace. A consumer with a different kernel would bind against that
+# integration's own surface instead.
+rmsh-springrep.workspace = true
 glam.workspace = true

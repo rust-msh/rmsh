@@ -3,7 +3,7 @@
 Migration from gmsh: replace `import gmsh` with `import rmsh` (the
 namespace tree - `rmsh.model.occ.addBox`, `rmsh.model.mesh.generate`,
 `rmsh.option.setNumber`, ... - mirrors the gmsh layout). The backend is
-the real rcad CAD kernel (primitives, the OCCT-aligned boolean pipeline,
+the default kernel integration `rmsh-springrep` (primitives, booleans,
 STEP I/O) plus the rmsh mesh model / I-O / meshing crates; element type
 numbers in `getElements` are the gmsh MSH type ids.
 

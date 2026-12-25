@@ -1,5 +1,6 @@
 //! `model.mesh.*` bindings: mesh generation over the synchronized CAD
-//! surface (rmsh-bridge output) and the gmsh-shaped data access surface.
+//! surface (the kernel integration's tessellation) and the gmsh-shaped data
+//! access surface.
 //! Element type numbers are the gmsh MSH type ids natively - the P5
 //! semantic variants map through `ElementType::to_gmsh_type_id`.
 
