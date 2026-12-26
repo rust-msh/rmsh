@@ -73,6 +73,11 @@ pub struct Frontal3D {
     /// Maximum number of back-tracking attempts when a candidate node fails
     /// the validity check before falling back to a Delaunay fill.
     pub max_backtrack: u32,
+
+    /// When `true`, the final mesh is kept only when its quality score is at
+    /// least the Delaunay base's. Prevents the front improvement from
+    /// returning a worse mesh on a dense boundary.
+    pub quality_gate: bool,
 }
 
 impl Default for Frontal3D {
@@ -81,6 +86,7 @@ impl Default for Frontal3D {
             node_reuse_factor: 1.5,
             min_dihedral_angle_deg: 5.0,
             max_backtrack: 20,
+            quality_gate: false,
         }
     }
 }
@@ -88,6 +94,13 @@ impl Default for Frontal3D {
 impl Frontal3D {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enable the quality gate: never return a front mesh worse than the
+    /// Delaunay base.
+    pub fn with_quality_gate(mut self) -> Self {
+        self.quality_gate = true;
+        self
     }
 }
 
@@ -99,15 +112,24 @@ impl Mesher3D for Frontal3D {
     }
 
     fn mesh_3d(&self, surface: &Mesh, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
-        let mut tuned = Delaunay3D::default();
+        let mut tuned = Delaunay3D::new();
         tuned.max_radius_edge_ratio = 2.2;
         tuned.min_dihedral_angle_deg = self.min_dihedral_angle_deg.max(0.0);
-        let mesh = tuned.mesh_3d(surface, params)?;
-        improve_front_quality(
-            mesh,
+        if self.quality_gate {
+            tuned = tuned.with_quality_gate();
+        }
+        let base = tuned.mesh_3d(surface, params)?;
+        let mesh = improve_front_quality(
+            base.clone(),
             self.min_dihedral_angle_deg.max(0.5),
             self.max_backtrack as usize,
-        )
+        )?;
+        if self.quality_gate
+            && crate::delaunay_3d::quality_score(&mesh) < crate::delaunay_3d::quality_score(&base)
+        {
+            return Ok(base);
+        }
+        Ok(mesh)
     }
 }
 

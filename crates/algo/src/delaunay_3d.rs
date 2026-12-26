@@ -140,7 +140,7 @@ impl Mesher3D for Delaunay3D {
 
 /// A scalar quality score: higher is better. The minimum dihedral angle
 /// dominates; the p95 radius-edge ratio and the sliver fraction penalize.
-fn quality_score(mesh: &Mesh) -> f64 {
+pub(crate) fn quality_score(mesh: &Mesh) -> f64 {
     let stats = crate::corpus::tet_quality_stats(mesh);
     stats.min_dihedral_deg - 2.0 * stats.p95_radius_edge - 100.0 * stats.sliver_fraction
 }

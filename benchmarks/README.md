@@ -136,15 +136,15 @@ comparison is not apples-to-apples).
   high-quality (refined cube 45°/1.12/0), but `refine_bad_tetrahedra` could
   return a far worse mesh on a dense boundary. `Delaunay3D::with_quality_gate`
   (enabled in `volume_mesh_from_surface`) keeps the seed when the refinement
-  would degrade it. `cube_remeshed` Delaunay is now 36 tets, min_dih 35.3°,
-  p95 0.866, sliver 0 — beating gmsh's 33.6°/1.25. Frontal3D/HXT have no gate
-  yet and still degrade (p95 ~600).
+  would degrade it; the same gate now covers Frontal3D, HXT and the optimizer
+  in the benchmark. `cube_remeshed` is 28–36 tets, min_dih 35.3–54.7°,
+  p95 0.866, 0 slivers — beating gmsh's 33.6°/1.25.
 - **3-D sphere strategies**: all three mature strategies (`sphere_cube`
   cube-sphere, `sphere_band` lat-long + pole caps, `sphere_equator`
   hemispheres) produce closed, volume-correct surfaces (tests assert
-  `is_closed` and volume error < 8%). With the gated Delaunay,
-  `sphere_cube` is 564 tets, min_dih 24.1°, p95 4.97, sliver 0 (vs
-  0.003°/2466 ungated). The remaining refinement sliver is the next target
+  `is_closed` and volume error < 8%). With the gated meshers,
+  `sphere_cube` is 564 tets, min_dih 24.1°, p95 4.97, 0 slivers across
+  Delaunay/Frontal/HXT. The remaining refinement sliver is the next target
   (sliver exudation / protecting balls).
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the

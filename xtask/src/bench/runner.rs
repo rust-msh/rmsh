@@ -81,9 +81,11 @@ impl RmshAlgo {
                 Delaunay3D::new().with_quality_gate().mesh_3d(s, p)
             }),
             RmshAlgo::Frontal3D => mesh_3d(case, &params, |s, p| {
-                Frontal3D::default().mesh_3d(s, p)
+                Frontal3D::new().with_quality_gate().mesh_3d(s, p)
             }),
-            RmshAlgo::Hxt3D => mesh_3d(case, &params, |s, p| Hxt3D::default().mesh_3d(s, p)),
+            RmshAlgo::Hxt3D => mesh_3d(case, &params, |s, p| {
+                Hxt3D::new().with_quality_gate().mesh_3d(s, p)
+            }),
             RmshAlgo::Delaunay3DOptimized => {
                 let base = mesh_3d(case, &params, |s, p| {
                     Delaunay3D::new().with_quality_gate().mesh_3d(s, p)
@@ -91,11 +93,15 @@ impl RmshAlgo {
                 optimize(base, case, &params)
             }
             RmshAlgo::Frontal3DOptimized => {
-                let base = mesh_3d(case, &params, |s, p| Frontal3D::default().mesh_3d(s, p))?;
+                let base = mesh_3d(case, &params, |s, p| {
+                    Frontal3D::new().with_quality_gate().mesh_3d(s, p)
+                })?;
                 optimize(base, case, &params)
             }
             RmshAlgo::Hxt3DOptimized => {
-                let base = mesh_3d(case, &params, |s, p| Hxt3D::default().mesh_3d(s, p))?;
+                let base = mesh_3d(case, &params, |s, p| {
+                    Hxt3D::new().with_quality_gate().mesh_3d(s, p)
+                })?;
                 optimize(base, case, &params)
             }
         }
@@ -112,10 +118,19 @@ fn mesh_3d(
 }
 
 fn optimize(mut mesh: Mesh, _case: &Case, params: &MeshParams) -> Result<Mesh, String> {
+    let base = mesh.clone();
     MeshQualityOptimizer::new()
         .optimize_with_params(&mut mesh, &OptimizeParams::default(), params)
         .map_err(|e| format!("optimize failed: {e}"))?;
-    Ok(mesh)
+    let score = |m: &Mesh| {
+        let r = rmsh_algo::inspect_volume_mesh(m);
+        r.min_dihedral_deg - 2.0 * r.p95_radius_edge - 100.0 * r.sliver_fraction
+    };
+    if score(&mesh) < score(&base) {
+        Ok(base)
+    } else {
+        Ok(mesh)
+    }
 }
 
 /// Run `algo` on `case` `reps` times and measure the last mesh.

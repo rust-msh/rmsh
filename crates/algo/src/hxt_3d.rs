@@ -197,6 +197,11 @@ pub struct Hxt3D {
     /// parallel optimization phase runs afterwards (governed by
     /// `MeshParams::optimize_passes`).
     pub enable_refinement: bool,
+
+    /// When `true`, the final mesh is kept only when its quality score is at
+    /// least the pre-optimization base's. Prevents the refinement/optimizer
+    /// from returning a worse mesh on a dense boundary.
+    pub quality_gate: bool,
 }
 
 impl Default for Hxt3D {
@@ -206,6 +211,7 @@ impl Default for Hxt3D {
             hilbert_order: 8,
             conflict_buffer_size: 65_536,
             enable_refinement: true,
+            quality_gate: false,
         }
     }
 }
@@ -246,6 +252,13 @@ pub struct HxtParallelOptimizeStats {
 impl Hxt3D {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enable the quality gate: never return a mesh worse than the
+    /// pre-optimization base.
+    pub fn with_quality_gate(mut self) -> Self {
+        self.quality_gate = true;
+        self
     }
 
     /// Configure for single-threaded execution (useful for debugging).
@@ -407,18 +420,31 @@ impl Mesher3D for Hxt3D {
     fn mesh_3d(&self, surface: &Mesh, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
         // Phase 1 — insertion (sequential delegation; the full HXT parallel
         // insertion remains the documented long-term path, module docs).
-        let mut mesh = if self.enable_refinement {
-            Delaunay3D::default().mesh_3d(surface, params)?
+        let base = if self.enable_refinement {
+            let delaunay = Delaunay3D::new();
+            let delaunay = if self.quality_gate {
+                delaunay.with_quality_gate()
+            } else {
+                delaunay
+            };
+            delaunay.mesh_3d(surface, params)?
         } else {
             CentroidStarMesher3D.mesh_3d(surface, params)?
         };
         // Phase 2 — the rayon-parallel optimization layer (this card).
+        let mut mesh = base.clone();
         self.parallel_optimize_mesh(
             &mut mesh,
             &OptimizeConfig::default(),
             &OptimizeParams::default(),
             params,
         )?;
+        if self.quality_gate
+            && crate::delaunay_3d::quality_score(&mesh)
+                < crate::delaunay_3d::quality_score(&base)
+        {
+            return Ok(base);
+        }
         Ok(mesh)
     }
 }
