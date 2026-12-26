@@ -30,7 +30,9 @@ cargo xtask-release bench --case plate_with_hole --tool gmsh
 | `cube` | 3 | 0.4 | volume `1` |
 | `sphere` | 3 | 0.4 | volume `4π/3` |
 | `cube_remeshed` | 3 | 0.4 | volume `1` |
-| `sphere_remeshed` | 3 | 0.4 | volume `4π/3` |
+| `sphere_cube` | 3 | 0.4 | volume `4π/3` |
+| `sphere_band` | 3 | 0.4 | volume `4π/3` |
+| `sphere_equator` | 3 | 0.4 | volume `4π/3` |
 
 The polyhedral geometry reuses the shared corpus in `rmsh-algo::corpus`. The
 sphere is built through the default kernel integration (`rmsh-springrep`):
@@ -138,6 +140,13 @@ comparison is not apples-to-apples).
   best current preprocessing; improving the volume mesher's boundary
   handling is the next step. The sphere's pole face falls back to the
   display tessellation (a pole needs a patch decomposition).
+- **3-D sphere strategies**: all three mature strategies (`sphere_cube`
+  cube-sphere, `sphere_band` lat-long + pole caps, `sphere_equator`
+  hemispheres) produce closed, volume-correct surfaces (tests assert
+  `is_closed` and volume error < 8%). Their volume fill still degrades
+  (p95 1.2e3–2e4, min_dih ~0.003–0.24°), again because the volume mesher
+  cannot handle the edge-midpoint boundary. This is the same bottleneck,
+  not a sphere-strategy failure.
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the
 added centre, which is what the sphere case uses. `smooth_surface` then fairs

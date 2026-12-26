@@ -31,6 +31,19 @@ use springrep::topo::FaceId;
 use crate::geometry_source::principal_curvatures_of;
 use crate::{Result, Solid, SpringrepError};
 
+/// How a sphere (a face with degenerate pole edges) is remeshed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SphereStrategy {
+    /// Try [`SphereStrategy::CubeSphere`], then [`SphereStrategy::BandCaps`].
+    Auto,
+    /// Six pole-free cube patches (cube-sphere).
+    CubeSphere,
+    /// A lat-long band plus two pole-cap fans.
+    BandCaps,
+    /// Two hemispheres split at the equator, each with a pole cap.
+    EquatorSplit,
+}
+
 /// Controls [`surface_remesh`].
 #[derive(Clone, Debug)]
 pub struct RemeshOptions {
@@ -42,6 +55,8 @@ pub struct RemeshOptions {
     pub min_size: f64,
     /// Upper clamp on the target size.
     pub max_size: f64,
+    /// The sphere strategy (only used for a sphere face).
+    pub sphere_strategy: SphereStrategy,
 }
 
 impl RemeshOptions {
@@ -52,7 +67,14 @@ impl RemeshOptions {
             curvature_factor: element_size,
             min_size: element_size / 10.0,
             max_size: element_size * 2.0,
+            sphere_strategy: SphereStrategy::Auto,
         }
+    }
+
+    /// Override the sphere strategy.
+    pub fn with_sphere_strategy(mut self, strategy: SphereStrategy) -> Self {
+        self.sphere_strategy = strategy;
+        self
     }
 
     fn validate(&self) -> Result<()> {
@@ -124,27 +146,27 @@ struct EdgeSamples {
 
 /// A node registry: global node ids and the nodes themselves.
 #[derive(Default)]
-struct NodeRegistry {
+pub(crate) struct NodeRegistry {
     nodes: Vec<Node>,
     next: u64,
 }
 
 impl NodeRegistry {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         NodeRegistry {
             nodes: Vec::new(),
             next: 1,
         }
     }
 
-    fn add(&mut self, p: [f64; 3]) -> u64 {
+    pub(crate) fn add(&mut self, p: [f64; 3]) -> u64 {
         let id = self.next;
         self.next += 1;
         self.nodes.push(Node::new(id, p[0], p[1], p[2]));
         id
     }
 
-    fn into_mesh(self, triangles: Vec<[u64; 3]>) -> Mesh {
+    pub(crate) fn into_mesh(self, triangles: Vec<[u64; 3]>) -> Mesh {
         let mut mesh = Mesh::new();
         for node in self.nodes {
             mesh.add_node(node);
@@ -159,7 +181,7 @@ impl NodeRegistry {
         mesh
     }
 
-    fn position(&self, id: u64) -> [f64; 3] {
+    pub(crate) fn position(&self, id: u64) -> [f64; 3] {
         let node = &self.nodes[(id - 1) as usize];
         [node.position.x, node.position.y, node.position.z]
     }
@@ -177,6 +199,35 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
     options.validate()?;
     if shape.face_ids().next().is_none() {
         return Err(SpringrepError::EmptyShape);
+    }
+
+    // A single sphere face with degenerate pole edges is remeshed by one of
+    // the dedicated sphere strategies.
+    let faces: Vec<FaceId> = shape.face_ids().collect();
+    if faces.len() == 1 {
+        let face = shape.face(faces[0]);
+        if let Surface::Sphere(sphere) = &face.surface {
+            let has_pole = face.loops.iter().any(|&lp| {
+                shape
+                    .lp(lp)
+                    .coedges
+                    .iter()
+                    .any(|&c| shape.edge(shape.coedge(c).edge).curve.is_none())
+            });
+            if has_pole {
+                let center = [
+                    sphere.frame.origin.x,
+                    sphere.frame.origin.y,
+                    sphere.frame.origin.z,
+                ];
+                return crate::sphere_patches::remesh_sphere(
+                    &face.surface,
+                    center,
+                    sphere.radius,
+                    options,
+                );
+            }
+        }
     }
 
     let mut registry = NodeRegistry::new();

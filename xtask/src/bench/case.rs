@@ -10,6 +10,7 @@ use std::f64::consts::PI;
 use rmsh_algo::corpus::{box_surface, l_shape_polygon, plate_with_hole_domain};
 use rmsh_algo::{Domain2D, GeometrySource};
 use rmsh_model::Mesh;
+use rmsh_springrep::SphereStrategy;
 
 /// The identity of a benchmark case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,18 +20,22 @@ pub enum CaseId {
     Cube,
     Sphere,
     CubeRemeshed,
-    SphereRemeshed,
+    SphereCube,
+    SphereBand,
+    SphereEquator,
 }
 
 impl CaseId {
     /// Every case, in registry order.
-    pub const ALL: [CaseId; 6] = [
+    pub const ALL: [CaseId; 8] = [
         CaseId::PlateWithHole,
         CaseId::LShape,
         CaseId::Cube,
         CaseId::Sphere,
         CaseId::CubeRemeshed,
-        CaseId::SphereRemeshed,
+        CaseId::SphereCube,
+        CaseId::SphereBand,
+        CaseId::SphereEquator,
     ];
 
     /// The stable CLI id.
@@ -41,7 +46,9 @@ impl CaseId {
             CaseId::Cube => "cube",
             CaseId::Sphere => "sphere",
             CaseId::CubeRemeshed => "cube_remeshed",
-            CaseId::SphereRemeshed => "sphere_remeshed",
+            CaseId::SphereCube => "sphere_cube",
+            CaseId::SphereBand => "sphere_band",
+            CaseId::SphereEquator => "sphere_equator",
         }
     }
 
@@ -53,7 +60,9 @@ impl CaseId {
             "cube" => Some(CaseId::Cube),
             "sphere" => Some(CaseId::Sphere),
             "cube_remeshed" => Some(CaseId::CubeRemeshed),
-            "sphere_remeshed" => Some(CaseId::SphereRemeshed),
+            "sphere_cube" => Some(CaseId::SphereCube),
+            "sphere_band" => Some(CaseId::SphereBand),
+            "sphere_equator" => Some(CaseId::SphereEquator),
             _ => None,
         }
     }
@@ -128,7 +137,19 @@ pub fn all() -> Vec<Case> {
             expected: Expected::Volume(1.0),
         },
         Case {
-            id: CaseId::SphereRemeshed,
+            id: CaseId::SphereCube,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(4.0 / 3.0 * PI),
+        },
+        Case {
+            id: CaseId::SphereBand,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(4.0 / 3.0 * PI),
+        },
+        Case {
+            id: CaseId::SphereEquator,
             dim: 3,
             size: 0.4,
             expected: Expected::Volume(4.0 / 3.0 * PI),
@@ -145,7 +166,9 @@ impl Case {
             CaseId::Cube
             | CaseId::Sphere
             | CaseId::CubeRemeshed
-            | CaseId::SphereRemeshed => None,
+            | CaseId::SphereCube
+            | CaseId::SphereBand
+            | CaseId::SphereEquator => None,
         }
     }
 
@@ -175,13 +198,9 @@ impl Case {
                 let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
                 Some(mesh)
             }
-            CaseId::SphereRemeshed => {
-                let solid =
-                    rmsh_springrep::primitives::sphere([0.0, 0.0, 0.0], 1.0).ok()?;
-                let options = rmsh_springrep::RemeshOptions::with_size(self.size);
-                let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
-                Some(mesh)
-            }
+            CaseId::SphereCube => sphere_remeshed(self.size, SphereStrategy::CubeSphere),
+            CaseId::SphereBand => sphere_remeshed(self.size, SphereStrategy::BandCaps),
+            CaseId::SphereEquator => sphere_remeshed(self.size, SphereStrategy::EquatorSplit),
             CaseId::PlateWithHole | CaseId::LShape => None,
         }
     }
@@ -193,7 +212,11 @@ impl Case {
     pub fn external_supported(&self) -> bool {
         !matches!(
             self.id,
-            CaseId::Sphere | CaseId::CubeRemeshed | CaseId::SphereRemeshed
+            CaseId::Sphere
+                | CaseId::CubeRemeshed
+                | CaseId::SphereCube
+                | CaseId::SphereBand
+                | CaseId::SphereEquator
         )
     }
 
@@ -234,6 +257,14 @@ fn sphere_surface() -> Mesh {
         10,
         0.5,
     )
+}
+
+/// A unit-sphere surface remeshed with the given strategy.
+fn sphere_remeshed(size: f64, strategy: SphereStrategy) -> Option<Mesh> {
+    let solid = rmsh_springrep::primitives::sphere([0.0, 0.0, 0.0], 1.0).ok()?;
+    let options = rmsh_springrep::RemeshOptions::with_size(size).with_sphere_strategy(strategy);
+    let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
+    Some(mesh)
 }
 
 #[cfg(test)]

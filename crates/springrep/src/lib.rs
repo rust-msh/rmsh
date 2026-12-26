@@ -24,6 +24,7 @@ pub mod geometry_source;
 pub mod measure;
 pub mod mesh;
 pub mod primitives;
+pub mod sphere_patches;
 pub mod step;
 pub mod surface_remesh;
 pub mod transform;
@@ -31,7 +32,7 @@ pub mod transform;
 pub use geometry_source::SpringrepGeometrySource;
 pub use mesh::{surface_mesh, surface_mesh_with_options, volume_mesh};
 pub use surface_remesh::{
-    RemeshOptions, RemeshReport, surface_remesh, volume_mesh_remeshed,
+    RemeshOptions, RemeshReport, SphereStrategy, surface_remesh, volume_mesh_remeshed,
 };
 
 /// The solid type carried by this integration: a springrep boundary

@@ -51,7 +51,9 @@ impl RmshAlgo {
             CaseId::Cube
             | CaseId::Sphere
             | CaseId::CubeRemeshed
-            | CaseId::SphereRemeshed => vec![
+            | CaseId::SphereCube
+            | CaseId::SphereBand
+            | CaseId::SphereEquator => vec![
                 RmshAlgo::Delaunay3D,
                 RmshAlgo::Frontal3D,
                 RmshAlgo::Hxt3D,

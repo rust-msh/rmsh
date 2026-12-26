@@ -81,22 +81,27 @@ fn box_volume_mesh_from_the_remeshed_surface_conserves_volume() {
 }
 
 #[test]
-fn sphere_with_poles_falls_back_to_a_watertight_tessellation() {
-    // A sphere face has two degenerate pole edges. A (u, v) polygon cannot
-    // represent a collapsed pole without long degenerate edges, so this face
-    // falls back to the display tessellation; the result must still be a
-    // watertight shell of the right volume.
+fn sphere_remesh_strategies_are_closed_and_preserve_volume() {
+    use rmsh_springrep::SphereStrategy;
     let solid = primitives::sphere([0.0, 0.0, 0.0], 1.0).expect("sphere builds");
-    let (surface, report) =
-        surface_remesh(&solid, &RemeshOptions::with_size(0.4)).expect("remesh succeeds");
-    assert!(
-        report.whole_surface_fallback,
-        "a pole face should fall back: {report:?}"
-    );
-    assert!(is_closed(&surface), "the fallback sphere is not closed");
     let expected = 4.0 / 3.0 * PI;
-    let error = (surface_volume(&surface) - expected).abs() / expected;
-    assert!(error < 0.05, "sphere volume error {error}");
+    for strategy in [
+        SphereStrategy::Auto,
+        SphereStrategy::CubeSphere,
+        SphereStrategy::BandCaps,
+        SphereStrategy::EquatorSplit,
+    ] {
+        let options = RemeshOptions::with_size(0.4).with_sphere_strategy(strategy);
+        let (surface, report) =
+            surface_remesh(&solid, &options).unwrap_or_else(|e| panic!("{strategy:?}: {e}"));
+        assert!(
+            !report.whole_surface_fallback,
+            "{strategy:?} fell back: {report:?}"
+        );
+        assert!(is_closed(&surface), "{strategy:?} is not closed");
+        let error = (surface_volume(&surface) - expected).abs() / expected;
+        assert!(error < 0.08, "{strategy:?} volume error {error}");
+    }
 }
 
 #[test]
