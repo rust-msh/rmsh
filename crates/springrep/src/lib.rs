@@ -25,10 +25,14 @@ pub mod measure;
 pub mod mesh;
 pub mod primitives;
 pub mod step;
+pub mod surface_remesh;
 pub mod transform;
 
 pub use geometry_source::SpringrepGeometrySource;
 pub use mesh::{surface_mesh, surface_mesh_with_options, volume_mesh};
+pub use surface_remesh::{
+    RemeshOptions, RemeshReport, surface_remesh, volume_mesh_remeshed,
+};
 
 /// The solid type carried by this integration: a springrep boundary
 /// representation (a solid or an open sheet of faces).
@@ -52,6 +56,9 @@ pub enum SpringrepError {
     /// STEP export failed.
     #[error("STEP export failed: {0}")]
     StepExport(String),
+    /// Surface remeshing failed.
+    #[error("surface remeshing failed: {0}")]
+    Remesh(String),
 }
 
 /// The integration's result type.

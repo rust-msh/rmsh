@@ -18,15 +18,19 @@ pub enum CaseId {
     LShape,
     Cube,
     Sphere,
+    CubeRemeshed,
+    SphereRemeshed,
 }
 
 impl CaseId {
     /// Every case, in registry order.
-    pub const ALL: [CaseId; 4] = [
+    pub const ALL: [CaseId; 6] = [
         CaseId::PlateWithHole,
         CaseId::LShape,
         CaseId::Cube,
         CaseId::Sphere,
+        CaseId::CubeRemeshed,
+        CaseId::SphereRemeshed,
     ];
 
     /// The stable CLI id.
@@ -36,6 +40,8 @@ impl CaseId {
             CaseId::LShape => "l_shape",
             CaseId::Cube => "cube",
             CaseId::Sphere => "sphere",
+            CaseId::CubeRemeshed => "cube_remeshed",
+            CaseId::SphereRemeshed => "sphere_remeshed",
         }
     }
 
@@ -46,6 +52,8 @@ impl CaseId {
             "l_shape" => Some(CaseId::LShape),
             "cube" => Some(CaseId::Cube),
             "sphere" => Some(CaseId::Sphere),
+            "cube_remeshed" => Some(CaseId::CubeRemeshed),
+            "sphere_remeshed" => Some(CaseId::SphereRemeshed),
             _ => None,
         }
     }
@@ -113,6 +121,18 @@ pub fn all() -> Vec<Case> {
             // The unit ball.
             expected: Expected::Volume(4.0 / 3.0 * PI),
         },
+        Case {
+            id: CaseId::CubeRemeshed,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(1.0),
+        },
+        Case {
+            id: CaseId::SphereRemeshed,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(4.0 / 3.0 * PI),
+        },
     ]
 }
 
@@ -122,7 +142,10 @@ impl Case {
         match self.id {
             CaseId::PlateWithHole => Some(plate_with_hole_domain()),
             CaseId::LShape => Some(Domain2D::from_outer(l_shape_polygon())),
-            CaseId::Cube | CaseId::Sphere => None,
+            CaseId::Cube
+            | CaseId::Sphere
+            | CaseId::CubeRemeshed
+            | CaseId::SphereRemeshed => None,
         }
     }
 
@@ -140,15 +163,38 @@ impl Case {
                 [1.0, 1.0, 1.0],
             ))),
             CaseId::Sphere => Some(sphere_surface()),
+            CaseId::CubeRemeshed => {
+                let solid = rmsh_springrep::primitives::box_solid(
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                )
+                .ok()?;
+                // A boundary coarser than the volume target: a boundary
+                // finer than the fill target is what triggers the slivers.
+                let options = rmsh_springrep::RemeshOptions::with_size(self.size * 2.0);
+                let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
+                Some(mesh)
+            }
+            CaseId::SphereRemeshed => {
+                let solid =
+                    rmsh_springrep::primitives::sphere([0.0, 0.0, 0.0], 1.0).ok()?;
+                let options = rmsh_springrep::RemeshOptions::with_size(self.size);
+                let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
+                Some(mesh)
+            }
             CaseId::PlateWithHole | CaseId::LShape => None,
         }
     }
 
     /// Whether the external adapters have a CAD description for this case.
     /// The curved case is exercised by rmsh only (it is built from the
-    /// tessellation, not a CAD primitive).
+    /// tessellation, not a CAD primitive); the remeshed cases are surface
+    /// experiments, not external-tool inputs.
     pub fn external_supported(&self) -> bool {
-        self.id != CaseId::Sphere
+        !matches!(
+            self.id,
+            CaseId::Sphere | CaseId::CubeRemeshed | CaseId::SphereRemeshed
+        )
     }
 
     /// The numeric expected measure.

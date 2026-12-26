@@ -39,7 +39,7 @@ pub fn volume_mesh(shape: &Solid, params: &MeshParams) -> Result<Mesh> {
 
 /// A deflection a fraction of the shape's diagonal, floored at the kernel's
 /// linear tolerance.
-fn default_deflection(shape: &Solid) -> f64 {
+pub(crate) fn default_deflection(shape: &Solid) -> f64 {
     let diagonal = springrep::measure::loose_bbox(shape).diagonal();
     (diagonal * 0.005).max(1.0e-4)
 }

@@ -48,7 +48,10 @@ impl RmshAlgo {
         match case.id {
             CaseId::PlateWithHole => vec![RmshAlgo::FrontalDelaunay2D],
             CaseId::LShape => vec![RmshAlgo::MeshPolygon],
-            CaseId::Cube | CaseId::Sphere => vec![
+            CaseId::Cube
+            | CaseId::Sphere
+            | CaseId::CubeRemeshed
+            | CaseId::SphereRemeshed => vec![
                 RmshAlgo::Delaunay3D,
                 RmshAlgo::Frontal3D,
                 RmshAlgo::Hxt3D,

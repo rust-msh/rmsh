@@ -29,12 +29,19 @@ cargo xtask-release bench --case plate_with_hole --tool gmsh
 | `l_shape` | 2 | 0.4 | area `3` |
 | `cube` | 3 | 0.4 | volume `1` |
 | `sphere` | 3 | 0.4 | volume `4π/3` |
+| `cube_remeshed` | 3 | 0.4 | volume `1` |
+| `sphere_remeshed` | 3 | 0.4 | volume `4π/3` |
 
 The polyhedral geometry reuses the shared corpus in `rmsh-algo::corpus`. The
 sphere is built through the default kernel integration (`rmsh-springrep`):
 its display tessellation is refined with the new face centres projected back
 onto the exact sphere. External tools skip the sphere (no CAD primitive is
 generated for it).
+
+The `*_remeshed` cases use `rmsh_springrep::surface_remesh`, the per-face
+parametric remesher (each face meshed in its `(u, v)` domain, shared edges
+sampled once). A face with degenerate pole edges (the sphere) falls back to
+the display tessellation; see the findings below.
 
 ## Implementations
 
@@ -122,6 +129,15 @@ comparison is not apples-to-apples).
   remains. The path forward is a curvature-adaptive **surface remesher** on
   the parametric CAD faces before the volume fill — not a local volume
   optimization.
+- **3-D remeshed**: `surface_remesh` builds a high-quality surface (cube min
+  angle 45°, max radius-edge 0.707 — the same as `refine_faces`), but the
+  current volume meshers degrade with its edge-midpoint boundary
+  (`cube_remeshed` p95 ~600–10000 vs refined ~3). The bottleneck is the
+  volume mesher's handling of a boundary denser than the fill target, not
+  the surface. `refine_faces` (face centers, no edge midpoints) remains the
+  best current preprocessing; improving the volume mesher's boundary
+  handling is the next step. The sphere's pole face falls back to the
+  display tessellation (a pole needs a patch decomposition).
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the
 added centre, which is what the sphere case uses. `smooth_surface` then fairs

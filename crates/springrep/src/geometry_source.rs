@@ -89,7 +89,7 @@ fn to_dvec(v: springrep::math::Vec3) -> DVec3 {
 /// The principal curvatures of `surface` at `uv` from the first and second
 /// fundamental forms, ordered by magnitude (`|k1| <= |k2|`), signs preserved.
 /// `None` where the parametrization is degenerate.
-fn principal_curvatures_of(surface: &Surface, uv: Vec2) -> Option<[f64; 2]> {
+pub(crate) fn principal_curvatures_of(surface: &Surface, uv: Vec2) -> Option<[f64; 2]> {
     let (_, su, sv) = surface.d1(uv.x, uv.y);
     let (suu, suv, svv) = surface.d2(uv.x, uv.y);
     let n = su.cross(sv).unit()?;
