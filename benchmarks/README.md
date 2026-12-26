@@ -131,22 +131,21 @@ comparison is not apples-to-apples).
   remains. The path forward is a curvature-adaptive **surface remesher** on
   the parametric CAD faces before the volume fill — not a local volume
   optimization.
-- **3-D remeshed**: `surface_remesh` builds a high-quality surface (cube min
-  angle 45°, max radius-edge 0.707 — the same as `refine_faces`), but the
-  current volume meshers degrade with its edge-midpoint boundary
-  (`cube_remeshed` p95 ~600–10000 vs refined ~3). The bottleneck is the
-  volume mesher's handling of a boundary denser than the fill target, not
-  the surface. `refine_faces` (face centers, no edge midpoints) remains the
-  best current preprocessing; improving the volume mesher's boundary
-  handling is the next step. The sphere's pole face falls back to the
-  display tessellation (a pole needs a patch decomposition).
+- **3-D remeshed**: the root cause of the volume slivers was the Delaunay
+  **refinement pass**, not the surface: the raw centroid-star seed is
+  high-quality (refined cube 45°/1.12/0), but `refine_bad_tetrahedra` could
+  return a far worse mesh on a dense boundary. `Delaunay3D::with_quality_gate`
+  (enabled in `volume_mesh_from_surface`) keeps the seed when the refinement
+  would degrade it. `cube_remeshed` Delaunay is now 36 tets, min_dih 35.3°,
+  p95 0.866, sliver 0 — beating gmsh's 33.6°/1.25. Frontal3D/HXT have no gate
+  yet and still degrade (p95 ~600).
 - **3-D sphere strategies**: all three mature strategies (`sphere_cube`
   cube-sphere, `sphere_band` lat-long + pole caps, `sphere_equator`
   hemispheres) produce closed, volume-correct surfaces (tests assert
-  `is_closed` and volume error < 8%). Their volume fill still degrades
-  (p95 1.2e3–2e4, min_dih ~0.003–0.24°), again because the volume mesher
-  cannot handle the edge-midpoint boundary. This is the same bottleneck,
-  not a sphere-strategy failure.
+  `is_closed` and volume error < 8%). With the gated Delaunay,
+  `sphere_cube` is 564 tets, min_dih 24.1°, p95 4.97, sliver 0 (vs
+  0.003°/2466 ungated). The remaining refinement sliver is the next target
+  (sliver exudation / protecting balls).
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the
 added centre, which is what the sphere case uses. `smooth_surface` then fairs

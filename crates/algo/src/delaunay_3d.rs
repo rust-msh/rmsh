@@ -72,6 +72,12 @@ pub struct Delaunay3D {
     /// When `true`, circumcenters that fall outside the domain are reflected
     /// back inside (off-center insertion) rather than rejected.
     pub use_off_center_insertion: bool,
+
+    /// When `true`, the refinement result is kept only when its quality score
+    /// is at least the centroid-star seed's. This prevents the refinement from
+    /// returning a worse mesh on a boundary with many short edges.
+    /// Defaults to `false` (the historical behavior).
+    pub quality_gate: bool,
 }
 
 impl Default for Delaunay3D {
@@ -80,6 +86,7 @@ impl Default for Delaunay3D {
             max_radius_edge_ratio: 2.0,
             min_dihedral_angle_deg: 5.0,
             use_off_center_insertion: true,
+            quality_gate: false,
         }
     }
 }
@@ -87,6 +94,13 @@ impl Default for Delaunay3D {
 impl Delaunay3D {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Enable the quality gate: never return a refined mesh worse than the
+    /// centroid-star seed.
+    pub fn with_quality_gate(mut self) -> Self {
+        self.quality_gate = true;
+        self
     }
 }
 
@@ -105,14 +119,30 @@ impl Mesher3D for Delaunay3D {
         // We then run a quality-driven refinement loop to move toward
         // Delaunay-style radius-edge constraints.
         let seed = CentroidStarMesher3D.mesh_3d(surface, params)?;
-        refine_bad_tetrahedra(
-            seed,
+        let refined = refine_bad_tetrahedra(
+            seed.clone(),
             self.max_radius_edge_ratio,
             params.element_size,
             params.max_size,
             params.optimize_passes,
-        )
+        )?;
+        // The refinement inserts interior points; on a boundary with many
+        // short edges it can create far worse elements than the seed. With
+        // the quality gate, never return a mesh whose quality score is below
+        // the seed's.
+        if self.quality_gate && quality_score(&refined) < quality_score(&seed) {
+            Ok(seed)
+        } else {
+            Ok(refined)
+        }
     }
+}
+
+/// A scalar quality score: higher is better. The minimum dihedral angle
+/// dominates; the p95 radius-edge ratio and the sliver fraction penalize.
+fn quality_score(mesh: &Mesh) -> f64 {
+    let stats = crate::corpus::tet_quality_stats(mesh);
+    stats.min_dihedral_deg - 2.0 * stats.p95_radius_edge - 100.0 * stats.sliver_fraction
 }
 
 fn refine_bad_tetrahedra(

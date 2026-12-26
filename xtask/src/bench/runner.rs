@@ -78,14 +78,16 @@ impl RmshAlgo {
                 mesh_polygon(&polygon, case.size).map_err(|e| e.to_string())
             }
             RmshAlgo::Delaunay3D => mesh_3d(case, &params, |s, p| {
-                Delaunay3D::default().mesh_3d(s, p)
+                Delaunay3D::new().with_quality_gate().mesh_3d(s, p)
             }),
             RmshAlgo::Frontal3D => mesh_3d(case, &params, |s, p| {
                 Frontal3D::default().mesh_3d(s, p)
             }),
             RmshAlgo::Hxt3D => mesh_3d(case, &params, |s, p| Hxt3D::default().mesh_3d(s, p)),
             RmshAlgo::Delaunay3DOptimized => {
-                let base = mesh_3d(case, &params, |s, p| Delaunay3D::default().mesh_3d(s, p))?;
+                let base = mesh_3d(case, &params, |s, p| {
+                    Delaunay3D::new().with_quality_gate().mesh_3d(s, p)
+                })?;
                 optimize(base, case, &params)
             }
             RmshAlgo::Frontal3DOptimized => {

@@ -89,6 +89,7 @@ pub fn volume_mesh_from_surface(
     check_closed_shell(surface).map_err(VolumeMeshError::NotClosed)?;
 
     Delaunay3D::new()
+        .with_quality_gate()
         .mesh_3d(surface, params)
         .map_err(|e| VolumeMeshError::Meshing(e.to_string()))
 }
