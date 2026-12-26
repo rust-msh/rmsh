@@ -98,6 +98,7 @@ impl ToolAdapter for Gmsh {
 /// every loop (the outer first, then the holes).
 pub fn write_geo_2d(boundaries: &[Vec<[f64; 2]>], size: f64) -> String {
     let mut out = String::new();
+    out.push_str(&format!("Mesh.CharacteristicLengthMin = {size:.17};\n"));
     out.push_str(&format!("Mesh.CharacteristicLengthMax = {size:.17};\n"));
     out.push_str("Mesh.Algorithm = 6;\n");
 
@@ -149,6 +150,7 @@ pub fn write_geo_3d_box(surface: &rmsh_model::Mesh, size: f64) -> Result<String,
     Ok(format!(
         "SetFactory(\"OpenCASCADE\");\n\
          Box(1) = {{ {:.17}, {:.17}, {:.17}, {:.17}, {:.17}, {:.17} }};\n\
+         Mesh.CharacteristicLengthMin = {size:.17};\n\
          Mesh.CharacteristicLengthMax = {size:.17};\n",
         lo.x,
         lo.y,

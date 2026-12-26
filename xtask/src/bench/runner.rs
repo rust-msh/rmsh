@@ -1,17 +1,21 @@
 //! The in-process rmsh implementations that the harness benchmarks.
+//!
+//! The 3-D meshers are measured both raw and after the volume quality
+//! optimizer (`MeshQualityOptimizer`), so the report shows the production
+//! pipeline (mesh → optimize) as well as the raw mesher.
 
 use std::time::Instant;
 
 use rmsh_algo::{
-    Delaunay3D, Frontal3D, FrontalDelaunay2D, Hxt3D, MeshParams, Mesher2D, Mesher3D, Polygon2D,
-    l_shape_polygon, mesh_polygon,
+    Delaunay3D, Frontal3D, FrontalDelaunay2D, Hxt3D, MeshParams, MeshQualityOptimizer, Mesher2D,
+    Mesher3D, OptimizeParams, Polygon2D, l_shape_polygon, mesh_polygon,
 };
 use rmsh_model::Mesh;
 
 use crate::bench::case::{Case, CaseId};
 use crate::bench::metrics::{RunMetrics, measure, min_median};
 
-/// An rmsh meshing algorithm.
+/// An rmsh meshing pipeline.
 #[derive(Clone, Copy, Debug)]
 pub enum RmshAlgo {
     FrontalDelaunay2D,
@@ -19,6 +23,9 @@ pub enum RmshAlgo {
     Delaunay3D,
     Frontal3D,
     Hxt3D,
+    Delaunay3DOptimized,
+    Frontal3DOptimized,
+    Hxt3DOptimized,
 }
 
 impl RmshAlgo {
@@ -30,15 +37,25 @@ impl RmshAlgo {
             RmshAlgo::Delaunay3D => "rmsh-delaunay-3d",
             RmshAlgo::Frontal3D => "rmsh-frontal-3d",
             RmshAlgo::Hxt3D => "rmsh-hxt-3d",
+            RmshAlgo::Delaunay3DOptimized => "rmsh-delaunay-3d-optimized",
+            RmshAlgo::Frontal3DOptimized => "rmsh-frontal-3d-optimized",
+            RmshAlgo::Hxt3DOptimized => "rmsh-hxt-3d-optimized",
         }
     }
 
-    /// The rmsh algorithms applicable to `case`.
+    /// The rmsh pipelines applicable to `case`.
     pub fn for_case(case: &Case) -> Vec<RmshAlgo> {
         match case.id {
             CaseId::PlateWithHole => vec![RmshAlgo::FrontalDelaunay2D],
             CaseId::LShape => vec![RmshAlgo::MeshPolygon],
-            CaseId::Cube => vec![RmshAlgo::Delaunay3D, RmshAlgo::Frontal3D, RmshAlgo::Hxt3D],
+            CaseId::Cube => vec![
+                RmshAlgo::Delaunay3D,
+                RmshAlgo::Frontal3D,
+                RmshAlgo::Hxt3D,
+                RmshAlgo::Delaunay3DOptimized,
+                RmshAlgo::Frontal3DOptimized,
+                RmshAlgo::Hxt3DOptimized,
+            ],
         }
     }
 
@@ -55,26 +72,43 @@ impl RmshAlgo {
                 let polygon = Polygon2D::new(l_shape_polygon());
                 mesh_polygon(&polygon, case.size).map_err(|e| e.to_string())
             }
-            RmshAlgo::Delaunay3D => {
-                let surface = case.surface().ok_or("case has no 3-D surface")?;
-                Delaunay3D::default()
-                    .mesh_3d(&surface, &params)
-                    .map_err(|e| e.to_string())
+            RmshAlgo::Delaunay3D => mesh_3d(case, &params, |s, p| {
+                Delaunay3D::default().mesh_3d(s, p)
+            }),
+            RmshAlgo::Frontal3D => mesh_3d(case, &params, |s, p| {
+                Frontal3D::default().mesh_3d(s, p)
+            }),
+            RmshAlgo::Hxt3D => mesh_3d(case, &params, |s, p| Hxt3D::default().mesh_3d(s, p)),
+            RmshAlgo::Delaunay3DOptimized => {
+                let base = mesh_3d(case, &params, |s, p| Delaunay3D::default().mesh_3d(s, p))?;
+                optimize(base, case, &params)
             }
-            RmshAlgo::Frontal3D => {
-                let surface = case.surface().ok_or("case has no 3-D surface")?;
-                Frontal3D::default()
-                    .mesh_3d(&surface, &params)
-                    .map_err(|e| e.to_string())
+            RmshAlgo::Frontal3DOptimized => {
+                let base = mesh_3d(case, &params, |s, p| Frontal3D::default().mesh_3d(s, p))?;
+                optimize(base, case, &params)
             }
-            RmshAlgo::Hxt3D => {
-                let surface = case.surface().ok_or("case has no 3-D surface")?;
-                Hxt3D::default()
-                    .mesh_3d(&surface, &params)
-                    .map_err(|e| e.to_string())
+            RmshAlgo::Hxt3DOptimized => {
+                let base = mesh_3d(case, &params, |s, p| Hxt3D::default().mesh_3d(s, p))?;
+                optimize(base, case, &params)
             }
         }
     }
+}
+
+fn mesh_3d(
+    case: &Case,
+    params: &MeshParams,
+    run: impl FnOnce(&Mesh, &MeshParams) -> Result<Mesh, rmsh_algo::MeshAlgoError>,
+) -> Result<Mesh, String> {
+    let surface = case.surface().ok_or("case has no 3-D surface")?;
+    run(&surface, params).map_err(|e| e.to_string())
+}
+
+fn optimize(mut mesh: Mesh, _case: &Case, params: &MeshParams) -> Result<Mesh, String> {
+    MeshQualityOptimizer::new()
+        .optimize_with_params(&mut mesh, &OptimizeParams::default(), params)
+        .map_err(|e| format!("optimize failed: {e}"))?;
+    Ok(mesh)
 }
 
 /// Run `algo` on `case` `reps` times and measure the last mesh.

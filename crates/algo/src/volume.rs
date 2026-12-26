@@ -93,6 +93,22 @@ pub fn volume_mesh_from_surface(
         .map_err(|e| VolumeMeshError::Meshing(e.to_string()))
 }
 
+/// Refine the boundary faces around their centroids, then fill the shell.
+///
+/// This is the recommended preprocessing for a coarse boundary whose long
+/// face diagonals anchor sliver tetrahedra: the refinement keeps every
+/// existing node on the boundary (the domain is unchanged) and replaces the
+/// diagonal with shorter centre-to-corner edges. It is exact for planar
+/// faces; for a curved face the added centre is the corner average, so a
+/// caller that needs it on the surface should project it first.
+pub fn volume_mesh_from_surface_refined(
+    surface: &Mesh,
+    params: &MeshParams,
+) -> Result<Mesh, VolumeMeshError> {
+    let refined = crate::surface_refine::refine_faces(surface);
+    volume_mesh_from_surface(&refined, params)
+}
+
 /// Validate a volume mesh without a solver: volume plus tet quality.
 pub fn inspect_volume_mesh(mesh: &Mesh) -> VolumeMeshReport {
     let quality = tet_quality_stats(mesh);
@@ -230,6 +246,20 @@ mod tests {
             report.volume_error(1.0) * 100.0
         );
         assert!(report.min_dihedral_deg > 0.0);
+    }
+
+    #[test]
+    fn refining_the_boundary_still_fills_the_box() {
+        let surface = box_shell([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+        let mesh = volume_mesh_from_surface_refined(&surface, &unit_box_params())
+            .expect("the refined box bridges");
+        let report = inspect_volume_mesh(&mesh);
+        assert!(report.tet_count > 0);
+        assert!(
+            report.volume_error(1.0) < 0.02,
+            "refined volume {} vs 1",
+            report.volume
+        );
     }
 
     #[test]

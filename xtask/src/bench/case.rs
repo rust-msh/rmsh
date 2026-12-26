@@ -110,12 +110,45 @@ impl Case {
     }
 
     /// The closed 3-D surface, for cases that have one.
+    ///
+    /// Each face is refined around its centroid: this keeps every existing
+    /// node on the boundary (the domain is unchanged) but replaces the long
+    /// corner-to-corner face diagonals that anchor the worst 3-D elements
+    /// with shorter centre-to-corner edges.
     pub fn surface(&self) -> Option<Mesh> {
-        (self.id == CaseId::Cube).then(|| box_surface([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+        (self.id == CaseId::Cube).then(|| {
+            rmsh_algo::refine_faces(&box_surface([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+        })
     }
 
     /// The numeric expected measure.
     pub fn expected_value(&self) -> f64 {
         self.expected.value()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmsh_model::ElementType;
+
+    #[test]
+    fn cube_surface_is_a_refined_closed_shell() {
+        let case = Case {
+            id: CaseId::Cube,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(1.0),
+        };
+        let surface = case.surface().expect("the cube has a surface");
+        // 8 corners + 6 face centres; 6 faces x 4 triangles.
+        assert_eq!(surface.nodes.len(), 14);
+        assert_eq!(surface.elements.len(), 24);
+        assert!(
+            surface
+                .elements
+                .iter()
+                .all(|e| e.etype == ElementType::Triangle3)
+        );
     }
 }

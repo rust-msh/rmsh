@@ -53,8 +53,17 @@ pub use geometry_source::{GeometryHit, GeometrySource};
 /// integration tessellates its geometry into the surface mesh and calls this.
 pub mod volume;
 pub use volume::{
-    VolumeMeshError, VolumeMeshReport, inspect_volume_mesh, tetrahedra, volume_mesh_from_surface,
+    VolumeMeshError, VolumeMeshReport, inspect_volume_mesh, tetrahedra,
+    volume_mesh_from_surface, volume_mesh_from_surface_refined,
 };
+
+// ─── Boundary refinement (volume-meshing preprocessing) ──────────────────────
+
+/// Boundary-face refinement: split every face around its centroid. Existing
+/// nodes stay put, so the domain is unchanged, while the long face diagonals
+/// that anchor the worst tetrahedra are replaced by shorter edges.
+pub mod surface_refine;
+pub use surface_refine::refine_faces;
 
 // ─── Size-field framework (adaptive sizing, P2) ───────────────────────────────
 

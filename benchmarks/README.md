@@ -41,6 +41,13 @@ rmsh:
 - `rmsh-delaunay-3d`
 - `rmsh-frontal-3d`
 - `rmsh-hxt-3d`
+- `rmsh-delaunay-3d-optimized`
+- `rmsh-frontal-3d-optimized`
+- `rmsh-hxt-3d-optimized`
+
+The `*-optimized` entries run the volume quality optimizer
+(`MeshQualityOptimizer`) after the raw mesher, so the report shows the
+production pipeline as well as the raw algorithm.
 
 external (discovered via env var, `PATH`, or a known install root):
 
@@ -74,6 +81,39 @@ The gate flags a time regression above `--time-tol` (default 1.25x), a
 min-angle drop below 0.9x, a min-dihedral drop below 1 degree, a
 p95 radius-edge above `--quality-tol` (default 1.10x), or a sliver fraction
 above `1.5x + 1e-3`. `--strict` also fails on runs missing from the baseline.
+
+## What the numbers say (release, 2026-12-26)
+
+On the unit cube and the plate-with-hole, with `--reps 2`. gmsh is pinned to
+`Mesh.CharacteristicLengthMin = Max = size` so both sides use the same target
+element size (without the min pin gmsh refines to a much finer default and the
+comparison is not apples-to-apples).
+
+| case | tool | time | elems | quality |
+|---|---|---:|---:|---|
+| plate_with_hole | rmsh-frontal-delaunay-2d | 21.8 ms | 1155 | min_angle 37.98°, p95 0.692 |
+| plate_with_hole | gmsh | 106 ms | 1391 | min_angle 37.31°, p95 0.689 |
+| cube | rmsh-delaunay-3d | 3.0 ms | 94 | min_dih 22.5°, p95 3.16, sliver 0 |
+| cube | rmsh-delaunay-3d-optimized | 59 ms | 90 | min_dih 30.0°, p95 2.92, sliver 0 |
+| cube | rmsh-hxt-3d | 36 ms | 89 | min_dih 30.0°, p95 2.91, sliver 0 |
+| cube | gmsh | 109 ms | 184 | min_dih 33.6°, p95 1.25, sliver 0 |
+
+- **2-D**: rmsh Frontal-Delaunay matches gmsh's min angle and p95 radius-edge
+  on the plate-with-hole and is ~5× faster.
+- **3-D**: the coarse benchmark surface is refined around each face centre
+  (`rmsh_algo::refine_faces`) before meshing. That removes the long
+  corner-to-corner face diagonals that anchored the sliver family: raw
+  Delaunay goes from min_dih 5.63° / p95 8.86 / 2.6% slivers to 22.5° / 3.16
+  / 0, and the optimizer lifts it to 30.0° / 2.92 / 0. gmsh, at the same
+  target size, is 33.6° / 1.25 / 0. The remaining p95 gap is about 2.3×.
+
+`refine_faces` is exact for planar faces; for a curved face the added centre
+is the corner average, so a caller that needs it on the surface should
+project it first. `volume_mesh_from_surface_refined` is the convenience
+wrapper (refine then fill).
+
+These numbers are the harness's purpose: they turn the earlier qualitative
+gap analysis into pinned, re-runnable evidence.
 
 ## Notes
 
