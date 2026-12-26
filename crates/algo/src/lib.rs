@@ -65,6 +65,12 @@ pub use volume::{
 pub mod surface_refine;
 pub use surface_refine::{refine_faces, refine_faces_with};
 
+/// Projected surface smoothing (fairing): move nodes toward their edge
+/// neighbours, then project back onto the geometry. Connectivity is
+/// preserved, so a watertight surface stays watertight.
+pub mod surface_smooth;
+pub use surface_smooth::smooth_surface;
+
 // ─── Size-field framework (adaptive sizing, P2) ───────────────────────────────
 
 /// The size-field framework: uniform / analytic-closure / curvature-derived /

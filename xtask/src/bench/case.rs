@@ -167,12 +167,27 @@ fn sphere_surface() -> Mesh {
     let coarse =
         rmsh_springrep::surface_mesh(&solid, 0.1).expect("the sphere tessellates");
     let source = rmsh_springrep::SpringrepGeometrySource::new(&solid);
-    rmsh_algo::refine_faces_with(&coarse, |p| {
+    let refined = rmsh_algo::refine_faces_with(&coarse, |p| {
         source
             .closest_hit(DVec3::new(p[0], p[1], p[2]))
             .map(|hit| [hit.point.x, hit.point.y, hit.point.z])
             .unwrap_or(p)
-    })
+    });
+    // Fair the refined surface on the exact sphere (analytic projection, so
+    // the benchmark does not pay for a query per node per round).
+    rmsh_algo::smooth_surface(
+        &refined,
+        |p| {
+            let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            if n > 0.0 {
+                [p[0] / n, p[1] / n, p[2] / n]
+            } else {
+                p
+            }
+        },
+        10,
+        0.5,
+    )
 }
 
 #[cfg(test)]

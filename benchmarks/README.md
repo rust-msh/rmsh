@@ -101,9 +101,9 @@ comparison is not apples-to-apples).
 | cube | rmsh-delaunay-3d-optimized | 59 ms | 90 | min_dih 30.0°, p95 2.92, sliver 0 |
 | cube | rmsh-hxt-3d | 36 ms | 89 | min_dih 30.0°, p95 2.91, sliver 0 |
 | cube | gmsh | 109 ms | 184 | min_dih 33.6°, p95 1.25, sliver 0 |
-| sphere | rmsh-delaunay-3d | 36 ms | 874 | min_dih 0.012°, p95 121, sliver 3.1% |
-| sphere | rmsh-hxt-3d | 54 ms | 865 | min_dih 0.012°, p95 36.7, sliver 3.0% |
-| sphere | rmsh-delaunay-3d-optimized | 53 ms | 865 | min_dih 0.012°, p95 36.7, sliver 2.9% |
+| sphere | rmsh-delaunay-3d | 49 ms | 875 | min_dih 0.034°, p95 57.2, sliver 2.6% |
+| sphere | rmsh-hxt-3d | 60 ms | 872 | min_dih 0.034°, p95 28.1, sliver 2.5% |
+| sphere | rmsh-hxt-3d-optimized | 67 ms | 872 | min_dih 0.034°, p95 28.1, sliver 2.4% |
 
 - **2-D**: rmsh Frontal-Delaunay matches gmsh's min angle and p95 radius-edge
   on the plate-with-hole and is ~5× faster.
@@ -114,15 +114,20 @@ comparison is not apples-to-apples).
   / 0, and the optimizer lifts it to 30.0° / 2.92 / 0. gmsh, at the same
   target size, is 33.6° / 1.25 / 0. The remaining p95 gap is about 2.3×.
 - **3-D curved**: the sphere exposes the next major gap. The kernel's display
-  tessellation is a watertight but not a quality surface mesh; after the
-  projected refinement the fill still has degenerate boundary triangles, so
-  min_dih stays ~0.01° and p95 is 37–121 (unrefined it is ~31000). The path
-  forward is a curvature-adaptive **surface remesher** on the parametric CAD
-  faces before the volume fill — not a local volume optimization.
+  tessellation is a watertight but not a quality surface mesh. The case
+  refines the boundary and then fairs it with `rmsh_algo::smooth_surface`
+  (10 rounds, lambda 0.5, projected onto the exact sphere). That improves the
+  fill roughly 2× over refine-only (min_dih 0.012°→0.034°, p95 121→57 for
+  Delaunay, 36.7→28.1 for HXT; unrefined it is ~31000), but the curved gap
+  remains. The path forward is a curvature-adaptive **surface remesher** on
+  the parametric CAD faces before the volume fill — not a local volume
+  optimization.
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the
-added centre, which is what the sphere case uses. `volume_mesh_from_surface_refined`
-is the convenience wrapper (refine then fill).
+added centre, which is what the sphere case uses. `smooth_surface` then fairs
+the refined mesh with a projection (connectivity unchanged).
+`volume_mesh_from_surface_refined` is the convenience wrapper (refine then
+fill).
 
 These numbers are the harness's purpose: they turn the earlier qualitative
 gap analysis into pinned, re-runnable evidence.
