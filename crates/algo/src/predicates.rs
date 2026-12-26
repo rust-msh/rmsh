@@ -1,5 +1,6 @@
-//! Robust geometric predicates for the 2-D Delaunay machinery: adaptive
-//! exact orientation and in-circumcircle signs over `f64` coordinates.
+//! Robust geometric predicates for the Delaunay machinery: adaptive
+//! exact orientation, in-circumcircle and in-circumsphere signs over `f64`
+//! coordinates.
 //!
 //! # Method
 //!
@@ -390,5 +391,388 @@ mod tests {
         let c = [off + 1.0, off + 1.0];
         let d = [off, off + 1.0];
         assert_eq!(incircle_sign(a, b, c, d), 0);
+    }
+}
+
+// ─── 3-D predicates ────────────────────────────────────────────────────────────
+//
+// The same filter-then-exact discipline for the tetrahedral machinery
+// (`crate::tet_complex`): the floating-point filter returns the plain
+// determinant whenever its magnitude exceeds a bound covering EVERY rounding
+// source (input differences, the lifted sums, the cofactor products, the final
+// additions); otherwise the determinant is recomputed exactly over
+// `crate::exact_int::Int`. An exact zero is TRUE degeneracy — exactly coplanar
+// face grids, co-spherical box corners — which CAD-like inputs produce
+// constantly and which the tetrahedral kernel relies on never being
+// misreported. `None` means the exponent range of the call exceeded the exact
+// integer's width (coordinates ~2^150 apart in scale within one predicate):
+// callers treat it as a failure of the exact path, never as a sign.
+
+use crate::exact_int::Int;
+
+/// `x = mantissa * 2^exponent` with an integer mantissa (`None` for zero).
+fn decompose(x: f64) -> Option<(u64, i32)> {
+    if x == 0.0 {
+        return None;
+    }
+    let bits = x.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1u64 << 52) - 1);
+    if biased == 0 {
+        Some((fraction, -1074))
+    } else {
+        Some((fraction | (1u64 << 52), biased - 1075))
+    }
+}
+
+/// Convert exact `hi + lo` double pairs to integers on one shared power-of-two
+/// scale, returning the largest significant bit count of the results.
+fn to_exact(pairs: &[(f64, f64)], out: &mut [Int]) -> Option<u32> {
+    let mut e_min = i32::MAX;
+    for pair in pairs {
+        for &v in &[pair.0, pair.1] {
+            if let Some((_, e)) = decompose(v) {
+                e_min = e_min.min(e);
+            }
+        }
+    }
+    if e_min == i32::MAX {
+        out.fill(Int::ZERO);
+        return Some(0);
+    }
+    let mut max_shift = 0u32;
+    for (slot, pair) in out.iter_mut().zip(pairs) {
+        let mut sum = Int::ZERO;
+        for &v in &[pair.0, pair.1] {
+            if let Some((mantissa, e)) = decompose(v) {
+                let shift = (e - e_min) as u32;
+                if shift >= crate::exact_int::INT_BITS {
+                    return None;
+                }
+                max_shift = max_shift.max(shift);
+                let magnitude = Int::from_shifted(mantissa, shift);
+                sum = if v < 0.0 {
+                    sum.sub(magnitude)
+                } else {
+                    sum.add(magnitude)
+                };
+            }
+        }
+        *slot = sum;
+    }
+    Some(53 + max_shift)
+}
+
+/// Sign of `(b - a) . ((c - a) x (d - a))` — six times the signed volume of
+/// `(a, b, c, d)`: `+1` when the tetrahedron is positively oriented (`d` is
+/// on the negative side of the right-hand normal of the triangle `(a, b, c)`),
+/// `-1` negatively oriented, `0` exactly coplanar. Equivalently
+/// `orient3d(x, y, z, p) > 0` iff `p` lies strictly on the outer side of the
+/// outward-oriented face `(x, y, z)` of a positively oriented tetrahedron.
+pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<i32> {
+    let adx = a[0] - d[0];
+    let ady = a[1] - d[1];
+    let adz = a[2] - d[2];
+    let bdx = b[0] - d[0];
+    let bdy = b[1] - d[1];
+    let bdz = b[2] - d[2];
+    let cdx = c[0] - d[0];
+    let cdy = c[1] - d[1];
+    let cdz = c[2] - d[2];
+
+    // (b - a) . ((c - a) x (d - a)), evaluated through the differences to `d`.
+    let det = adx * (cdy * bdz - cdz * bdy)
+        + ady * (cdz * bdx - cdx * bdz)
+        + adz * (cdx * bdy - cdy * bdx);
+    let x = adx
+        .abs()
+        .max(ady.abs())
+        .max(adz.abs())
+        .max(bdx.abs())
+        .max(bdy.abs())
+        .max(bdz.abs())
+        .max(cdx.abs())
+        .max(cdy.abs())
+        .max(cdz.abs());
+    if x == 0.0 {
+        return Some(0);
+    }
+    // 3 differences of degree 3: input roundings (9 x 2x^2 * eps x) plus the
+    // evaluation roundings (6 products, 5 additions) stay below 40 eps x^3.
+    if (1.0e-100..=1.0e100).contains(&x) {
+        let errbound = 64.0 * f64::EPSILON * x * x * x;
+        if det.abs() > errbound {
+            return Some(if det > 0.0 { 1 } else { -1 });
+        }
+    }
+
+    let pairs = [
+        two_sum(a[0], -d[0]),
+        two_sum(a[1], -d[1]),
+        two_sum(a[2], -d[2]),
+        two_sum(b[0], -d[0]),
+        two_sum(b[1], -d[1]),
+        two_sum(b[2], -d[2]),
+        two_sum(c[0], -d[0]),
+        two_sum(c[1], -d[1]),
+        two_sum(c[2], -d[2]),
+    ];
+    let mut v = [Int::ZERO; 9];
+    let bits = to_exact(&pairs, &mut v)?;
+    if !Int::fits(bits, 3) {
+        return None;
+    }
+    let det = v[0].mul(v[7].mul(v[5]).sub(v[8].mul(v[4])))
+        .add(v[1].mul(v[8].mul(v[3]).sub(v[6].mul(v[5]))))
+        .add(v[2].mul(v[6].mul(v[4]).sub(v[7].mul(v[3]))));
+    Some(det.signum())
+}
+
+/// The 3x3 determinant of the rows `x`, `y`, `z` over the exact integers.
+fn det3(x: [Int; 3], y: [Int; 3], z: [Int; 3]) -> Int {
+    x[0]
+        .mul(y[1].mul(z[2]).sub(y[2].mul(z[1])))
+        .sub(x[1].mul(y[0].mul(z[2]).sub(y[2].mul(z[0]))))
+        .add(x[2].mul(y[0].mul(z[1]).sub(y[1].mul(z[0]))))
+}
+
+/// `+1` iff `e` lies strictly inside the circumsphere of the positively
+/// oriented tetrahedron `(a, b, c, d)`, `-1` strictly outside, `0` exactly on
+/// it — the form the kernel uses (every stored tetrahedron is positively
+/// oriented). The raw in-sphere determinant
+/// `det[[a-e, |a-e|^2], [b-e, ...], [c-e, ...], [d-e, ...]]` is NEGATIVE
+/// inside for a positive tetrahedron; this returns its negated sign. Use
+/// [`in_circumsphere`] when the orientation is not known.
+pub(crate) fn insphere(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], e: [f64; 3]) -> Option<i32> {
+    let diffs = |p: [f64; 3]| [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
+    let (da, db, dc, dd) = (diffs(a), diffs(b), diffs(c), diffs(d));
+    let x = da
+        .iter()
+        .chain(db.iter())
+        .chain(dc.iter())
+        .chain(dd.iter())
+        .fold(0.0f64, |m, v| m.max(v.abs()));
+    if x == 0.0 {
+        return Some(0);
+    }
+    let det3f = |p: [f64; 3], q: [f64; 3], r: [f64; 3]| {
+        p[0] * (q[1] * r[2] - q[2] * r[1]) - p[1] * (q[0] * r[2] - q[2] * r[0])
+            + p[2] * (q[0] * r[1] - q[1] * r[0])
+    };
+    let lift = |p: [f64; 3]| p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+    let det = -lift(da) * det3f(db, dc, dd)
+        + lift(db) * det3f(da, dc, dd)
+        - lift(dc) * det3f(da, db, dd)
+        + lift(dd) * det3f(da, db, dc);
+    // Cofactor expansion along the lifted column: a degree-5 form in the 12
+    // differences. Input roundings (each difference carries a relative eps)
+    // and evaluation roundings stay below 1300 eps x^5.
+    if (1.0e-60..=1.0e60).contains(&x) && det.is_finite() {
+        let errbound = 4096.0 * f64::EPSILON * x * x * x * x * x;
+        if det.abs() > errbound {
+            return Some(if det > 0.0 { -1 } else { 1 });
+        }
+    }
+
+    let pairs = [
+        two_sum(a[0], -e[0]),
+        two_sum(a[1], -e[1]),
+        two_sum(a[2], -e[2]),
+        two_sum(b[0], -e[0]),
+        two_sum(b[1], -e[1]),
+        two_sum(b[2], -e[2]),
+        two_sum(c[0], -e[0]),
+        two_sum(c[1], -e[1]),
+        two_sum(c[2], -e[2]),
+        two_sum(d[0], -e[0]),
+        two_sum(d[1], -e[1]),
+        two_sum(d[2], -e[2]),
+    ];
+    let mut v = [Int::ZERO; 12];
+    let bits = to_exact(&pairs, &mut v)?;
+    if !Int::fits(bits, 5) {
+        return None;
+    }
+    let row = |i: usize| [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
+    let (ra, rb, rc, rd) = (row(0), row(1), row(2), row(3));
+    let lift = |r: [Int; 3]| r[0].mul(r[0]).add(r[1].mul(r[1])).add(r[2].mul(r[2]));
+    let det = lift(ra)
+        .mul(det3(rb, rc, rd))
+        .neg()
+        .add(lift(rb).mul(det3(ra, rc, rd)))
+        .sub(lift(rc).mul(det3(ra, rb, rd)))
+        .add(lift(rd).mul(det3(ra, rb, rc)));
+    Some(-det.signum())
+}
+
+/// `+1` iff `p` lies strictly inside the circumsphere of `(a, b, c, d)`,
+/// `-1` strictly outside, `0` exactly on it — independent of the tet's
+/// orientation (`0` for a degenerate tet, which has no circumsphere).
+pub(crate) fn in_circumsphere(
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    d: [f64; 3],
+    p: [f64; 3],
+) -> Option<i32> {
+    let o = orient3d(a, b, c, d)?;
+    if o == 0 {
+        return Some(0);
+    }
+    Some(insphere(a, b, c, d, p)? * o)
+}
+
+#[cfg(test)]
+mod tests_3d {
+    use super::*;
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 11
+        }
+        /// An integer in `[-n, n]`.
+        fn sym(&mut self, n: u64) -> i64 {
+            (self.next() % (2 * n + 1)) as i64 - n as i64
+        }
+    }
+
+    #[test]
+    fn orient3d_sign_convention() {
+        let (a, b, c) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!(orient3d(a, b, c, [0.0, 0.0, 1.0]), Some(1));
+        assert_eq!(orient3d(a, b, c, [0.0, 0.0, -1.0]), Some(-1));
+        assert_eq!(orient3d(a, b, c, [0.5, 0.5, 0.0]), Some(0));
+        assert_eq!(orient3d(a, c, b, [0.0, 0.0, 1.0]), Some(-1));
+    }
+
+    #[test]
+    fn insphere_reports_inside_for_the_unit_tetrahedron() {
+        // The raw sign follows the orientation; `in_circumsphere` does not.
+        let (a, b, c, d) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let inside = [0.3, 0.3, 0.3];
+        let outside = [2.0, 2.0, 2.0];
+        assert_eq!(orient3d(a, b, c, d), Some(1));
+        assert_eq!(insphere(a, b, c, d, inside), Some(1));
+        assert_eq!(insphere(a, b, c, d, outside), Some(-1));
+        assert_eq!(in_circumsphere(a, b, c, d, inside), Some(1));
+        assert_eq!(in_circumsphere(a, b, c, d, outside), Some(-1));
+        // a permutation with the opposite orientation
+        assert_eq!(orient3d(a, c, b, d), Some(-1));
+        assert_eq!(in_circumsphere(a, c, b, d, inside), Some(1));
+        assert_eq!(in_circumsphere(a, c, b, d, outside), Some(-1));
+    }
+
+    #[test]
+    fn exact_zero_on_co_spherical_and_coplanar_sets() {
+        // Unit cube: every corner lies on the circumsphere of the tetrahedron
+        // formed by four of the others.
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let tet = [corners[0], corners[1], corners[2], corners[3]];
+        for e in corners {
+            assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], e), Some(0));
+        }
+        // the centre is strictly inside
+        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], [0.5, 0.5, 0.5]), Some(1));
+        // a planar grid: the face centre is exactly coplanar with its corners
+        assert_eq!(
+            orient3d(corners[0], corners[1], corners[4], [0.5, 0.5, 0.0]),
+            Some(0)
+        );
+        // octahedron vertices: co-spherical in a non-axis-aligned way
+        let (a, b, c, d, e) = (
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        );
+        assert_eq!(in_circumsphere(a, b, c, d, e), Some(0));
+    }
+
+    #[test]
+    fn matches_exact_integer_arithmetic_on_a_fine_grid() {
+        // Coordinates are small multiples of 2^-30, so every difference is
+        // exact in `f64` and an i128 evaluation of the same determinant is the
+        // exact reference.
+        let mut rng = Lcg(0x3d3d_3d3d);
+        let scale = |k: i64| k as f64 / 1073741824.0;
+        for _ in 0..30_000 {
+            let mut pts = [[0i64; 3]; 5];
+            for p in &mut pts {
+                for k in p.iter_mut() {
+                    *k = rng.sym(4000);
+                }
+            }
+            let f = pts.map(|p| p.map(scale));
+            let (a, b, c, d, e) = (f[0], f[1], f[2], f[3], f[4]);
+
+            let sub = |p: [i64; 3], q: [i64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            let (ba, ca, da) = (sub(pts[1], pts[0]), sub(pts[2], pts[0]), sub(pts[3], pts[0]));
+            let o = ba[0] * (ca[1] * da[2] - ca[2] * da[1])
+                + ba[1] * (ca[2] * da[0] - ca[0] * da[2])
+                + ba[2] * (ca[0] * da[1] - ca[1] * da[0]);
+            let sign = |v: i128| v.signum() as i32;
+            assert_eq!(orient3d(a, b, c, d), Some(sign(o as i128)));
+
+            let lift = |p: [i64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) as i128;
+            let det3 = |x: [i64; 3], y: [i64; 3], z: [i64; 3]| {
+                (x[0] * (y[1] * z[2] - y[2] * z[1])
+                    - x[1] * (y[0] * z[2] - y[2] * z[0])
+                    + x[2] * (y[0] * z[1] - y[1] * z[0])) as i128
+            };
+            let (ae, be, ce, de) = (sub(pts[0], pts[4]), sub(pts[1], pts[4]), sub(pts[2], pts[4]), sub(pts[3], pts[4]));
+            let s = -lift(ae) * det3(be, ce, de)
+                + lift(be) * det3(ae, ce, de)
+                - lift(ce) * det3(ae, be, de)
+                + lift(de) * det3(ae, be, ce);
+            let expected = -sign(s) * sign(o as i128);
+            assert_eq!(in_circumsphere(a, b, c, d, e), Some(expected));
+            // the kernel form on the positively oriented tetrahedron
+            if o > 0 {
+                assert_eq!(insphere(a, b, c, d, e), Some(-sign(s)));
+            }
+        }
+    }
+
+    #[test]
+    fn large_common_offset_does_not_break_exactness() {
+        // A unit-ish cell of side 1e-6 sitting at 1e9: the plain determinant
+        // loses everything, the exact path keeps the coplanarity and the
+        // co-sphericity.
+        let o = [1.0e9, -2.0e9, 3.0e9];
+        let h = 1.0e-6;
+        let p = |i: i64, j: i64, k: i64| [o[0] + i as f64 * h, o[1] + j as f64 * h, o[2] + k as f64 * h];
+        assert_eq!(orient3d(p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(1, 1, 0)), Some(0));
+        assert_eq!(orient3d(p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1)), Some(1));
+        let tet = [p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1)];
+        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(1, 1, 1)), Some(0));
+        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(5, 5, 0)), Some(-1));
+        // the exact path on a scale where the plain determinant is noise:
+        // the centre is `h/2` from every corner
+        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(0, 0, 0)), Some(0));
+    }
+
+    #[test]
+    fn out_of_range_scales_report_none_instead_of_a_sign() {
+        let tiny = [1.0e-300, 0.0, 0.0];
+        // two points 2^1000 apart in one predicate cannot be scaled into the
+        // exact integer: the predicate refuses rather than guessing
+        let far = [1.0e200, 0.0, 0.0];
+        let r = orient3d(tiny, [0.0, 1.0e-300, 0.0], [0.0, 0.0, 1.0e-300], far);
+        assert_eq!(r, None);
     }
 }

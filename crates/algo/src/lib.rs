@@ -6,8 +6,28 @@ pub mod triangulate2d;
 pub use triangulate2d::{MeshError, Polygon2D, mesh_polygon, triangulate_points};
 
 /// Robust adaptive-exact geometric predicates (internal machinery of the 2-D
-/// Delaunay codes).
+/// and 3-D Delaunay codes).
 pub(crate) mod predicates;
+
+/// Fixed-width exact integer behind the predicates' exact fallback (internal).
+pub(crate) mod exact_int;
+
+/// Tetrahedral complex kernel: exact Bowyer–Watson insertion, bistellar
+/// flips, relocation (internal machinery of the constrained Delaunay
+/// pipeline).
+pub(crate) mod tet_complex;
+
+/// Exact segment/triangle intersection classification (the role of TetGen's
+/// `tri_edge_test` in boundary recovery; internal).
+pub(crate) mod intersect;
+
+/// Constrained Delaunay tetrahedralization with radius-edge refinement and
+/// sliver optimization, after TetGen (the candidate mesher behind the
+/// quality gate; internal).
+pub(crate) mod delaunay_refine;
+
+/// Temporary probe entry point for the candidate mesher (measurement only).
+#[doc(hidden)]
 
 /// Convex polyhedron clipping / plane-split machinery (internal machinery of
 /// the multi-material conforming carve).
