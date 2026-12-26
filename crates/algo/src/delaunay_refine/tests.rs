@@ -392,3 +392,35 @@ fn boundary_bisection_keeps_the_mesh_valid() {
         );
     }
 }
+
+/// The Bowyer–Watson boundary-edge insertion (`split_edge_bw`) bisects a
+/// segment in place, keeps the complex consistent and preserves the volume
+/// and the boundary.
+#[test]
+fn split_edge_is_a_valid_insertion() {
+    for surface in [cube_surface(), gridded_cube_surface(2)] {
+        let boundary = boundary::Boundary::from_mesh(&surface).expect("a valid boundary");
+        let mut m = Mesher::new(boundary).expect("the initial complex");
+        recover::recover_boundary(&mut m).expect("recovery");
+        recover::carve(&mut m).expect("carving");
+        m.cx.verify().expect("consistent after carving");
+        let seg = m.segments.iter().copied().find(|&[a, b]| m.cx.has_edge(a, b));
+        let Some([a, b]) = seg else {
+            continue;
+        };
+        let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
+        let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5];
+        let v = recover::split_segment(&mut m, a, b, Some(mid)).expect("the split succeeds");
+        assert!(m.cx.has_edge(a, v) && m.cx.has_edge(v, b), "the segment is bisected");
+        m.cx.verify().expect("consistent after the split");
+        let mesh = m.to_mesh().expect("the mesh");
+        assert!(
+            (tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9,
+            "the volume is preserved"
+        );
+        assert!(
+            (boundary_area(&mesh) - surface_area(&surface)).abs() < 1e-9,
+            "the boundary is preserved"
+        );
+    }
+}

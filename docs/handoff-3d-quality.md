@@ -1,7 +1,7 @@
 # 3D 网格质量交接
 
-更新时间：2026-12-26（第四轮）
-当前 `main`：见最近一次提交（第三轮：边界二等分 + 保护球/优化器判据；第四轮：TetGen 锐角守卫 + Lawson + `edge_ring` panic 修复）
+更新时间：2026-12-27（第五轮）
+当前 `main`：见最近一次提交（第三轮：边界二等分 + 保护球/优化器判据；第四轮：TetGen 锐角守卫 + Lawson + `edge_ring` panic 修复；第五轮：边界边插入改 Bowyer–Watson + 锐角守卫按 facet 角修正）
 状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
 
 ## 1. 目标（不变）
@@ -45,11 +45,11 @@
 
 → 目标 1.25 **比 TetGen 默认还好**；本网格器第三轮（1.238）已超过 TetGen。TetGen 靠 `lawsonflip3d` + 7 轮 smoothing 收敛，本内核还没有这两步。
 
-### 2.6 边界二等分为什么默认关闭
+### 2.6 边界二等分的历史（现已由 2.7/2.8 解决）
 
-把 `bisect_boundary` 打开（`RefineParams { bisect_boundary: true }`）在同一 sphere_cube 上实测：tets 3000–10000、p95 1.7–1.9、出现 ratio 30–190 的薄四面体。原因是切边界边会**缩短边界层最短边**，直接抬高半径-边比；而本内核没有 TetGen 的 `lawsonflip3d`/smoothing 来吸收它。所以：
-- 实现完整保留（`bisect_boundary` 开关 + `boundary_bisection_keeps_the_mesh_valid` 测试覆盖，体/面/复形一致性通过）；
-- 默认关闭，第三轮的指标由 2.3 的改动达成。
+第三/四轮时把 `bisect_boundary` 打开会劣化（tets 3000–10000、p95 1.7–1.9、薄四面体），当时是“边环就地一切”造成的。第四轮加了锐角守卫后默认安全；第五轮把插入换成 Bowyer–Watson 腔后，切分本身 0 sliver（见 2.8）。所以：
+- 实现完整保留（`bisect_boundary` 开关 + `boundary_bisection_keeps_the_mesh_valid` + `split_edge_is_a_valid_insertion` 测试）；
+- 默认 `bisect_boundary = true`，但锐角守卫在 sphere_cube 上挡住全部细化切分（0 次额外分割），指标与关闭时一致。
 
 ### 2.7 第四轮：对齐 TetGen 的守卫（bisect 现在安全）
 
@@ -62,13 +62,27 @@
 
 4. **单点分割**（TetGen `get_steiner_on_segment`）：细化分割（`encpt != None`）只取一个点（外心在段上的投影，或退化的中点），不再回退到 0.25/0.75 等采样点；恢复阶段（`encpt=None`）保留多候选。同时删掉上一轮自研的“段长 ≥ 2×最短边”守卫（TetGen 没有），回到纯 TetGen 的判定。
 
-仍未达到 TetGen 的 68 次切分：那 68 次来自 TetGen 的 `repairencsegs` 队列阶段（`encpt` 是已存在的侵入顶点，**不走**锐角守卫），本内核还没有这个独立的队列阶段；`split_tetrahedron` 的直接分支（我们的 `insert_for`）本来就会被守卫挡住。这是下一步。
+仍未达到 TetGen 的 68 次切分：那 68 次来自 TetGen 的 `repairencsegs` 队列阶段（`encpt` 是已存在的侵入顶点，**不走**锐角守卫），本内核还没有这个独立的队列阶段；`split_tetrahedron` 的直接分支（我们的 `insert_for`）本来就会被守卫挡住。
 
-**为什么即使补上队列也未必到 1.35**：本内核的边界边插入是“边环就地一分为二”，TetGen 是 `insertpoint(bowywat=3)` 的 **Bowyer–Watson 腔重三角化**。实测（关掉守卫、单点、无 retry/Lawson/re-recover）仍有 min_dih 0.4–0.7°、sliver 0.1–0.3% 的薄四面体，来自切分后相邻四面体的最短边被缩短、随后细化在这些新边界顶点附近插入外心。要真正对齐，需要把 `split_edge` 改成“以环为种子、按外接球扩展腔、再 fan”的 Bowyer–Watson 版（`tet_complex.rs` 的 `plan_insertion`/`fan` 需要支持“p 落在边界边/面上”的退化面拆分）。这是下一个大改动。
+### 2.8 第五轮：边界边插入改为 Bowyer–Watson（关键补全）
+
+把 `TetComplex::split_edge`（边环就地一分为二）替换为 **`split_edge_bw`**：以边环为种子，沿非约束面按外接球扩展腔（TetGen `insertpoint(bowywat=3)`），裁剪到星形，再从 `p` fan；穿过 `[a,b]` 的腔边界面被 `p` 一分为二并转移约束，其余腔边界面正常 fan（并补回被删四面体带走的约束标志）。`try_split_edge_boundary` 改用它，旧的环切 `split_edge` 删除。
+
+同时修了锐角守卫：之前按“单个三角形在端点的角”判定，会把立方体面内的对角线（45°）误判成锐角；现在按 **共面 facet 的角**（合并平面片的角，立方体是 90°），与 TetGen `get_min_angle_at_ridge_vertex` 一致。
+
+实测（`cube_sphere_h0.4`，关掉守卫以观察切分本身）：
+| | tets | p95 | min_dih | sliver | splits |
+|---|---|---|---|---|---|
+| 旧环切 | 5246 | 1.394 | 0.154° | 0.172% | 195 |
+| **BW 腔** | **4480** | **1.387** | **6.200°** | **0.000%** | **91** |
+
+→ BW 腔把 sliver 从 0.17% 降到 0，min_dih 从 0.15° 升到 6.2°，切分数从 195 降到 91（TetGen 是 68），p95 1.387 接近 TetGen 的 1.349。**这是本轮真正的补全**。
+
+默认（`bisect_boundary = true` + 锐角守卫）在 sphere_cube 上与 `false` 完全一致（0 次额外分割，p95 1.238、sliver 0）；新增 `split_edge_is_a_valid_insertion` 测试直接覆盖 `split_edge_bw`（立方体上体/面/复形一致）。
 
 ## 3. 下一步
 
-1. **补 TetGen 的 `repairencsegs` 队列阶段**：细化时把被外心侵入的段入队，按队列逐个 `split_segment(encpt=侵入点)`（不走锐角守卫），而不是在 `insert_for` 里即时切。这是 TetGen 68 次切分的来源，也是 bisect 真正生效的路径。
+1. **补 TetGen 的 `repairencsegs` 队列阶段**：细化时把被外心侵入的段入队，按队列逐个 `split_segment(encpt=侵入点)`（**不走**锐角守卫），而不是在 `insert_for` 里即时切。这是 TetGen 68 次切分的来源。注意：BW 腔已把切分本身做干净（0 sliver），但打开队列会把 sphere_cube 的 p95 推到 ~1.39（TetGen 水平），超过验收的 1.25；默认仍应关闭队列，或只在不追求 p95 的场景启用。
 2. **Step 5 接线**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。注意当前 `quality_score` 偏重 min_dih（sphere_cube 上 legacy 24° 会压过新网格器 6°），接线需按验收口径（p95/sliver）选择，否则新网格器不会被选中。
 3. **验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`；更新本文件与 `benchmarks/README.md`。
 

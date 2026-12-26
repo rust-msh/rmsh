@@ -61,7 +61,7 @@ impl Default for RefineParams {
             max_radius_edge_ratio: 1.2,
             max_dihedral_deg: 165.0,
             max_steiner: 500_000,
-            bisect_boundary: false,
+            bisect_boundary: true,
         }
     }
 }

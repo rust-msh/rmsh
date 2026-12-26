@@ -1371,13 +1371,15 @@ impl TetComplex {
         })
     }
 
-    /// Insert `p` exactly on an existing edge `[a, b]` and split every
-    /// tetrahedron of its ring (TetGen's `splitseg` insertion, used by the
-    /// refinement's `split_segment`). `p` must lie strictly between the
-    /// endpoints. Every other edge of the ring is preserved; the faces
-    /// through `[a, b]` are split and hand their constraints to the
-    /// sub-faces.
-    pub(crate) fn split_edge(
+
+    /// Insert `p` exactly on an existing edge `[a, b]` through a Bowyer–Watson
+    /// cavity (TetGen's `splitseg` insertion): the cavity starts from the edge
+    /// ring and grows through unconstrained faces to every tetrahedron whose
+    /// circumball contains `p`; it is pruned to the star-shaped part, then
+    /// re-triangulated from `p`. A cavity boundary face through `[a, b]` is
+    /// split by `p` (its constraint moves to the two halves); every other
+    /// boundary face is fanned. `p` must lie strictly between the endpoints.
+    pub(crate) fn split_edge_bw(
         &mut self,
         a: u32,
         b: u32,
@@ -1389,47 +1391,126 @@ impl TetComplex {
             return Err(TetError::Duplicate);
         }
         let ring = self.edge_ring(a, b).ok_or(TetError::Invalid)?;
-        if ring.tets.is_empty() {
-            return Err(TetError::Invalid);
+        let start = *ring.tets.first().ok_or(TetError::Invalid)?;
+        // 1. strict Bowyer–Watson cavity from the ring, through unconstrained
+        //    faces only
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.marks.fill(0);
+            self.epoch = 1;
         }
-        // the constrained faces through [a, b], collected before the ring is
-        // deleted
-        let mut constrained: Vec<[u32; 3]> = Vec::new();
+        let epoch = self.epoch;
+        let mut cavity: Vec<TetId> = Vec::new();
+        let mut queue = VecDeque::new();
         for &t in &ring.tets {
+            if self.marks[t as usize] != epoch {
+                self.marks[t as usize] = epoch;
+                queue.push_back(t);
+            }
+        }
+        while let Some(t) = queue.pop_front() {
+            cavity.push(t);
             for i in 0..4 {
-                let f = self.face(t, i);
-                if f.contains(&a) && f.contains(&b) && self.is_constrained(face_key(f)) {
-                    let key = face_key(f);
-                    if !constrained.iter().any(|g| face_key(*g) == key) {
-                        constrained.push(f);
-                    }
+                let key = face_key(self.face(t, i));
+                if self.is_constrained(key) {
+                    continue;
+                }
+                let Some(nb) = self.face_neighbor(t, i) else {
+                    continue;
+                };
+                if self.marks[nb as usize] == epoch {
+                    continue;
+                }
+                if self.in_circumball(nb, p)? {
+                    self.marks[nb as usize] = epoch;
+                    queue.push_back(nb);
                 }
             }
         }
-        // each ring tetrahedron becomes two: the same vertex order with `a`
-        // (resp. `b`) replaced by the new point, which preserves its
-        // orientation because `p` lies between the endpoints
-        let mut split: Vec<([u32; 4], usize, usize)> = Vec::with_capacity(ring.tets.len());
-        for &t in &ring.tets {
-            let v = self.vertices_of(t);
-            let ia = v.iter().position(|&x| x == a).ok_or(TetError::Invalid)?;
-            let ib = v.iter().position(|&x| x == b).ok_or(TetError::Invalid)?;
-            split.push((v, ia, ib));
+        // 2. prune to the star-shaped part; a face through [a, b] is split by
+        //    `p` and is always accepted
+        loop {
+            let mut bad: Vec<TetId> = Vec::new();
+            for &t in &cavity {
+                for i in 0..4 {
+                    let face = self.face(t, i);
+                    let nb = self.face_neighbor(t, i);
+                    if nb.is_some_and(|nb| self.marks[nb as usize] == epoch) {
+                        continue; // interior to the cavity
+                    }
+                    if face.contains(&a) && face.contains(&b) {
+                        continue;
+                    }
+                    if !self.face_accepted(face, nb, p)? {
+                        bad.push(t);
+                        break;
+                    }
+                }
+            }
+            if bad.is_empty() {
+                break;
+            }
+            if bad.contains(&start) {
+                return Err(TetError::Invalid);
+            }
+            let pruned: HashSet<TetId> = bad.into_iter().collect();
+            cavity.retain(|t| {
+                if pruned.contains(t) {
+                    self.marks[*t as usize] = 0;
+                    false
+                } else {
+                    true
+                }
+            });
         }
-        let vertex = self.add_vertex(p, kind, node_id);
-        for &t in &ring.tets {
+        // 3. the fan faces and the constrained faces on the cavity boundary
+        let mut fan: Vec<[u32; 3]> = Vec::with_capacity(cavity.len() * 2 + 4);
+        let mut split_constrained: Vec<[u32; 3]> = Vec::new();
+        let mut kept_constrained: Vec<[u32; 3]> = Vec::new();
+        for &t in &cavity {
+            for i in 0..4 {
+                let face = self.face(t, i);
+                let key = face_key(face);
+                if self
+                    .face_neighbor(t, i)
+                    .is_some_and(|nb| self.marks[nb as usize] == epoch)
+                {
+                    continue; // interior to the cavity
+                }
+                if face.contains(&a) && face.contains(&b) {
+                    if self.is_constrained(key)
+                        && !split_constrained.iter().any(|g| face_key(*g) == key)
+                    {
+                        split_constrained.push(face);
+                    }
+                    continue; // split by `p`, not fanned
+                }
+                if self.is_constrained(key) {
+                    kept_constrained.push(face);
+                }
+                let fp = self.face_points(face);
+                match orient3d(fp[0], fp[1], fp[2], p).ok_or(TetError::Arithmetic)? {
+                    1 => fan.push(face),
+                    -1 => fan.push([face[0], face[2], face[1]]),
+                    _ => return Err(TetError::Invalid),
+                }
+            }
+        }
+        for &t in &cavity {
+            self.marks[t as usize] = 0;
             self.delete_tet(t);
         }
-        let mut new_tets = Vec::with_capacity(2 * split.len());
-        for (v, ia, ib) in split {
-            let mut first = v;
-            first[ia] = vertex;
-            new_tets.push(self.create_tet(first)?);
-            let mut second = v;
-            second[ib] = vertex;
-            new_tets.push(self.create_tet(second)?);
+        let vertex = self.add_vertex(p, kind, node_id);
+        let mut new_tets = Vec::with_capacity(fan.len());
+        for f in fan {
+            new_tets.push(self.create_tet([f[0], f[1], f[2], vertex])?);
         }
-        for f in constrained {
+        // a boundary face reused by the fan keeps its constraint (its face
+        // entry was removed with the old tetrahedron)
+        for f in kept_constrained {
+            self.constrain_face(face_key(f));
+        }
+        for f in split_constrained {
             let x = f.iter().copied().find(|&y| y != a && y != b).ok_or(TetError::Invalid)?;
             self.constrain_face(face_key([a, vertex, x]));
             self.constrain_face(face_key([vertex, b, x]));

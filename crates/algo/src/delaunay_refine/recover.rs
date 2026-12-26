@@ -951,7 +951,7 @@ fn insert_boundary_point(m: &mut Mesher, p: [f64; 3]) -> Option<u32> {
 fn try_split_edge_boundary(m: &mut Mesher, a: u32, b: u32, p: [f64; 3]) -> Option<(u32, Vec<[u32; 2]>)> {
     let protect = m.cx.nearest_vertex_distance(p).unwrap_or(0.0);
     let mut trial = m.cx.clone();
-    let out = match trial.split_edge(a, b, p, VertexKind::Boundary, u64::MAX) {
+    let out = match trial.split_edge_bw(a, b, p, VertexKind::Boundary, u64::MAX) {
         Ok(out) => out,
         Err(e) => {
             dbg_recover(|| format!("  split edge {p:?}: {e:?}"));
@@ -1019,14 +1019,21 @@ fn try_split_edge_boundary(m: &mut Mesher, a: u32, b: u32, p: [f64; 3]) -> Optio
 /// of an adjacent facet. Below 60 degrees the endpoint is a feature corner
 /// and the segment is not refined.
 fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
-    for &(v, w) in &[(a, b), (b, a)] {
-        let (pv, pw) = (m.cx.pos(v), m.cx.pos(w));
-        let uw = crate::tet_complex::sub(pw, pv);
-        let lw = crate::tet_complex::dot(uw, uw).sqrt();
-        if lw <= 0.0 {
-            continue;
+    use crate::tet_complex::{cross, dot, sub};
+    let segments_at = |v: u32| -> Vec<u32> {
+        let mut out = Vec::new();
+        for s in &m.segments {
+            if s[0] == v {
+                out.push(s[1]);
+            } else if s[1] == v {
+                out.push(s[0]);
+            }
         }
-        let mut max_cos = f64::NEG_INFINITY;
+        out
+    };
+    // the boundary faces through `v` and `w`, with unit normals
+    let faces_with = |v: u32, w: u32| -> Vec<([u32; 3], [f64; 3])> {
+        let mut out = Vec::new();
         for t in m.cx.star(v) {
             for i in 0..4 {
                 let f = m.cx.face(t, i);
@@ -1036,17 +1043,46 @@ fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
                 if !(m.cx.is_constrained(face_key(f)) || m.cx.face_neighbor(t, i).is_none()) {
                     continue;
                 }
-                let Some(x) = f.iter().copied().find(|&y| y != v && y != w) else {
-                    continue;
-                };
-                let ux = crate::tet_complex::sub(m.cx.pos(x), pv);
-                let lx = crate::tet_complex::dot(ux, ux).sqrt();
-                if lx > 0.0 {
-                    max_cos = max_cos.max(crate::tet_complex::dot(uw, ux) / (lw * lx));
+                let p = m.cx.face_points(f);
+                let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                let l = dot(n, n).sqrt();
+                if l > 0.0 {
+                    out.push((f, [n[0] / l, n[1] / l, n[2] / l]));
                 }
             }
         }
-        if max_cos > 0.99 {
+        out
+    };
+    for &(v, w) in &[(a, b), (b, a)] {
+        let (pv, pw) = (m.cx.pos(v), m.cx.pos(w));
+        let uw = sub(pw, pv);
+        let lw = dot(uw, uw).sqrt();
+        if lw <= 0.0 {
+            continue;
+        }
+        let fw = faces_with(v, w);
+        let mut max_cos = f64::NEG_INFINITY;
+        // the facet angle at `v` is between the segment and the other
+        // *segment* edge of a coplanar facet (a merged planar patch sums its
+        // triangle angles; a curved single-triangle facet uses its own angle)
+        for z in segments_at(v) {
+            if z == w {
+                continue;
+            }
+            let uz = sub(m.cx.pos(z), pv);
+            let lz = dot(uz, uz).sqrt();
+            if lz <= 0.0 {
+                continue;
+            }
+            let fz = faces_with(v, z);
+            let coplanar = fw
+                .iter()
+                .any(|(_, n1)| fz.iter().any(|(_, n2)| dot(*n1, *n2).abs() > 0.9999));
+            if coplanar {
+                max_cos = max_cos.max(dot(uw, uz) / (lw * lz));
+            }
+        }
+        if max_cos > 0.5 {
             return true;
         }
     }
