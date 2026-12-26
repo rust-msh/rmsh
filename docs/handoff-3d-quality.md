@@ -1,7 +1,7 @@
 # 3D 网格质量交接
 
-更新时间：2026-12-26（第三轮）
-当前 `main`：见最近一次提交（第三轮：细化阶段边界二等分 + 保护球/优化器判据）
+更新时间：2026-12-26（第四轮）
+当前 `main`：见最近一次提交（第三轮：边界二等分 + 保护球/优化器判据；第四轮：TetGen 锐角守卫 + Lawson + `edge_ring` panic 修复）
 状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
 
 ## 1. 目标（不变）
@@ -51,10 +51,21 @@
 - 实现完整保留（`bisect_boundary` 开关 + `boundary_bisection_keeps_the_mesh_valid` 测试覆盖，体/面/复形一致性通过）；
 - 默认关闭，第三轮的指标由 2.3 的改动达成。
 
+### 2.7 第四轮：对齐 TetGen 的守卫（bisect 现在安全）
+
+按 TetGen `split_segment` 补齐两处守卫，并修掉 `lawson` 暴露的内核 panic：
+
+1. **锐角端点守卫**（TetGen `does_seg_contain_acute_vertex`）：细化触发的分割（`encpt = 外心`，对应 TetGen `split_tetrahedron` 里 `encpt=NULL` 的直接分支）在段端点的相邻 facet 角 < 60° 时拒绝。`recover.rs::segment_has_acute_endpoint`。
+   - 效果：sphere_cube 上 `bisect=true` 与 `false` 完全一致（0 次额外分割），即守卫挡住了所有会劣化的切分；cube_remeshed 同样无分割。**bisect 现在不会劣化**。
+2. **Lawson 恢复**：每次边界 Steiner 插入后调用 `recover::lawson`（TetGen `lawsonflip3d` 的全局版）。仅在 bisect 打开且真的切分时执行。
+3. **内核 panic 修复**：`TetComplex::edge_ring` 对不存在的边会 `ring_tets[0]` 越界（`flip32(d,e)` 传了不存在的边时）。现在空环返回 `None`，`flip32` 正常报 `Err`。
+
+仍未达到 TetGen 的 68 次切分：那 68 次来自 TetGen 的 `repairencsegs` 队列阶段（`encpt` 是已存在的侵入顶点，**不走**锐角守卫），本内核还没有这个独立的队列阶段；`split_tetrahedron` 的直接分支（我们的 `insert_for`）本来就会被守卫挡住。这是下一步。
+
 ## 3. 下一步
 
-1. **Step 5 接线**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。接线后删掉 dead-code 警告。
-2. **让边界二等分真正有用**：补 `lawson`（本轮试过直接调 `recover::lawson`，在切分后的网格上 `edge_ring` panic，需先定位），或实现 TetGen 的顶点 smoothing（沿曲面移动边界顶点）。在此之前不要默认打开 `bisect_boundary`。
+1. **补 TetGen 的 `repairencsegs` 队列阶段**：细化时把被外心侵入的段入队，按队列逐个 `split_segment(encpt=侵入点)`（不走锐角守卫），而不是在 `insert_for` 里即时切。这是 TetGen 68 次切分的来源，也是 bisect 真正生效的路径。
+2. **Step 5 接线**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。注意当前 `quality_score` 偏重 min_dih（sphere_cube 上 legacy 24° 会压过新网格器 6°），接线需按验收口径（p95/sliver）选择，否则新网格器不会被选中。
 3. **验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`；更新本文件与 `benchmarks/README.md`。
 
 ## 4. 提交前清理

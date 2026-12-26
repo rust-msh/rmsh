@@ -148,6 +148,8 @@ fn insert_for(m: &mut Mesher, t: TetId, p: [f64; 3], queue: &mut Vec<TetId>, bud
                         *budget -= 1;
                     }
                     enqueue_star(m, v, queue);
+                    // TetGen's `lawsonflip3d` after a Steiner insertion
+                    recover::lawson(m);
                     continue;
                 }
                 m.stats.rejected_insertions += 1;
@@ -167,6 +169,7 @@ fn insert_for(m: &mut Mesher, t: TetId, p: [f64; 3], queue: &mut Vec<TetId>, bud
                         *budget -= 1;
                     }
                     enqueue_star(m, v, queue);
+                    recover::lawson(m);
                     continue;
                 }
                 m.stats.rejected_insertions += 1;

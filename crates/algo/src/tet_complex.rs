@@ -584,6 +584,10 @@ impl TetComplex {
                 ring_tets.push(t);
             }
         }
+        // no tetrahedron contains the edge: not an edge of the complex
+        if ring_tets.is_empty() {
+            return None;
+        }
         let others = |t: TetId| -> [u32; 2] {
             let mut o = [0u32; 2];
             let mut n = 0;

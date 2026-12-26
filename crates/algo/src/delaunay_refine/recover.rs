@@ -1014,8 +1014,55 @@ fn try_split_edge_boundary(m: &mut Mesher, a: u32, b: u32, p: [f64; 3]) -> Optio
 /// first edge) it crosses, then at sampled points along it. An existing edge
 /// (the refinement case) is split at its midpoint directly. Returns the new
 /// vertex, if the split succeeded.
+/// TetGen's `does_seg_contain_acute_vertex`: the smallest boundary angle at
+/// an endpoint of `[a, b]`, measured between the segment and the other edge
+/// of an adjacent facet. Below 60 degrees the endpoint is a feature corner
+/// and the segment is not refined.
+fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
+    for &(v, w) in &[(a, b), (b, a)] {
+        let (pv, pw) = (m.cx.pos(v), m.cx.pos(w));
+        let uw = crate::tet_complex::sub(pw, pv);
+        let lw = crate::tet_complex::dot(uw, uw).sqrt();
+        if lw <= 0.0 {
+            continue;
+        }
+        let mut max_cos = f64::NEG_INFINITY;
+        for t in m.cx.star(v) {
+            for i in 0..4 {
+                let f = m.cx.face(t, i);
+                if !(f.contains(&v) && f.contains(&w)) {
+                    continue;
+                }
+                if !(m.cx.is_constrained(face_key(f)) || m.cx.face_neighbor(t, i).is_none()) {
+                    continue;
+                }
+                let Some(x) = f.iter().copied().find(|&y| y != v && y != w) else {
+                    continue;
+                };
+                let ux = crate::tet_complex::sub(m.cx.pos(x), pv);
+                let lx = crate::tet_complex::dot(ux, ux).sqrt();
+                if lx > 0.0 {
+                    max_cos = max_cos.max(crate::tet_complex::dot(uw, ux) / (lw * lx));
+                }
+            }
+        }
+        if max_cos > 0.99 {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn split_segment(m: &mut Mesher, a: u32, b: u32, encpt: Option<[f64; 3]>) -> Option<u32> {
     let is_edge = m.cx.has_edge(a, b);
+    // TetGen's `does_seg_contain_acute_vertex`: a refinement split (one
+    // triggered by a rejected circumcentre, `encpt != None`) is refused when
+    // an endpoint carries a boundary angle below 60 degrees — a feature
+    // corner, where refining the segment would create slivers.
+    if encpt.is_some() && segment_has_acute_endpoint(m, a, b) {
+        dbg_recover(|| format!("  split {}-{}: an endpoint is an acute corner", m.node_ids[a as usize], m.node_ids[b as usize]));
+        return None;
+    }
     let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
     let length = crate::tet_complex::dist(pa, pb);
     let mut candidates: Vec<[f64; 3]> = Vec::new();
