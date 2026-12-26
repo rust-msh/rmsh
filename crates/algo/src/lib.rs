@@ -26,9 +26,6 @@ pub(crate) mod intersect;
 /// quality gate; internal).
 pub(crate) mod delaunay_refine;
 
-/// Temporary probe entry point for the candidate mesher (measurement only).
-#[doc(hidden)]
-
 /// Convex polyhedron clipping / plane-split machinery (internal machinery of
 /// the multi-material conforming carve).
 /// The conforming multi-material carve (internal machinery of

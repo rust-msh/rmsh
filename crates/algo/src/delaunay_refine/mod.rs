@@ -76,6 +76,8 @@ pub struct RefineStats {
     pub slivers_repaired: usize,
     /// Sliver tetrahedra removed by a Steiner perturbation.
     pub perturbations: usize,
+    /// Sliver tetrahedra removed by an edge collapse.
+    pub collapses: usize,
 }
 
 /// The mesh under construction: the kernel complex plus the boundary

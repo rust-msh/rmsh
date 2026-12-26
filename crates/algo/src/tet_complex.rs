@@ -1705,3 +1705,53 @@ impl TetComplex {
 
 #[cfg(test)]
 mod tests;
+
+impl TetComplex {
+    /// Collapse the vertex `a` onto the existing vertex `b` (the caller has
+    /// deleted every tetrahedron containing both). The rest of `a`'s star
+    /// is re-pointed at `b`; every tetrahedron must stay positively
+    /// oriented, so an invalid collapse leaves the complex untouched.
+    pub(crate) fn collapse_onto(&mut self, a: u32, b: u32) -> TetResult<()> {
+        let p = self.pos(b);
+        let star: Vec<TetId> = self.star(a).collect();
+        if star.is_empty() {
+            return Err(TetError::Invalid);
+        }
+        for &t in &star {
+            if self.vertices_of(t).contains(&b) {
+                return Err(TetError::Invalid);
+            }
+            let mut pts = self.points(t);
+            for (k, x) in self.vertices_of(t).into_iter().enumerate() {
+                if x == a {
+                    pts[k] = p;
+                }
+            }
+            if orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1) {
+                return Err(TetError::Invalid);
+            }
+        }
+        for &t in &star {
+            let v = &mut self.tets[t as usize].v;
+            for x in v.iter_mut() {
+                if *x == a {
+                    *x = b;
+                }
+            }
+            let q = tet_quality(self.points(t));
+            self.tets[t as usize].q = q;
+        }
+        let moved: Vec<TetId> = self.stars[a as usize]
+            .iter()
+            .copied()
+            .filter(|&t| self.tets[t as usize].alive)
+            .collect();
+        for t in moved {
+            if !self.stars[b as usize].contains(&t) {
+                self.stars[b as usize].push(t);
+            }
+        }
+        self.stars[a as usize].clear();
+        Ok(())
+    }
+}

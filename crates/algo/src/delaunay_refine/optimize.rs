@@ -57,40 +57,46 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
         }
     }
     // TetGen's `bSteiners` phase: perturb the slivers the flips cannot fix.
-    let mut perturbations = 0usize;
-    loop {
-        let mut pending: Vec<TetId> = m
-            .cx
-            .alive_tets()
-            .filter(|&t| m.cx.quality(t).max_dihedral_deg > sliver_deg)
-            .collect();
-        if pending.is_empty() || perturbations >= 200 {
-            break;
-        }
-        pending.sort_by(|&x, &y| {
-            m.cx
-                .quality(y)
-                .max_dihedral_deg
-                .total_cmp(&m.cx.quality(x).max_dihedral_deg)
-        });
-        let mut progress = false;
-        for t in pending {
-            if !m.cx.is_alive(t) || m.cx.quality(t).max_dihedral_deg <= sliver_deg {
-                continue;
+        let mut failed: HashSet<TetId> = HashSet::new();
+        let mut rounds = 0usize;
+        loop {
+            rounds += 1;
+            let mut pending: Vec<TetId> = m
+                .cx
+                .alive_tets()
+                .filter(|&t| m.cx.quality(t).max_dihedral_deg > sliver_deg)
+                .collect();
+            if pending.is_empty() || rounds > 32 {
+                break;
             }
-            if repair_sliver_by_flips(m, t, sliver_deg) {
-                progress = true;
-                continue;
+            pending.sort_by(|&x, &y| {
+                m.cx
+                    .quality(y)
+                    .max_dihedral_deg
+                    .total_cmp(&m.cx.quality(x).max_dihedral_deg)
+            });
+            let mut progress = false;
+            for t in pending {
+                if !m.cx.is_alive(t) || m.cx.quality(t).max_dihedral_deg <= sliver_deg {
+                    continue;
+                }
+                if failed.contains(&t) {
+                    continue;
+                }
+                if repair_sliver_by_flips(m, t, sliver_deg) {
+                    progress = true;
+                    continue;
+                }
+                if perturb_sliver(m, t) || collapse_sliver(m, t) {
+                    progress = true;
+                    continue;
+                }
+                failed.insert(t);
             }
-            if perturb_sliver(m, t) {
-                perturbations += 1;
-                progress = true;
+            if !progress {
+                break;
             }
         }
-        if !progress {
-            break;
-        }
-    }
     Ok(())
 }
 
@@ -219,6 +225,10 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
         return false;
     }
     let cos_in = m.cx.quality(t).max_dihedral_deg.to_radians().cos();
+    if move_vertex_to_improve(m, start, cos_in) {
+        m.stats.slivers_repaired += 1;
+        return true;
+    }
     if !insert_improving(m, start, cos_in) {
         return false;
     }
@@ -280,5 +290,130 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
     m.ins_radius[v] = 0.0;
     m.stats.interior_vertices += 1;
     m.stats.perturbations += 1;
+    true
+}
+
+/// TetGen's `move_vertex_to_improve`: move an existing interior (generated)
+/// vertex near the sliver to `target` when every tetrahedron of its star
+/// keeps a positive orientation and all of them are flatter than the
+/// sliver (`max_dihedral_cos` above `cos_in`).
+fn move_vertex_to_improve(m: &mut Mesher, target: [f64; 3], cos_in: f64) -> bool {
+    if m.cx.has_position(target) {
+        return false;
+    }
+    // the generated vertices near the target, nearest first
+    let mut near: Vec<(f64, u32)> = Vec::new();
+    for v in 0..m.cx.verts.len() {
+        let vertex = m.cx.vertex(v as u32);
+        if vertex.kind != crate::tet_complex::VertexKind::Interior {
+            continue; // boundary nodes are input and never move
+        }
+        let d = crate::tet_complex::dist(vertex.p, target);
+        near.push((d, v as u32));
+    }
+    near.sort_by(|x, y| x.0.total_cmp(&y.0));
+    for (_d, v) in near.into_iter().take(4) {
+        let star: Vec<TetId> = m.cx.star(v).collect();
+        if star.is_empty() {
+            continue;
+        }
+        let mut ok = true;
+        for &t in &star {
+            let mut pts = m.cx.points(t);
+            for (k, x) in m.cx.vertices_of(t).into_iter().enumerate() {
+                if x == v {
+                    pts[k] = target;
+                }
+            }
+            if crate::predicates::orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1)
+                || crate::tet_complex::max_dihedral_cos(pts) <= cos_in + 1.0e-9 * cos_in.abs()
+            {
+                ok = false;
+                break;
+            }
+        }
+        if ok && m.cx.move_vertex(v, target).is_ok() {
+            m.stats.perturbations += 1;
+            return true;
+        }
+    }
+    false
+}
+
+/// TetGen's `collapse_edge_to_improve`: contract the sliver's shortest edge
+/// when one endpoint is a generated (free) vertex and the other is an input
+/// vertex — input nodes never move. The free endpoint is placed on the
+/// fixed one when every tetrahedron of its star stays positively oriented
+/// and none becomes flatter than the sliver.
+fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
+    if !m.cx.is_alive(t) {
+        return false;
+    }
+    let v = m.cx.vertices_of(t);
+    let p = m.cx.points(t);
+    let mut best: Option<(f64, u32, u32)> = None;
+    for &(i, j) in [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)].iter() {
+        let (u, w) = (v[i], v[j]);
+        use crate::tet_complex::VertexKind::{Boundary, Interior};
+        let (free, fixed) = match (m.cx.vertex(u).kind, m.cx.vertex(w).kind) {
+            (Interior, Boundary) => (u, w),
+            (Boundary, Interior) => (w, u),
+            _ => continue, // both fixed, or both free: TetGen collapses neither here
+        };
+        // never a boundary (segment or facet) edge
+        if m.is_segment(free, fixed) {
+            continue;
+        }
+        let d = crate::tet_complex::dist(p[i], p[j]);
+        if best.is_none_or(|(bd, _, _)| d < bd) {
+            best = Some((d, free, fixed));
+        }
+    }
+    let Some((_len, free, fixed)) = best else {
+        return false;
+    };
+    // the link of the edge must collapse: no constrained face at the edge
+    let key = face_key([free, fixed, 0]);
+    let _ = key;
+    let cos_in = m.cx.quality(t).max_dihedral_deg.to_radians().cos();
+    // the free vertex moves onto the fixed one: check its star first
+    let star: Vec<TetId> = m.cx.star(free).collect();
+    if star.is_empty() {
+        return false;
+    }
+    let target = m.cx.pos(fixed);
+    for &u in &star {
+        if m.cx.vertices_of(u).contains(&fixed) {
+            continue; // removed with the edge
+        }
+        let mut pts = m.cx.points(u);
+        for (k, x) in m.cx.vertices_of(u).into_iter().enumerate() {
+            if x == free {
+                pts[k] = target;
+            }
+        }
+        if crate::predicates::orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1)
+            || crate::tet_complex::max_dihedral_cos(pts) < cos_in - 1.0e-9 * cos_in.abs()
+        {
+            return false;
+        }
+    }
+    // remove the tetrahedra of the edge, then glue the free vertex on
+    let ring: Vec<TetId> = star
+        .into_iter()
+        .filter(|&u| {
+            let w = m.cx.vertices_of(u);
+            w.contains(&free) && w.contains(&fixed)
+        })
+        .collect();
+    if ring.is_empty() {
+        return false;
+    }
+    m.cx.delete_tets(&ring);
+    if m.cx.collapse_onto(free, fixed).is_err() {
+        return false;
+    }
+    m.stats.slivers_repaired += 1;
+    m.stats.collapses += 1;
     true
 }
