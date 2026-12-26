@@ -793,6 +793,32 @@ impl TetComplex {
         self.star_tombstones = 0;
     }
 
+    /// Rebuild the face index from the alive tetrahedra, re-applying the
+    /// constraints of `constrained` (whose keys must still exist). Used when
+    /// a re-pointing changed the vertex ids without changing the tets.
+    fn rebuild_faces(&mut self, constrained: &[[u32; 3]]) {
+        let mut entries: Vec<([u32; 3], TetId)> = Vec::new();
+        for t in self.alive_tets() {
+            for i in 0..4 {
+                entries.push((face_key(self.face(t, i)), t));
+            }
+        }
+        self.faces.clear();
+        for (key, t) in entries {
+            let entry = self.faces.entry(key).or_default();
+            if entry.t0 == NO_TET {
+                entry.t0 = t;
+            } else {
+                entry.t1 = t;
+            }
+        }
+        for key in constrained {
+            if let Some(entry) = self.faces.get_mut(key) {
+                entry.constrained = true;
+            }
+        }
+    }
+
     /// Delete tetrahedra (exterior removal).
     pub(crate) fn delete_tets(&mut self, list: &[TetId]) {
         for &t in list {
@@ -1341,6 +1367,76 @@ impl TetComplex {
         })
     }
 
+    /// Insert `p` exactly on an existing edge `[a, b]` and split every
+    /// tetrahedron of its ring (TetGen's `splitseg` insertion, used by the
+    /// refinement's `split_segment`). `p` must lie strictly between the
+    /// endpoints. Every other edge of the ring is preserved; the faces
+    /// through `[a, b]` are split and hand their constraints to the
+    /// sub-faces.
+    pub(crate) fn split_edge(
+        &mut self,
+        a: u32,
+        b: u32,
+        p: [f64; 3],
+        kind: VertexKind,
+        node_id: u64,
+    ) -> TetResult<Inserted> {
+        if self.has_position(p) {
+            return Err(TetError::Duplicate);
+        }
+        let ring = self.edge_ring(a, b).ok_or(TetError::Invalid)?;
+        if ring.tets.is_empty() {
+            return Err(TetError::Invalid);
+        }
+        // the constrained faces through [a, b], collected before the ring is
+        // deleted
+        let mut constrained: Vec<[u32; 3]> = Vec::new();
+        for &t in &ring.tets {
+            for i in 0..4 {
+                let f = self.face(t, i);
+                if f.contains(&a) && f.contains(&b) && self.is_constrained(face_key(f)) {
+                    let key = face_key(f);
+                    if !constrained.iter().any(|g| face_key(*g) == key) {
+                        constrained.push(f);
+                    }
+                }
+            }
+        }
+        // each ring tetrahedron becomes two: the same vertex order with `a`
+        // (resp. `b`) replaced by the new point, which preserves its
+        // orientation because `p` lies between the endpoints
+        let mut split: Vec<([u32; 4], usize, usize)> = Vec::with_capacity(ring.tets.len());
+        for &t in &ring.tets {
+            let v = self.vertices_of(t);
+            let ia = v.iter().position(|&x| x == a).ok_or(TetError::Invalid)?;
+            let ib = v.iter().position(|&x| x == b).ok_or(TetError::Invalid)?;
+            split.push((v, ia, ib));
+        }
+        let vertex = self.add_vertex(p, kind, node_id);
+        for &t in &ring.tets {
+            self.delete_tet(t);
+        }
+        let mut new_tets = Vec::with_capacity(2 * split.len());
+        for (v, ia, ib) in split {
+            let mut first = v;
+            first[ia] = vertex;
+            new_tets.push(self.create_tet(first)?);
+            let mut second = v;
+            second[ib] = vertex;
+            new_tets.push(self.create_tet(second)?);
+        }
+        for f in constrained {
+            let x = f.iter().copied().find(|&y| y != a && y != b).ok_or(TetError::Invalid)?;
+            self.constrain_face(face_key([a, vertex, x]));
+            self.constrain_face(face_key([vertex, b, x]));
+        }
+        Ok(Inserted {
+            vertex,
+            new_tets,
+            split_faces: Vec::new(),
+        })
+    }
+
     // ── flips ──
 
     /// 2-to-3 flip: the face `i` of `t`, shared with another tetrahedron, is
@@ -1731,6 +1827,14 @@ impl TetComplex {
                 return Err(TetError::Invalid);
             }
         }
+        // the constrained faces do not contain the interior vertex `a`, so
+        // their keys survive the re-pointing
+        let constrained: Vec<[u32; 3]> = self
+            .faces
+            .iter()
+            .filter(|(_, e)| e.constrained)
+            .map(|(k, _)| *k)
+            .collect();
         for &t in &star {
             let v = &mut self.tets[t as usize].v;
             for x in v.iter_mut() {
@@ -1741,6 +1845,8 @@ impl TetComplex {
             let q = tet_quality(self.points(t));
             self.tets[t as usize].q = q;
         }
+        // the vertex ids changed: rebuild the face index
+        self.rebuild_faces(&constrained);
         let moved: Vec<TetId> = self.stars[a as usize]
             .iter()
             .copied()

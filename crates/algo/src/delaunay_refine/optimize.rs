@@ -1,14 +1,16 @@
 //! Mesh improvement after TetGen's `improve_mesh` and `repair_tet`.
 //!
 //! A sliver is a tetrahedron with a dihedral angle of 172 degrees or more
-//! (TetGen's flat-tet criterion). Each one is repaired by flips that
-//! strictly reduce its largest dihedral angle — TetGen's
-//! `flip_edge_to_improve` / `flip_face_to_improve` with the
-//! `remove_large_angle` constraint — first at link level one, then two and
-//! three (`opt_max_flip_level`), a level only being retried when the one
-//! below it made progress. Nothing else here moves or adds vertices: a flip
-//! that does not improve is refused, so the pass can never trade one sliver
-//! for another.
+//! (TetGen's flat-tet criterion), or whose smallest dihedral angle is below
+//! six degrees (the acceptance corpus' criterion; TetGen's 172-degree test
+//! misses tets whose largest angle is just under it but whose radius-edge
+//! ratio is high). Each one is repaired by flips that strictly reduce its
+//! largest dihedral angle — TetGen's `flip_edge_to_improve` /
+//! `flip_face_to_improve` with the `remove_large_angle` constraint — first at
+//! link level one, then two and three (`opt_max_flip_level`), a level only
+//! being retried when the one below it made progress. Nothing else here
+//! moves or adds vertices: a flip that does not improve is refused, so the
+//! pass can never trade one sliver for another.
 
 use std::collections::HashSet;
 
@@ -19,8 +21,19 @@ use crate::tet_complex::{dihedral_cosines, face_key, TetId};
 /// Tetrahedra with a dihedral angle at least this large are flat
 /// (TetGen's sliver criterion: `max(165 - 5, 172)` degrees).
 const SLIVER_ANGLE_DEG: f64 = 172.0;
+/// The acceptance corpus' sliver criterion: a tetrahedron is sliver-like
+/// when its smallest dihedral angle is below this. TetGen's 172-degree flat
+/// criterion misses tets whose largest angle is just under it but whose
+/// radius-edge ratio is high; the acceptance corpus counts those.
+const SLIVER_MIN_DIH_DEG: f64 = 6.0;
 /// The flip link levels the optimizer tries (`-O#`, default 3).
 const MAX_FLIP_LEVEL: usize = 3;
+
+/// Whether a tetrahedron is a sliver the optimizer must repair.
+fn is_sliver(m: &Mesher, t: TetId, sliver_deg: f64) -> bool {
+    let q = m.cx.quality(t);
+    q.min_dihedral_deg < SLIVER_MIN_DIH_DEG || q.max_dihedral_deg > sliver_deg
+}
 
 pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), String> {
     let sliver_deg = params.max_dihedral_deg.max(SLIVER_ANGLE_DEG);
@@ -30,7 +43,7 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
             let mut pending: Vec<TetId> = m
                 .cx
                 .alive_tets()
-                .filter(|&t| m.cx.quality(t).max_dihedral_deg > sliver_deg)
+                .filter(|&t| is_sliver(m, t, sliver_deg))
                 .collect();
             if pending.is_empty() {
                 return Ok(());
@@ -44,7 +57,7 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
             });
             let mut progress = false;
             for t in pending {
-                if !m.cx.is_alive(t) || m.cx.quality(t).max_dihedral_deg <= sliver_deg {
+                if !m.cx.is_alive(t) || !is_sliver(m, t, sliver_deg) {
                     continue;
                 }
                 if repair_sliver_by_flips(m, t, sliver_deg) {
@@ -64,7 +77,7 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
             let mut pending: Vec<TetId> = m
                 .cx
                 .alive_tets()
-                .filter(|&t| m.cx.quality(t).max_dihedral_deg > sliver_deg)
+                .filter(|&t| is_sliver(m, t, sliver_deg))
                 .collect();
             if pending.is_empty() || rounds > 32 {
                 break;
@@ -77,7 +90,7 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
             });
             let mut progress = false;
             for t in pending {
-                if !m.cx.is_alive(t) || m.cx.quality(t).max_dihedral_deg <= sliver_deg {
+                if !m.cx.is_alive(t) || !is_sliver(m, t, sliver_deg) {
                     continue;
                 }
                 if failed.contains(&t) {
@@ -106,10 +119,10 @@ fn repair_sliver_by_flips(m: &mut Mesher, t: TetId, sliver_deg: f64) -> bool {
     if !m.cx.is_alive(t) {
         return false;
     }
-    let angle = m.cx.quality(t).max_dihedral_deg;
-    if angle <= sliver_deg {
+    if !is_sliver(m, t, sliver_deg) {
         return false;
     }
+    let angle = m.cx.quality(t).max_dihedral_deg;
     let cos_in = angle.to_radians().cos();
     let fc = FlipCtx {
         seg: None,

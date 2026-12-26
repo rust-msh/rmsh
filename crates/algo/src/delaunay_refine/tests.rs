@@ -363,3 +363,32 @@ fn stages_keep_the_complex_consistent() {
 fn missing(m: &Mesher) -> usize {
     m.singles.iter().filter(|f| !m.face_exists(**f)).count()
 }
+
+/// The boundary-bisection refinement (TetGen's `rejflag = 3`) keeps the
+/// volume, the boundary area and the complex consistent.
+#[test]
+fn boundary_bisection_keeps_the_mesh_valid() {
+    for surface in [cube_surface(), gridded_cube_surface(2), icosphere(1)] {
+        let params = RefineParams {
+            bisect_boundary: true,
+            ..RefineParams::default()
+        };
+        let boundary = boundary::Boundary::from_mesh(&surface).expect("a valid boundary");
+        let mut m = Mesher::new(boundary).expect("the initial complex");
+        recover::recover_boundary(&mut m).expect("recovery");
+        recover::carve(&mut m).expect("carving");
+        refine::refine(&mut m, &params).expect("refinement");
+        m.cx.verify().expect("a consistent complex after bisection");
+        optimize::optimize(&mut m, &params).expect("optimization");
+        m.cx.verify().expect("a consistent complex after optimization");
+        let mesh = m.to_mesh().expect("the mesh");
+        assert!(
+            (tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9,
+            "the volume is preserved"
+        );
+        assert!(
+            (boundary_area(&mesh) - surface_area(&surface)).abs() < 1e-9,
+            "the boundary area is preserved"
+        );
+    }
+}

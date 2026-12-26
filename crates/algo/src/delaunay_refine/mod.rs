@@ -46,6 +46,13 @@ pub(crate) struct RefineParams {
     pub max_dihedral_deg: f64,
     /// Upper bound on Steiner points (refinement and optimization).
     pub max_steiner: usize,
+    /// TetGen's default `insertpoint` (`rejflag = 3`, not `-Y`): a rejected
+    /// circumcentre that encroaches a boundary segment or facet splits that
+    /// feature and the tetrahedron is retried. Off by default: on the
+    /// tessellated-sphere corpus the shorter boundary edges raise the
+    /// radius-edge p95 without a Delaunay restore / smoothing pass, so the
+    /// guarded refinement without bisection measures better.
+    pub bisect_boundary: bool,
 }
 
 impl Default for RefineParams {
@@ -54,6 +61,7 @@ impl Default for RefineParams {
             max_radius_edge_ratio: 1.2,
             max_dihedral_deg: 165.0,
             max_steiner: 500_000,
+            bisect_boundary: false,
         }
     }
 }
@@ -78,6 +86,11 @@ pub struct RefineStats {
     pub perturbations: usize,
     /// Sliver tetrahedra removed by an edge collapse.
     pub collapses: usize,
+    /// Rejections by reason: the point encroached a segment, a facet, or was
+    /// too close / inside a protecting ball.
+    pub rej_seg: usize,
+    pub rej_fac: usize,
+    pub rej_other: usize,
 }
 
 /// The mesh under construction: the kernel complex plus the boundary
@@ -111,6 +124,12 @@ pub(crate) struct Mesher {
     pub stats: RefineStats,
     /// The bounding-box diagonal of the input (length scale of the problem).
     pub scale: f64,
+    /// Whether the refinement phase is running (boundary splits then re-
+    /// recover the segments they dropped; recovery defers that to its loop).
+    pub refining: bool,
+    /// Whether the refinement may bisect an encroached boundary feature
+    /// (`RefineParams::bisect_boundary`).
+    pub bisect: bool,
 }
 
 impl Mesher {
@@ -147,6 +166,8 @@ impl Mesher {
             flip_budget: 0,
             stats: RefineStats::default(),
             scale: 0.0,
+            refining: false,
+            bisect: false,
         };
         m.stats.boundary_vertices = b.points.len();
         // A regular tetrahedron around the bounding ball: its vertices sit at

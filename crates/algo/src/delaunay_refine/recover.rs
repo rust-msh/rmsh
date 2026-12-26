@@ -52,6 +52,10 @@ pub(crate) const FLIP_ATTEMPT_BUDGET: u64 = 20_000;
 /// A Steiner candidate closer than this fraction of the feature's shortest
 /// edge to an existing vertex is replaced by the feature's centre.
 const NEAR_VERTEX: f64 = 0.02;
+/// A refinement boundary split is refused when it would create a tetrahedron
+/// flatter than this (degrees). TetGen has no such guard; it is a safety net
+/// for the missing Delaunay restore of this kernel.
+const MIN_SPLIT_DIH_DEG: f64 = 10.0;
 
 pub(crate) fn recover_boundary(m: &mut Mesher) -> Result<(), String> {
     // the initial tetrahedralization of a co-spherical point set is not
@@ -215,7 +219,7 @@ fn recover_segments(m: &mut Mesher) -> Result<(), String> {
             if m.cx.has_edge(a, b) {
                 continue;
             }
-            if split_segment(m, a, b) {
+            if split_segment(m, a, b, None).is_some() {
                 split += 1;
                 budget -= 1;
             }
@@ -883,6 +887,15 @@ fn try_insert_boundary(
     p: [f64; 3],
     splitting: Option<[u32; 3]>,
 ) -> Result<(u32, Vec<[u32; 2]>), ()> {
+    // TetGen's `useinsertradius`: a boundary Steiner point carries the
+    // distance to its nearest vertex as its insertion radius, so later
+    // circumcentres are not inserted inside its protecting ball. During
+    // recovery the radius is unused (recovery has no circumcentres).
+    let protect = if m.refining {
+        m.cx.nearest_vertex_distance(p).unwrap_or(0.0)
+    } else {
+        0.0
+    };
     let mut trial = m.cx.clone();
     let out = match trial.insert(p, VertexKind::Boundary, u64::MAX, None) {
         Ok(out) => out,
@@ -922,7 +935,7 @@ fn try_insert_boundary(
         m.ins_radius.resize(v + 1, 0.0);
     }
     m.node_ids[v] = id;
-    m.ins_radius[v] = 0.0;
+    m.ins_radius[v] = protect;
     m.stats.boundary_steiner += 1;
     m.stats.segments_lost += lost.len();
     Ok((out.vertex, lost))
@@ -932,33 +945,119 @@ fn insert_boundary_point(m: &mut Mesher, p: [f64; 3]) -> Option<u32> {
     try_insert_boundary(m, p, None).ok().map(|(v, _)| v)
 }
 
-/// TetGen's `add_steinerpt_to_recover_edge` with `splitsegflag`: split the
-/// stuck segment at its intersection with the first face (or the link face
-/// of the first edge) it crosses, the midpoint as the fallback.
-/// TetGen's `add_steinerpt_to_recover_edge` with `splitsegflag`: split the
-/// stuck segment at its intersection with the first face (or the link face
-/// of the first edge) it crosses, then at sampled points along it.
-fn split_segment(m: &mut Mesher, a: u32, b: u32) -> bool {
-    let Ok(dir) = m.cx.find_direction(a, b) else {
-        return false;
-    };
-    let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
-    let plane = match dir {
-        Direction::Face(t, i) => m.cx.face_points(m.cx.face(t, i)),
-        Direction::Edge(t, [u, v]) => {
-            let w = m.cx.vertices_of(t).into_iter().find(|x| *x != a && *x != u && *x != v);
-            match w {
-                Some(w) => [m.cx.pos(u), m.cx.pos(v), m.cx.pos(w)],
-                None => return false,
-            }
+/// Insert a boundary Steiner point exactly on an existing segment edge
+/// (TetGen's `splitseg` insertion): the edge ring is split in place. The
+/// recovered facets not through `[a, b]` must survive.
+fn try_split_edge_boundary(m: &mut Mesher, a: u32, b: u32, p: [f64; 3]) -> Option<(u32, Vec<[u32; 2]>)> {
+    let protect = m.cx.nearest_vertex_distance(p).unwrap_or(0.0);
+    let mut trial = m.cx.clone();
+    let out = match trial.split_edge(a, b, p, VertexKind::Boundary, u64::MAX) {
+        Ok(out) => out,
+        Err(e) => {
+            dbg_recover(|| format!("  split edge {p:?}: {e:?}"));
+            return None;
         }
-        Direction::Vert(..) => return false,
     };
+    if (0..m.facets.len()).any(|i| {
+        let f = m.facets[i];
+        !(f.contains(&a) && f.contains(&b)) && {
+            let key = face_key(f);
+            m.cx.is_constrained(key) && !trial.is_constrained(key)
+        }
+    }) {
+        dbg_recover(|| format!("  split edge {p:?}: a recovered facet was split"));
+        return None;
+    }
+    // a split that creates a near-degenerate tetrahedron is not worth the
+    // shorter edge
+    let worst = out
+        .new_tets
+        .iter()
+        .map(|&t| trial.quality(t).min_dihedral_deg)
+        .fold(180.0, f64::min);
+    if worst < MIN_SPLIT_DIH_DEG {
+        dbg_recover(|| format!("  split edge {p:?}: new tets reach {worst:.2} deg, refused"));
+        return None;
+    }
+    let lost: Vec<[u32; 2]> = m
+        .segments
+        .iter()
+        .copied()
+        .filter(|k| !trial.has_edge(k[0], k[1]))
+        .collect();
+    let id = m.next_node_id;
+    m.next_node_id += 1;
+    m.cx = trial;
+    let v = out.vertex as usize;
+    if m.node_ids.len() <= v {
+        m.node_ids.resize(v + 1, u64::MAX);
+        m.ins_radius.resize(v + 1, 0.0);
+    }
+    m.node_ids[v] = id;
+    // the new boundary vertex protects itself with its shortest incident
+    // edge (TetGen's insertion radius), so later circumcentres are not
+    // inserted right next to it
+    let shortest = m
+        .cx
+        .star(out.vertex)
+        .map(|t| m.cx.quality(t).shortest_edge)
+        .fold(f64::INFINITY, f64::min);
+    m.ins_radius[v] = if shortest.is_finite() { shortest } else { protect };
+    m.stats.boundary_steiner += 1;
+    m.stats.segments_lost += lost.len();
+    Some((out.vertex, lost))
+}
+
+/// TetGen's `add_steinerpt_to_recover_edge` with `splitsegflag`, and the
+/// ENCSEGMENT branch of `split_tetrahedron` during refinement: split the
+/// segment at its intersection with the first face (or the link face of the
+/// first edge) it crosses, then at sampled points along it. An existing edge
+/// (the refinement case) is split at its midpoint directly. Returns the new
+/// vertex, if the split succeeded.
+pub(crate) fn split_segment(m: &mut Mesher, a: u32, b: u32, encpt: Option<[f64; 3]>) -> Option<u32> {
+    let is_edge = m.cx.has_edge(a, b);
+    let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
     let length = crate::tet_complex::dist(pa, pb);
     let mut candidates: Vec<[f64; 3]> = Vec::new();
-    let (crossing, u) = intersect::plane_crossing(pa, pb, plane);
-    if u > 0.0 && u < 1.0 {
-        candidates.push(crossing);
+    // TetGen's `get_steiner_on_segment`: cut the segment at the projection of
+    // the encroaching point, unless that is closer to an endpoint than to
+    // the point (then the midpoint is used).
+    if let Some(q) = encpt {
+        let d = crate::tet_complex::sub(pb, pa);
+        let dd = crate::tet_complex::dot(d, d);
+        if dd > 0.0 {
+            let t = crate::tet_complex::dot(crate::tet_complex::sub(q, pa), d) / dd;
+            if t > 0.0 && t < 1.0 {
+                let s = [pa[0] + t * d[0], pa[1] + t * d[1], pa[2] + t * d[2]];
+                let ds = crate::tet_complex::dist(s, q);
+                if crate::tet_complex::dist(s, pa) >= ds && crate::tet_complex::dist(s, pb) >= ds {
+                    candidates.push(s);
+                }
+            }
+        }
+    }
+    if is_edge {
+        // The segment is already an edge: bisect it in the middle.
+        candidates.push([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
+    } else {
+        let Ok(dir) = m.cx.find_direction(a, b) else {
+            return None;
+        };
+        let plane = match dir {
+            Direction::Face(t, i) => m.cx.face_points(m.cx.face(t, i)),
+            Direction::Edge(t, [u, v]) => {
+                let w = m.cx.vertices_of(t).into_iter().find(|x| *x != a && *x != u && *x != v);
+                match w {
+                    Some(w) => [m.cx.pos(u), m.cx.pos(v), m.cx.pos(w)],
+                    None => return None,
+                }
+            }
+            Direction::Vert(..) => return None,
+        };
+        let (crossing, u) = intersect::plane_crossing(pa, pb, plane);
+        if u > 0.0 && u < 1.0 {
+            candidates.push(crossing);
+        }
     }
     for t in [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375] {
         candidates.push([
@@ -981,15 +1080,64 @@ fn split_segment(m: &mut Mesher, a: u32, b: u32) -> bool {
             });
             continue;
         }
-        let Ok((v, _)) = try_insert_boundary(m, p, None) else {
+        // TetGen's `check_insert_radius`: do not place the point inside the
+        // protecting ball of an existing vertex.
+        if (0..m.ins_radius.len().min(m.cx.verts.len())).any(|i| {
+            let r = m.ins_radius[i];
+            r > 0.0 && crate::tet_complex::dist(p, m.cx.pos(i as u32)) < r
+        }) {
+            dbg_recover(|| {
+                format!(
+                    "  split {}-{}: inside an insertion radius at {:?}",
+                    m.node_ids[a as usize], m.node_ids[b as usize], p
+                )
+            });
+            continue;
+        }
+        let inserted = if is_edge {
+            try_split_edge_boundary(m, a, b, p)
+        } else {
+            try_insert_boundary(m, p, None).ok()
+        };
+        let Some((v, lost)) = inserted else {
+            dbg_recover(|| {
+                format!(
+                    "  split {}-{}: insertion rejected at {:?}",
+                    m.node_ids[a as usize], m.node_ids[b as usize], p
+                )
+            });
             continue;
         };
         replace_segment(m, a, b, v);
         m.stats.segment_splits += 1;
-        return true;
+        if m.refining {
+            re_recover_segments(m, &lost);
+        }
+        return Some(v);
     }
-    false
+    None
 }
+
+/// Re-recover the segments a boundary Steiner insertion dropped (TetGen
+/// re-queues them in `repairencsegs`). A flip that fails leaves the segment
+/// to the next recovery round; the segment set itself is unchanged.
+fn re_recover_segments(m: &mut Mesher, lost: &[[u32; 2]]) {
+    for &[a, b] in lost {
+        if m.cx.has_edge(a, b) {
+            continue;
+        }
+        let fc = FlipCtx {
+            seg: Some([a, b]),
+            fac: None,
+            improve_cos: None,
+        };
+        if recover_edge_by_flips(m, a, b, &fc) || m.cx.has_edge(a, b) {
+            continue;
+        }
+        recover_edge_by_flips(m, b, a, &fc);
+    }
+}
+
 /// The segment `[a, b]` becomes `[a, v]` and `[v, b]`; every facet around
 /// it (none exists in the complex yet) is split accordingly.
 fn replace_segment(m: &mut Mesher, a: u32, b: u32, v: u32) {
@@ -1175,7 +1323,7 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
             if !ensure_facet_edges(m, f) {
                 continue;
             }
-            if split_facet(m, f) {
+            if split_facet(m, f).is_some() {
                 split += 1;
             }
         }
@@ -1323,8 +1471,9 @@ fn crossing_edges(m: &Mesher, ring: &EdgeRing, a: u32, b: u32, tri: [[f64; 3]; 3
 
 /// TetGen's Steiner point of `recoversubfaces`: the intersection of a
 /// crossing edge with the facet when it lies strictly inside, else the
-/// barycenter.
-fn split_facet(m: &mut Mesher, f: [u32; 3]) -> bool {
+/// barycenter. Also the ENCSUBFACE branch of `split_tetrahedron` during
+/// refinement. Returns the new vertex, if the split succeeded.
+pub(crate) fn split_facet(m: &mut Mesher, f: [u32; 3]) -> Option<u32> {
     let tri = m.cx.face_points(f);
     let mut ip = centroid(&tri);
     'outer: for i in 0..3 {
@@ -1354,11 +1503,18 @@ fn split_facet(m: &mut Mesher, f: [u32; 3]) -> bool {
                     p.iter().map(|q| (q[0] * 1000.0).round() / 1000.0).collect::<Vec<_>>()
                 )
             });
-            return false;
+            return None;
         }
     }
-    let Ok((v, _)) = try_insert_boundary(m, ip, Some(f)) else {
-        return false;
+    let Ok((v, lost)) = try_insert_boundary(m, ip, Some(f)) else {
+        dbg_recover(|| {
+            format!(
+                "  split facet {}: insertion rejected at {:?}",
+                f.iter().map(|&x| m.node_ids[x as usize].to_string()).collect::<Vec<_>>().join(","),
+                ip
+            )
+        });
+        return None;
     };
     // the facet becomes its three parts, around the new vertex
     if let Some(k) = m.facets.iter().position(|x| *x == f) {
@@ -1374,7 +1530,10 @@ fn split_facet(m: &mut Mesher, f: [u32; 3]) -> bool {
         m.add_segment(f[k], v);
     }
     m.stats.facet_splits += 1;
-    true
+    if m.refining {
+        re_recover_segments(m, &lost);
+    }
+    Some(v)
 }
 
 // ─── carving ──────────────────────────────────────────────────────────────────
