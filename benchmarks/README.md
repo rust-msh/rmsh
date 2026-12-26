@@ -144,8 +144,11 @@ comparison is not apples-to-apples).
   hemispheres) produce closed, volume-correct surfaces (tests assert
   `is_closed` and volume error < 8%). With the gated meshers,
   `sphere_cube` is 564 tets, min_dih 24.1°, p95 4.97, 0 slivers across
-  Delaunay/Frontal/HXT. The remaining refinement sliver is the next target
-  (sliver exudation / protecting balls).
+  Delaunay/Frontal/HXT. The remaining p95 gap (4.97 vs gmsh 1.25) is
+  **structural for the centroid-star fill**: refining the seed makes p95
+  worse (h=0.4: 4.97; 0.2: 9.62; 0.1: 18.77), and the optimizer cannot fix
+  boundary-frozen fan tets. Closing it needs a proper Delaunay refinement /
+  sliver exudation, which is the next major project.
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the
 added centre, which is what the sphere case uses. `smooth_surface` then fairs
