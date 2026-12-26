@@ -410,7 +410,7 @@ fn split_edge_is_a_valid_insertion() {
         };
         let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
         let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5];
-        let v = recover::split_segment(&mut m, a, b, Some(mid)).expect("the split succeeds");
+        let v = recover::split_segment(&mut m, a, b, Some(mid), true).expect("the split succeeds");
         assert!(m.cx.has_edge(a, v) && m.cx.has_edge(v, b), "the segment is bisected");
         m.cx.verify().expect("consistent after the split");
         let mesh = m.to_mesh().expect("the mesh");

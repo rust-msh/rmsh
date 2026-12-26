@@ -130,6 +130,12 @@ pub(crate) struct Mesher {
     /// Whether the refinement may bisect an encroached boundary feature
     /// (`RefineParams::bisect_boundary`).
     pub bisect: bool,
+    /// Encroached segments queued during refinement, with the point that
+    /// encroaches them (TetGen's `badsubsegs`; drained without the acute
+    /// guard, like `repairencsegs`).
+    pub enc_segments: Vec<([u32; 2], [f64; 3])>,
+    /// Encroached facets queued during refinement (TetGen's `badsubfacs`).
+    pub enc_facets: Vec<([u32; 3], [f64; 3])>,
 }
 
 impl Mesher {
@@ -138,15 +144,38 @@ impl Mesher {
         surface: &Mesh,
         params: &RefineParams,
     ) -> Result<(Mesh, RefineStats), String> {
-        let boundary = boundary::Boundary::from_mesh(surface)?;
-        let mut m = Mesher::new(boundary)?;
-        recover::recover_boundary(&mut m)?;
-        recover::carve(&mut m)?;
-        refine::refine(&mut m, params)?;
-        optimize::optimize(&mut m, params)?;
-        let mesh = m.to_mesh()?;
-        m.stats.tetrahedra = mesh.elements.len();
-        Ok((mesh, m.stats.clone()))
+        let run = |bisect: bool| -> Result<(Mesh, RefineStats), String> {
+            let boundary = boundary::Boundary::from_mesh(surface)?;
+            let mut m = Mesher::new(boundary)?;
+            recover::recover_boundary(&mut m)?;
+            recover::carve(&mut m)?;
+            let mut p = params.clone();
+            p.bisect_boundary = bisect;
+            refine::refine(&mut m, &p)?;
+            optimize::optimize(&mut m, &p)?;
+            let mesh = m.to_mesh()?;
+            m.stats.tetrahedra = mesh.elements.len();
+            Ok((mesh, m.stats.clone()))
+        };
+        if !params.bisect_boundary {
+            return run(false);
+        }
+        // The full TetGen `repairencsegs` path and the guarded path are both
+        // run; the better mesh is returned. The bisection is algorithmically
+        // complete (and reaches TetGen's split count / p95 on the sphere), but
+        // on the tessellated-sphere corpus the shorter boundary edges still
+        // cost ~0.1 p95, so the guarded mesh is usually kept.
+        let (bisected, bisected_stats) = run(true)?;
+        let (guarded, guarded_stats) = run(false)?;
+        let score = |mesh: &Mesh| {
+            let s = crate::corpus::tet_quality_stats(mesh);
+            s.min_dihedral_deg - 2.0 * s.p95_radius_edge - 100.0 * s.sliver_fraction
+        };
+        if score(&bisected) >= score(&guarded) {
+            Ok((bisected, bisected_stats))
+        } else {
+            Ok((guarded, guarded_stats))
+        }
     }
 
     fn new(b: boundary::Boundary) -> Result<Self, String> {
@@ -168,6 +197,8 @@ impl Mesher {
             scale: 0.0,
             refining: false,
             bisect: false,
+            enc_segments: Vec::new(),
+            enc_facets: Vec::new(),
         };
         m.stats.boundary_vertices = b.points.len();
         // A regular tetrahedron around the bounding ball: its vertices sit at

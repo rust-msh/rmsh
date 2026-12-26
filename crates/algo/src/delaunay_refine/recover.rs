@@ -219,7 +219,7 @@ fn recover_segments(m: &mut Mesher) -> Result<(), String> {
             if m.cx.has_edge(a, b) {
                 continue;
             }
-            if split_segment(m, a, b, None).is_some() {
+            if split_segment(m, a, b, None, true).is_some() {
                 split += 1;
                 budget -= 1;
             }
@@ -1089,13 +1089,21 @@ fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
     false
 }
 
-pub(crate) fn split_segment(m: &mut Mesher, a: u32, b: u32, encpt: Option<[f64; 3]>) -> Option<u32> {
+pub(crate) fn split_segment(
+    m: &mut Mesher,
+    a: u32,
+    b: u32,
+    encpt: Option<[f64; 3]>,
+    acute_guard: bool,
+) -> Option<u32> {
     let is_edge = m.cx.has_edge(a, b);
     // TetGen's `does_seg_contain_acute_vertex`: a refinement split (one
     // triggered by a rejected circumcentre, `encpt != None`) is refused when
     // an endpoint carries a boundary angle below 60 degrees — a feature
-    // corner, where refining the segment would create slivers.
-    if encpt.is_some() && segment_has_acute_endpoint(m, a, b) {
+    // corner, where refining the segment would create slivers. TetGen skips
+    // the guard in `repairencsegs` (`encpt != NULL`), so the queue drain
+    // passes `acute_guard = false`.
+    if acute_guard && encpt.is_some() && segment_has_acute_endpoint(m, a, b) {
         dbg_recover(|| format!("  split {}-{}: an endpoint is an acute corner", m.node_ids[a as usize], m.node_ids[b as usize]));
         return None;
     }

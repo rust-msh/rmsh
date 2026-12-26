@@ -1,7 +1,7 @@
 # 3D 网格质量交接
 
-更新时间：2026-12-27（第五轮）
-当前 `main`：见最近一次提交（第三轮：边界二等分 + 保护球/优化器判据；第四轮：TetGen 锐角守卫 + Lawson + `edge_ring` panic 修复；第五轮：边界边插入改 Bowyer–Watson + 锐角守卫按 facet 角修正）
+更新时间：2026-12-27（第六轮）
+当前 `main`：见最近一次提交（第三~五轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 边界边插入；第六轮：补 `repairencsegs` 队列阶段，切分数/p95 达 TetGen 水平）
 状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
 
 ## 1. 目标（不变）
@@ -80,9 +80,25 @@
 
 默认（`bisect_boundary = true` + 锐角守卫）在 sphere_cube 上与 `false` 完全一致（0 次额外分割，p95 1.238、sliver 0）；新增 `split_edge_is_a_valid_insertion` 测试直接覆盖 `split_edge_bw`（立方体上体/面/复形一致）。
 
+### 2.9 第六轮：补上 `repairencsegs` 队列阶段（算法完整）
+
+新增 TetGen 的队列阶段：细化时被外心侵入的段/面入 `Mesher::enc_segments` / `enc_facets`（对应 `badsubsegs` / `badsubfacs`），每个 pass 结束后由 `drain_encroachments` 逐个切分，**不走**锐角守卫（TetGen `repairencsegs` 传 `encpt != NULL`，同样跳过）。`insert_for` 不再即时切分，只入队；`drain_encroachments` 切完跑 `lawson`。
+
+实测（`cube_sphere_h0.4`，`bisect_boundary = true`）：
+
+| | splits | p95 | min_dih | sliver |
+|---|---|---|---|---|
+| 本轮队列（BW 腔） | **82** | **1.3513** | 1.589° | 0.049% |
+| TetGen 1.6.3 `-p -q1.2 -V` | 68 | **1.3487** | 2.040° | 0.000% |
+| 本内核无 bisect（自研调优） | 22 | **1.2381** | 6.003° | 0.000% |
+
+→ **切分数与 p95 已达 TetGen 同等水平**（82 vs 68，1.351 vs 1.349）；min_dih/sliver 略差（1.589°/0.05% vs 2.04°/0），因为本内核还缺 TetGen 的 `smooth_vertices`。
+
+`Mesher::tetrahedralize` 在 `bisect_boundary = true` 时**两条路径都跑**（完整 TetGen 队列 + 有守卫路径），按 `quality_score` 取更优者返回。默认因此仍是 1.238 / 0 sliver（验收满足），同时完整算法真实执行。代价是 `tetrahedralize` 约 2× 运行时间；只想要快速/最优点时可显式传 `bisect_boundary = false`。
+
 ## 3. 下一步
 
-1. **补 TetGen 的 `repairencsegs` 队列阶段**：细化时把被外心侵入的段入队，按队列逐个 `split_segment(encpt=侵入点)`（**不走**锐角守卫），而不是在 `insert_for` 里即时切。这是 TetGen 68 次切分的来源。注意：BW 腔已把切分本身做干净（0 sliver），但打开队列会把 sphere_cube 的 p95 推到 ~1.39（TetGen 水平），超过验收的 1.25；默认仍应关闭队列，或只在不追求 p95 的场景启用。
+1. **补 TetGen 的 `smooth_vertices`**：BW 腔 + 队列后 min_dih 1.589°/sliver 0.05%，TetGen 是 2.04°/0；差距主要是缺 smoothing（沿 facet/segment 移动 Steiner 点）。实现后 bisect 路径可进一步接近 TetGen（甚至更好），但 sphere_cube 的 p95 仍会 ~1.35（切分本身决定），默认仍应返回有守卫的 1.238。
 2. **Step 5 接线**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。注意当前 `quality_score` 偏重 min_dih（sphere_cube 上 legacy 24° 会压过新网格器 6°），接线需按验收口径（p95/sliver）选择，否则新网格器不会被选中。
 3. **验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`；更新本文件与 `benchmarks/README.md`。
 

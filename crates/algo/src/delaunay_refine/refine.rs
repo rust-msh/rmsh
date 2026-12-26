@@ -41,9 +41,6 @@ enum Rejection {
 
 /// Iterations of TetGen's loop (circumcentres, then barycentres).
 const MAX_ITERATIONS: usize = 3;
-/// How often one tetrahedron may split an encroached boundary feature before
-/// its circumcentre is given up (each split halves a feature).
-const MAX_SPLIT_RETRIES: usize = 1;
 
 pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String> {
     m.refining = true;
@@ -77,7 +74,12 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
                 unsplit.push(t);
             }
         }
+        // TetGen's `repairencsegs` / `repairencfacs` run after the pass
+        let drained = drain_encroachments(m, &mut budget);
         if unsplit.is_empty() {
+            if drained {
+                continue; // the next pass checks the new tetrahedra
+            }
             break;
         }
         let mut split = 0usize;
@@ -95,7 +97,7 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
                 split += 1;
             }
         }
-        if split == 0 {
+        if split == 0 && !drained {
             break;
         }
     }
@@ -107,94 +109,105 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
 /// is visible from `t` and passes the guards; the new tetrahedra join the
 /// queue.
 fn insert_for(m: &mut Mesher, t: TetId, p: [f64; 3], queue: &mut Vec<TetId>, budget: &mut usize) -> bool {
-    if *budget == 0 {
+    if *budget == 0 || !m.cx.is_alive(t) {
         return false;
     }
-    let mut retries = 0usize;
-    loop {
-        if !m.cx.is_alive(t) {
+    let Some(loc) = locate_visible(m, t, p) else {
+        m.stats.rejected_insertions += 1;
+        return false;
+    };
+    let Ok(plan) = m.cx.plan_insertion(p, Some(loc)) else {
+        m.stats.rejected_insertions += 1;
+        return false;
+    };
+    let radius = match admissible(m, p, &plan.cavity, t) {
+        Ok(radius) => radius,
+        // TetGen's `split_tetrahedron` ENCSEGMENT branch (`rejflag & 1`):
+        // queue the encroached segment; `repairencsegs` splits it after the
+        // pass, without the acute guard (TetGen's `encpt != NULL`).
+        Err(Rejection::Segment(a, b)) => {
+            m.stats.rej_seg += 1;
+            m.stats.rejected_insertions += 1;
+            if m.bisect && m.enc_segments.len() < 4 * m.segments.len().max(1) {
+                m.enc_segments.push(([a, b], p));
+            }
             return false;
         }
-        let Some(loc) = locate_visible(m, t, p) else {
+        // The ENCSUBFACE branch (`rejflag & 2`): queue the encroached facet
+        // for `repairencfacs`.
+        Err(Rejection::Facet(f)) => {
+            m.stats.rej_fac += 1;
+            m.stats.rejected_insertions += 1;
+            if m.bisect && m.enc_facets.len() < m.singles.len().max(1) {
+                m.enc_facets.push((f, p));
+            }
+            return false;
+        }
+        Err(Rejection::Other) => {
+            m.stats.rej_other += 1;
             m.stats.rejected_insertions += 1;
             return false;
-        };
-        let Ok(plan) = m.cx.plan_insertion(p, Some(loc)) else {
+        }
+    };
+    let id = m.next_node_id;
+    match m.cx.commit_insertion(p, VertexKind::Interior, id, &plan) {
+        Ok(out) => {
+            m.next_node_id += 1;
+            let v = out.vertex as usize;
+            if m.node_ids.len() <= v {
+                m.node_ids.resize(v + 1, u64::MAX);
+                m.ins_radius.resize(v + 1, 0.0);
+            }
+            m.node_ids[v] = id;
+            m.ins_radius[v] = radius;
+            m.stats.interior_vertices += 1;
+            *budget -= 1;
+            queue.extend(out.new_tets);
+            true
+        }
+        Err(_) => {
             m.stats.rejected_insertions += 1;
-            return false;
-        };
-        let radius = match admissible(m, p, &plan.cavity, t) {
-            Ok(radius) => radius,
-            // TetGen's `split_tetrahedron` ENCSEGMENT branch (`rejflag & 1`):
-            // bisect the encroached segment, then retry this tetrahedron —
-            // the shorter segment no longer blocks the point.
-            Err(Rejection::Segment(a, b)) => {
-                m.stats.rej_seg += 1;
-                if !m.bisect || retries >= MAX_SPLIT_RETRIES {
-                    m.stats.rejected_insertions += 1;
-                    return false;
-                }
-                retries += 1;
-                if let Some(v) = recover::split_segment(m, a, b, Some(p)) {
-                    if *budget > 0 {
-                        *budget -= 1;
-                    }
-                    enqueue_star(m, v, queue);
-                    // TetGen's `lawsonflip3d` after a Steiner insertion
-                    recover::lawson(m);
-                    continue;
-                }
-                m.stats.rejected_insertions += 1;
-                return false;
-            }
-            // The ENCSUBFACE branch (`rejflag & 2`): split the encroached
-            // facet at a Steiner point and retry.
-            Err(Rejection::Facet(f)) => {
-                m.stats.rej_fac += 1;
-                if !m.bisect || retries >= MAX_SPLIT_RETRIES {
-                    m.stats.rejected_insertions += 1;
-                    return false;
-                }
-                retries += 1;
-                if let Some(v) = recover::split_facet(m, f) {
-                    if *budget > 0 {
-                        *budget -= 1;
-                    }
-                    enqueue_star(m, v, queue);
-                    recover::lawson(m);
-                    continue;
-                }
-                m.stats.rejected_insertions += 1;
-                return false;
-            }
-            Err(Rejection::Other) => {
-                m.stats.rej_other += 1;
-                m.stats.rejected_insertions += 1;
-                return false;
-            }
-        };
-        let id = m.next_node_id;
-        return match m.cx.commit_insertion(p, VertexKind::Interior, id, &plan) {
-            Ok(out) => {
-                m.next_node_id += 1;
-                let v = out.vertex as usize;
-                if m.node_ids.len() <= v {
-                    m.node_ids.resize(v + 1, u64::MAX);
-                    m.ins_radius.resize(v + 1, 0.0);
-                }
-                m.node_ids[v] = id;
-                m.ins_radius[v] = radius;
-                m.stats.interior_vertices += 1;
-                *budget -= 1;
-                queue.extend(out.new_tets);
-                true
-            }
-            Err(_) => {
-                m.stats.rejected_insertions += 1;
-                false
-            }
-        };
+            false
+        }
     }
+}
+
+/// TetGen's `repairencsegs` / `repairencfacs`: split the segments and facets
+/// queued during the pass. Unlike the direct split, the acute-endpoint guard
+/// is off (`encpt != NULL` in TetGen), so an encroached feature is bisected
+/// even at a corner. Returns whether anything was split.
+fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
+    let mut split = false;
+    let segments = std::mem::take(&mut m.enc_segments);
+    for ([a, b], q) in segments {
+        if *budget == 0 {
+            break;
+        }
+        if !m.cx.has_edge(a, b) {
+            continue; // already split
+        }
+        if recover::split_segment(m, a, b, Some(q), false).is_some() {
+            if *budget > 0 {
+                *budget -= 1;
+            }
+            recover::lawson(m);
+            split = true;
+        }
+    }
+    let facets = std::mem::take(&mut m.enc_facets);
+    for (f, _q) in facets {
+        if *budget == 0 {
+            break;
+        }
+        if recover::split_facet(m, f).is_some() {
+            if *budget > 0 {
+                *budget -= 1;
+            }
+            recover::lawson(m);
+            split = true;
+        }
+    }
+    split
 }
 
 /// TetGen's `locate_point_walk` with the boundary check on: walk from `t`
