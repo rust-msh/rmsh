@@ -135,14 +135,6 @@ fn insert_for(m: &mut Mesher, t: TetId, p: [f64; 3], queue: &mut Vec<TetId>, bud
                     return false;
                 }
                 retries += 1;
-                // bisect only a segment that is long relative to the bad
-                // tetrahedron: splitting a short one only creates shorter
-                // edges and raises the radius-edge ratios around it
-                let seg_len = dist(m.cx.pos(a), m.cx.pos(b));
-                if seg_len < 2.0 * m.cx.quality(t).shortest_edge {
-                    m.stats.rejected_insertions += 1;
-                    return false;
-                }
                 if let Some(v) = recover::split_segment(m, a, b, Some(p)) {
                     if *budget > 0 {
                         *budget -= 1;

@@ -1083,35 +1083,44 @@ pub(crate) fn split_segment(m: &mut Mesher, a: u32, b: u32, encpt: Option<[f64; 
             }
         }
     }
-    if is_edge {
-        // The segment is already an edge: bisect it in the middle.
-        candidates.push([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
-    } else {
-        let Ok(dir) = m.cx.find_direction(a, b) else {
-            return None;
-        };
-        let plane = match dir {
-            Direction::Face(t, i) => m.cx.face_points(m.cx.face(t, i)),
-            Direction::Edge(t, [u, v]) => {
-                let w = m.cx.vertices_of(t).into_iter().find(|x| *x != a && *x != u && *x != v);
-                match w {
-                    Some(w) => [m.cx.pos(u), m.cx.pos(v), m.cx.pos(w)],
-                    None => return None,
-                }
-            }
-            Direction::Vert(..) => return None,
-        };
-        let (crossing, u) = intersect::plane_crossing(pa, pb, plane);
-        if u > 0.0 && u < 1.0 {
-            candidates.push(crossing);
+    if encpt.is_some() {
+        // TetGen's `get_steiner_on_segment` yields a single point: the
+        // projection above, or the midpoint when the projection is rejected.
+        // It does not retry at sampled points.
+        if candidates.is_empty() {
+            candidates.push([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
         }
-    }
-    for t in [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375] {
-        candidates.push([
-            pa[0] + t * (pb[0] - pa[0]),
-            pa[1] + t * (pb[1] - pa[1]),
-            pa[2] + t * (pb[2] - pa[2]),
-        ]);
+    } else {
+        if is_edge {
+            // The segment is already an edge: bisect it in the middle.
+            candidates.push([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
+        } else {
+            let Ok(dir) = m.cx.find_direction(a, b) else {
+                return None;
+            };
+            let plane = match dir {
+                Direction::Face(t, i) => m.cx.face_points(m.cx.face(t, i)),
+                Direction::Edge(t, [u, v]) => {
+                    let w = m.cx.vertices_of(t).into_iter().find(|x| *x != a && *x != u && *x != v);
+                    match w {
+                        Some(w) => [m.cx.pos(u), m.cx.pos(v), m.cx.pos(w)],
+                        None => return None,
+                    }
+                }
+                Direction::Vert(..) => return None,
+            };
+            let (crossing, u) = intersect::plane_crossing(pa, pb, plane);
+            if u > 0.0 && u < 1.0 {
+                candidates.push(crossing);
+            }
+        }
+        for t in [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0.0625, 0.9375] {
+            candidates.push([
+                pa[0] + t * (pb[0] - pa[0]),
+                pa[1] + t * (pb[1] - pa[1]),
+                pa[2] + t * (pb[2] - pa[2]),
+            ]);
+        }
     }
     for p in candidates {
         if m

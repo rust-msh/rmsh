@@ -60,7 +60,11 @@
 2. **Lawson 恢复**：每次边界 Steiner 插入后调用 `recover::lawson`（TetGen `lawsonflip3d` 的全局版）。仅在 bisect 打开且真的切分时执行。
 3. **内核 panic 修复**：`TetComplex::edge_ring` 对不存在的边会 `ring_tets[0]` 越界（`flip32(d,e)` 传了不存在的边时）。现在空环返回 `None`，`flip32` 正常报 `Err`。
 
+4. **单点分割**（TetGen `get_steiner_on_segment`）：细化分割（`encpt != None`）只取一个点（外心在段上的投影，或退化的中点），不再回退到 0.25/0.75 等采样点；恢复阶段（`encpt=None`）保留多候选。同时删掉上一轮自研的“段长 ≥ 2×最短边”守卫（TetGen 没有），回到纯 TetGen 的判定。
+
 仍未达到 TetGen 的 68 次切分：那 68 次来自 TetGen 的 `repairencsegs` 队列阶段（`encpt` 是已存在的侵入顶点，**不走**锐角守卫），本内核还没有这个独立的队列阶段；`split_tetrahedron` 的直接分支（我们的 `insert_for`）本来就会被守卫挡住。这是下一步。
+
+**为什么即使补上队列也未必到 1.35**：本内核的边界边插入是“边环就地一分为二”，TetGen 是 `insertpoint(bowywat=3)` 的 **Bowyer–Watson 腔重三角化**。实测（关掉守卫、单点、无 retry/Lawson/re-recover）仍有 min_dih 0.4–0.7°、sliver 0.1–0.3% 的薄四面体，来自切分后相邻四面体的最短边被缩短、随后细化在这些新边界顶点附近插入外心。要真正对齐，需要把 `split_edge` 改成“以环为种子、按外接球扩展腔、再 fan”的 Bowyer–Watson 版（`tet_complex.rs` 的 `plan_insertion`/`fan` 需要支持“p 落在边界边/面上”的退化面拆分）。这是下一个大改动。
 
 ## 3. 下一步
 
