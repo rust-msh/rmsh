@@ -21,6 +21,16 @@ use rmsh_model::{Element, ElementType, Mesh, Node};
 /// The result is still a closed manifold shell when the input is: each
 /// original edge stays shared by exactly the two triangles of its two faces.
 pub fn refine_faces(mesh: &Mesh) -> Mesh {
+    refine_faces_with(mesh, |point| point)
+}
+
+/// Split every face around a projected centroid.
+///
+/// As [`refine_faces`], but the new face centre is `project(corner_average)`.
+/// For a curved surface `project` should return the nearest surface point
+/// (for example through a `GeometrySource`), so the added node stays on the
+/// geometry instead of the chordal average.
+pub fn refine_faces_with(mesh: &Mesh, project: impl Fn([f64; 3]) -> [f64; 3]) -> Mesh {
     let mut out = Mesh::new();
     for node in mesh.nodes.values() {
         out.add_node(node.clone());
@@ -43,12 +53,8 @@ pub fn refine_faces(mesh: &Mesh) -> Mesh {
             centre[2] += node.position.z;
         }
         let corners = ids.len() as f64;
-        out.add_node(Node::new(
-            next_node,
-            centre[0] / corners,
-            centre[1] / corners,
-            centre[2] / corners,
-        ));
+        let centre = project([centre[0] / corners, centre[1] / corners, centre[2] / corners]);
+        out.add_node(Node::new(next_node, centre[0], centre[1], centre[2]));
         let centre_id = next_node;
         next_node += 1;
         for i in 0..ids.len() {
@@ -167,5 +173,29 @@ mod tests {
         assert!((max_edge_length(&naive) - std::f64::consts::SQRT_2).abs() < 1.0e-12);
         assert!((max_edge_length(&fine) - 1.0).abs() < 1.0e-12);
         assert!(max_edge_length(&fine) < max_edge_length(&naive));
+    }
+
+    #[test]
+    fn projected_refinement_places_centres_on_the_surface() {
+        let coarse = unit_cube_surface();
+        // Project the cube to the unit sphere (a stand-in for a curved
+        // surface): the added centres must land on the sphere, not the chord.
+        let fine = refine_faces_with(&coarse, |p| {
+            let norm = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            if norm > 0.0 {
+                [p[0] / norm, p[1] / norm, p[2] / norm]
+            } else {
+                p
+            }
+        });
+        for (id, node) in &fine.nodes {
+            if *id > 8 {
+                let r = (node.position.x.powi(2)
+                    + node.position.y.powi(2)
+                    + node.position.z.powi(2))
+                .sqrt();
+                assert!((r - 1.0).abs() < 1.0e-12, "centre off the sphere: {r}");
+            }
+        }
     }
 }

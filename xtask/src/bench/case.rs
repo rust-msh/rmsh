@@ -1,12 +1,14 @@
 //! The benchmark case registry.
 //!
-//! Every case reuses the shared corpus geometry in `rmsh_algo::corpus`, so
-//! the benchmark measures the same families the unit tests pin.
+//! The polyhedral cases reuse the shared corpus geometry in
+//! `rmsh_algo::corpus`; the curved case is built through the default kernel
+//! integration (`rmsh-springrep`), so the benchmark also exercises the real
+//! CAD → tessellation → volume pipeline.
 
 use std::f64::consts::PI;
 
 use rmsh_algo::corpus::{box_surface, l_shape_polygon, plate_with_hole_domain};
-use rmsh_algo::Domain2D;
+use rmsh_algo::{Domain2D, GeometrySource};
 use rmsh_model::Mesh;
 
 /// The identity of a benchmark case.
@@ -15,11 +17,17 @@ pub enum CaseId {
     PlateWithHole,
     LShape,
     Cube,
+    Sphere,
 }
 
 impl CaseId {
     /// Every case, in registry order.
-    pub const ALL: [CaseId; 3] = [CaseId::PlateWithHole, CaseId::LShape, CaseId::Cube];
+    pub const ALL: [CaseId; 4] = [
+        CaseId::PlateWithHole,
+        CaseId::LShape,
+        CaseId::Cube,
+        CaseId::Sphere,
+    ];
 
     /// The stable CLI id.
     pub fn as_str(self) -> &'static str {
@@ -27,6 +35,7 @@ impl CaseId {
             CaseId::PlateWithHole => "plate_with_hole",
             CaseId::LShape => "l_shape",
             CaseId::Cube => "cube",
+            CaseId::Sphere => "sphere",
         }
     }
 
@@ -36,6 +45,7 @@ impl CaseId {
             "plate_with_hole" => Some(CaseId::PlateWithHole),
             "l_shape" => Some(CaseId::LShape),
             "cube" => Some(CaseId::Cube),
+            "sphere" => Some(CaseId::Sphere),
             _ => None,
         }
     }
@@ -96,6 +106,13 @@ pub fn all() -> Vec<Case> {
             size: 0.4,
             expected: Expected::Volume(1.0),
         },
+        Case {
+            id: CaseId::Sphere,
+            dim: 3,
+            size: 0.4,
+            // The unit ball.
+            expected: Expected::Volume(4.0 / 3.0 * PI),
+        },
     ]
 }
 
@@ -105,26 +122,57 @@ impl Case {
         match self.id {
             CaseId::PlateWithHole => Some(plate_with_hole_domain()),
             CaseId::LShape => Some(Domain2D::from_outer(l_shape_polygon())),
-            CaseId::Cube => None,
+            CaseId::Cube | CaseId::Sphere => None,
         }
     }
 
     /// The closed 3-D surface, for cases that have one.
     ///
-    /// Each face is refined around its centroid: this keeps every existing
-    /// node on the boundary (the domain is unchanged) but replaces the long
-    /// corner-to-corner face diagonals that anchor the worst 3-D elements
-    /// with shorter centre-to-corner edges.
+    /// The box and sphere surfaces are refined around each face centre: this
+    /// keeps every existing node on the boundary (the domain is unchanged)
+    /// but replaces the long corner-to-corner face diagonals that anchor the
+    /// worst 3-D elements with shorter centre-to-corner edges. The sphere's
+    /// new centres are projected back onto the exact surface.
     pub fn surface(&self) -> Option<Mesh> {
-        (self.id == CaseId::Cube).then(|| {
-            rmsh_algo::refine_faces(&box_surface([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
-        })
+        match self.id {
+            CaseId::Cube => Some(rmsh_algo::refine_faces(&box_surface(
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 1.0],
+            ))),
+            CaseId::Sphere => Some(sphere_surface()),
+            CaseId::PlateWithHole | CaseId::LShape => None,
+        }
+    }
+
+    /// Whether the external adapters have a CAD description for this case.
+    /// The curved case is exercised by rmsh only (it is built from the
+    /// tessellation, not a CAD primitive).
+    pub fn external_supported(&self) -> bool {
+        self.id != CaseId::Sphere
     }
 
     /// The numeric expected measure.
     pub fn expected_value(&self) -> f64 {
         self.expected.value()
     }
+}
+
+/// A unit-sphere surface from the springrep integration, refined with the
+/// centres projected back onto the sphere.
+fn sphere_surface() -> Mesh {
+    use glam::DVec3;
+
+    let solid =
+        rmsh_springrep::primitives::sphere([0.0, 0.0, 0.0], 1.0).expect("the unit sphere builds");
+    let coarse =
+        rmsh_springrep::surface_mesh(&solid, 0.1).expect("the sphere tessellates");
+    let source = rmsh_springrep::SpringrepGeometrySource::new(&solid);
+    rmsh_algo::refine_faces_with(&coarse, |p| {
+        source
+            .closest_hit(DVec3::new(p[0], p[1], p[2]))
+            .map(|hit| [hit.point.x, hit.point.y, hit.point.z])
+            .unwrap_or(p)
+    })
 }
 
 #[cfg(test)]
@@ -150,5 +198,24 @@ mod tests {
                 .iter()
                 .all(|e| e.etype == ElementType::Triangle3)
         );
+    }
+
+    #[test]
+    fn sphere_surface_nodes_lie_on_the_unit_sphere() {
+        let case = Case {
+            id: CaseId::Sphere,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(4.0 / 3.0 * PI),
+        };
+        let surface = case.surface().expect("the sphere has a surface");
+        assert!(!surface.elements.is_empty());
+        for node in surface.nodes.values() {
+            let r = (node.position.x.powi(2)
+                + node.position.y.powi(2)
+                + node.position.z.powi(2))
+            .sqrt();
+            assert!((r - 1.0).abs() < 1.0e-6, "node off the sphere: {r}");
+        }
     }
 }

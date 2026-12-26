@@ -63,7 +63,7 @@ pub use volume::{
 /// nodes stay put, so the domain is unchanged, while the long face diagonals
 /// that anchor the worst tetrahedra are replaced by shorter edges.
 pub mod surface_refine;
-pub use surface_refine::refine_faces;
+pub use surface_refine::{refine_faces, refine_faces_with};
 
 // ─── Size-field framework (adaptive sizing, P2) ───────────────────────────────
 

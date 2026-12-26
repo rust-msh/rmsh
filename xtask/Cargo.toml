@@ -11,5 +11,9 @@ publish = false
 rmsh-algo = { workspace = true }
 rmsh-io = { workspace = true }
 rmsh-model = { workspace = true }
+# The curved 3-D case is built through the default kernel integration, so the
+# benchmark exercises the real CAD -> tessellation -> volume pipeline.
+rmsh-springrep = { workspace = true }
+glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

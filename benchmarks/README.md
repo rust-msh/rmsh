@@ -28,9 +28,13 @@ cargo xtask-release bench --case plate_with_hole --tool gmsh
 | `plate_with_hole` | 2 | 0.5 | area `100 - π` |
 | `l_shape` | 2 | 0.4 | area `3` |
 | `cube` | 3 | 0.4 | volume `1` |
+| `sphere` | 3 | 0.4 | volume `4π/3` |
 
-The geometry reuses the shared corpus in `rmsh-algo::corpus`, so the
-benchmark measures the same families the unit tests pin.
+The polyhedral geometry reuses the shared corpus in `rmsh-algo::corpus`. The
+sphere is built through the default kernel integration (`rmsh-springrep`):
+its display tessellation is refined with the new face centres projected back
+onto the exact sphere. External tools skip the sphere (no CAD primitive is
+generated for it).
 
 ## Implementations
 
@@ -97,20 +101,28 @@ comparison is not apples-to-apples).
 | cube | rmsh-delaunay-3d-optimized | 59 ms | 90 | min_dih 30.0°, p95 2.92, sliver 0 |
 | cube | rmsh-hxt-3d | 36 ms | 89 | min_dih 30.0°, p95 2.91, sliver 0 |
 | cube | gmsh | 109 ms | 184 | min_dih 33.6°, p95 1.25, sliver 0 |
+| sphere | rmsh-delaunay-3d | 36 ms | 874 | min_dih 0.012°, p95 121, sliver 3.1% |
+| sphere | rmsh-hxt-3d | 54 ms | 865 | min_dih 0.012°, p95 36.7, sliver 3.0% |
+| sphere | rmsh-delaunay-3d-optimized | 53 ms | 865 | min_dih 0.012°, p95 36.7, sliver 2.9% |
 
 - **2-D**: rmsh Frontal-Delaunay matches gmsh's min angle and p95 radius-edge
   on the plate-with-hole and is ~5× faster.
-- **3-D**: the coarse benchmark surface is refined around each face centre
-  (`rmsh_algo::refine_faces`) before meshing. That removes the long
+- **3-D polyhedral**: the coarse benchmark surface is refined around each face
+  centre (`rmsh_algo::refine_faces`) before meshing. That removes the long
   corner-to-corner face diagonals that anchored the sliver family: raw
   Delaunay goes from min_dih 5.63° / p95 8.86 / 2.6% slivers to 22.5° / 3.16
   / 0, and the optimizer lifts it to 30.0° / 2.92 / 0. gmsh, at the same
   target size, is 33.6° / 1.25 / 0. The remaining p95 gap is about 2.3×.
+- **3-D curved**: the sphere exposes the next major gap. The kernel's display
+  tessellation is a watertight but not a quality surface mesh; after the
+  projected refinement the fill still has degenerate boundary triangles, so
+  min_dih stays ~0.01° and p95 is 37–121 (unrefined it is ~31000). The path
+  forward is a curvature-adaptive **surface remesher** on the parametric CAD
+  faces before the volume fill — not a local volume optimization.
 
-`refine_faces` is exact for planar faces; for a curved face the added centre
-is the corner average, so a caller that needs it on the surface should
-project it first. `volume_mesh_from_surface_refined` is the convenience
-wrapper (refine then fill).
+`refine_faces` is exact for planar faces; `refine_faces_with` projects the
+added centre, which is what the sphere case uses. `volume_mesh_from_surface_refined`
+is the convenience wrapper (refine then fill).
 
 These numbers are the harness's purpose: they turn the earlier qualitative
 gap analysis into pinned, re-runnable evidence.

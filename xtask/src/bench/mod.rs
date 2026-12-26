@@ -132,6 +132,20 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
             if !adapter.supported_dims().contains(&case.dim) {
                 continue;
             }
+            if !case.external_supported() {
+                rows.push(report::RunRow {
+                    case: case.id.as_str().to_string(),
+                    tool: adapter.id().to_string(),
+                    dim: case.dim,
+                    status: "skipped".to_string(),
+                    detail: Some(
+                        "case has no CAD description for external tools".to_string(),
+                    ),
+                    metrics: None,
+                    notes: Vec::new(),
+                });
+                continue;
+            }
             let key = baseline::key(case.id.as_str(), adapter.id());
             let workdir = workdir_for(&key);
             if let Err(e) = std::fs::create_dir_all(&workdir) {
