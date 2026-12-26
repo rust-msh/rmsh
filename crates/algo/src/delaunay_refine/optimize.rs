@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use super::recover::{remove_edge_by_flips, remove_face_by_flips, FlipCtx, FLIP_ATTEMPT_BUDGET};
 use super::{Mesher, RefineParams};
-use crate::tet_complex::{dihedral_cosines, face_key, TetId};
+use crate::tet_complex::{cross, dihedral_cosines, dist, dot, face_key, sub, TetId, VertexKind};
 
 /// Tetrahedra with a dihedral angle at least this large are flat
 /// (TetGen's sliver criterion: `max(165 - 5, 172)` degrees).
@@ -36,6 +36,13 @@ fn is_sliver(m: &Mesher, t: TetId, sliver_deg: f64) -> bool {
 }
 
 pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), String> {
+    // TetGen's `smooth_vertices`: relocate the generated vertices before the
+    // sliver repair (this is what lets the boundary-bisection path remove the
+    // thin tets its splits create). The guarded candidate leaves it off: it
+    // raises the radius-edge p95 without removing its (already zero) slivers.
+    if m.smooth {
+        smooth_vertices(m);
+    }
     let sliver_deg = params.max_dihedral_deg.max(SLIVER_ANGLE_DEG);
     for level in 1..=MAX_FLIP_LEVEL {
         m.link_level = level;
@@ -429,4 +436,182 @@ fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
     m.stats.slivers_repaired += 1;
     m.stats.collapses += 1;
     true
+}
+
+// ─── vertex smoothing (TetGen's `smooth_vertices`) ───────────────────────────
+
+/// TetGen's `smooth_vertices`: move each generated vertex toward the
+/// Laplacian centre of its star. A volume vertex uses the average of the
+/// unique star vertices; a surface vertex uses the average of its boundary
+/// link vertices projected onto the local facet plane; a segment vertex uses
+/// the midpoint of the two collinear segment neighbours. A move is applied
+/// with a relaxation of `alpha`, halved up to three times while an incident
+/// tetrahedron would invert. Input nodes never move.
+fn smooth_vertices(m: &mut Mesher) {
+    const MAX_ITER: usize = 7;
+    const ALPHA: f64 = 0.3;
+    for _ in 0..MAX_ITER {
+        let vertices: Vec<u32> = (0..m.cx.verts.len() as u32)
+            .filter(|&v| m.is_steiner(v) && m.cx.star(v).next().is_some())
+            .collect();
+        let mut moved = 0usize;
+        for v in vertices {
+            let Some(target) = smooth_target(m, v) else {
+                continue;
+            };
+            if move_relaxed(m, v, target, ALPHA) {
+                moved += 1;
+            }
+        }
+        if moved == 0 {
+            break;
+        }
+    }
+}
+
+/// The Laplacian target of a generated vertex, or `None` when it should not
+/// move (a feature corner, no boundary reference).
+fn smooth_target(m: &Mesher, v: u32) -> Option<[f64; 3]> {
+    if m.cx.vertex(v).kind == VertexKind::Interior {
+        let mut star: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        for t in m.cx.star(v) {
+            for x in m.cx.vertices_of(t) {
+                if x != v {
+                    star.insert(x);
+                }
+            }
+        }
+        return average(m, &star);
+    }
+    // a segment vertex slides along its segment
+    if let Some((a, b)) = collinear_segment_neighbours(m, v) {
+        let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
+        return Some([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
+    }
+    // a facet vertex slides in the facet plane
+    let neighbours = boundary_neighbours(m, v);
+    if neighbours.is_empty() {
+        return None;
+    }
+    let mut c = average(m, &neighbours)?;
+    if let Some(n) = incident_normal(m, v) {
+        let pv = m.cx.pos(v);
+        let d = dot(sub(c, pv), n);
+        c = [c[0] - d * n[0], c[1] - d * n[1], c[2] - d * n[2]];
+    }
+    Some(c)
+}
+
+/// Move `v` toward `target` by `alpha`, halving the step while the star
+/// would invert.
+fn move_relaxed(m: &mut Mesher, v: u32, target: [f64; 3], mut alpha: f64) -> bool {
+    let p = m.cx.pos(v);
+    for _ in 0..3 {
+        let q = [
+            p[0] + alpha * (target[0] - p[0]),
+            p[1] + alpha * (target[1] - p[1]),
+            p[2] + alpha * (target[2] - p[2]),
+        ];
+        if dist(q, p) <= 1.0e-12 * m.scale {
+            return false;
+        }
+        if m.cx.move_vertex(v, q).is_ok() {
+            return true;
+        }
+        alpha *= 0.5;
+    }
+    false
+}
+
+fn average(m: &Mesher, vertices: &std::collections::HashSet<u32>) -> Option<[f64; 3]> {
+    if vertices.is_empty() {
+        return None;
+    }
+    let mut s = [0.0f64; 3];
+    for &v in vertices {
+        let p = m.cx.pos(v);
+        s[0] += p[0];
+        s[1] += p[1];
+        s[2] += p[2];
+    }
+    let n = vertices.len() as f64;
+    Some([s[0] / n, s[1] / n, s[2] / n])
+}
+
+/// Two segment neighbours of `v` lying on opposite sides of it (a vertex of
+/// a split segment).
+fn collinear_segment_neighbours(m: &Mesher, v: u32) -> Option<(u32, u32)> {
+    let mut neighbours = Vec::new();
+    for s in &m.segments {
+        if s[0] == v {
+            neighbours.push(s[1]);
+        } else if s[1] == v {
+            neighbours.push(s[0]);
+        }
+    }
+    let pv = m.cx.pos(v);
+    for i in 0..neighbours.len() {
+        for j in (i + 1)..neighbours.len() {
+            let (pa, pb) = (m.cx.pos(neighbours[i]), m.cx.pos(neighbours[j]));
+            let (u, w) = (sub(pa, pv), sub(pb, pv));
+            let (lu, lw) = (dot(u, u).sqrt(), dot(w, w).sqrt());
+            if lu > 0.0 && lw > 0.0 && dot(u, w) / (lu * lw) < -0.9999 {
+                return Some((neighbours[i], neighbours[j]));
+            }
+        }
+    }
+    None
+}
+
+/// The unique vertices sharing a boundary face with `v`.
+fn boundary_neighbours(m: &Mesher, v: u32) -> std::collections::HashSet<u32> {
+    let mut set = std::collections::HashSet::new();
+    for t in m.cx.star(v) {
+        for i in 0..4 {
+            let face = m.cx.face(t, i);
+            if !face.contains(&v) {
+                continue;
+            }
+            if m.cx.is_constrained(face_key(face)) || m.cx.face_neighbor(t, i).is_none() {
+                for &x in &face {
+                    if x != v {
+                        set.insert(x);
+                    }
+                }
+            }
+        }
+    }
+    set
+}
+
+/// The average unit normal of the boundary faces around `v` (well defined
+/// for a facet vertex, whose incident facets are coplanar).
+fn incident_normal(m: &Mesher, v: u32) -> Option<[f64; 3]> {
+    let mut n = [0.0f64; 3];
+    let mut count = 0usize;
+    for t in m.cx.star(v) {
+        for i in 0..4 {
+            let face = m.cx.face(t, i);
+            if !face.contains(&v) {
+                continue;
+            }
+            if !(m.cx.is_constrained(face_key(face)) || m.cx.face_neighbor(t, i).is_none()) {
+                continue;
+            }
+            let p = m.cx.face_points(face);
+            let nn = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+            let l = dot(nn, nn).sqrt();
+            if l > 0.0 {
+                n[0] += nn[0] / l;
+                n[1] += nn[1] / l;
+                n[2] += nn[2] / l;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let l = dot(n, n).sqrt();
+    (l > 0.0).then(|| [n[0] / l, n[1] / l, n[2] / l])
 }

@@ -45,6 +45,7 @@ const MAX_ITERATIONS: usize = 3;
 pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String> {
     m.refining = true;
     m.bisect = params.bisect_boundary;
+    m.smooth = params.smooth_vertices;
     let q = params.max_radius_edge_ratio;
     // every bad tetrahedron is a candidate for the barycentre fallback, not
     // only the ones worse than 2q: the fallback is the only repair for the

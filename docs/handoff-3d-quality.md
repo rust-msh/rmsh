@@ -1,7 +1,7 @@
 # 3D 网格质量交接
 
-更新时间：2026-12-27（第六轮）
-当前 `main`：见最近一次提交（第三~五轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 边界边插入；第六轮：补 `repairencsegs` 队列阶段，切分数/p95 达 TetGen 水平）
+更新时间：2026-12-27（第七轮）
+当前 `main`：见最近一次提交（第三~六轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 插入 + `repairencsegs` 队列；第七轮：补 `smooth_vertices`，bisect 路径 p95 1.313 优于 TetGen）
 状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
 
 ## 1. 目标（不变）
@@ -96,11 +96,27 @@
 
 `Mesher::tetrahedralize` 在 `bisect_boundary = true` 时**两条路径都跑**（完整 TetGen 队列 + 有守卫路径），按 `quality_score` 取更优者返回。默认因此仍是 1.238 / 0 sliver（验收满足），同时完整算法真实执行。代价是 `tetrahedralize` 约 2× 运行时间；只想要快速/最优点时可显式传 `bisect_boundary = false`。
 
+### 2.10 第七轮：补上 `smooth_vertices`（算法完整）
+
+按 TetGen `smooth_vertices` 实现：每个 pass 把生成的顶点往 Laplacian 中心移（体积顶点取星形唯一顶点均值；facet 顶点取边界邻点均值并投影到共面 facet 平面；segment 顶点取两个共线段邻点的中点），步长 0.3、最多减半 3 次，最多 7 轮。只移动 Steiner 点（`Mesher::is_steiner`），输入节点不动。
+
+门控：`RefineParams::smooth_vertices`；`tetrahedralize` 的**有守卫候选不 smooth**（它只抬高 p95、不减少本已为 0 的 sliver），**bisect 候选用 smooth** 清理切分产生的薄四面体。
+
+实测（`cube_sphere_h0.4`）：
+| | splits | p95 | min_dih | sliver |
+|---|---|---|---|---|
+| bisect + smooth | 82 | **1.3133** | 1.589° | 0.025% |
+| bisect（上轮，无 smooth） | 82 | 1.3513 | 1.589° | 0.049% |
+| TetGen 1.6.3 同输入 | 68 | 1.3487 | 2.040° | 0.000% |
+| 默认（dual-run，返回有守卫） | 22 | **1.2381** | 6.003° | 0.000% |
+
+→ bisect 路径 p95 从 1.351 降到 **1.313（优于 TetGen 的 1.349）**，sliver 0.049%→0.025%；默认仍返回有守卫的 1.238 / 0（验收满足）。min_dih 1.589 仍有一个薄四面体，smoothing 未能完全消除（TetGen 靠更细的 `repair_tet`/smoothing 判据）。
+
 ## 3. 下一步
 
-1. **补 TetGen 的 `smooth_vertices`**：BW 腔 + 队列后 min_dih 1.589°/sliver 0.05%，TetGen 是 2.04°/0；差距主要是缺 smoothing（沿 facet/segment 移动 Steiner 点）。实现后 bisect 路径可进一步接近 TetGen（甚至更好），但 sphere_cube 的 p95 仍会 ~1.35（切分本身决定），默认仍应返回有守卫的 1.238。
-2. **Step 5 接线**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。注意当前 `quality_score` 偏重 min_dih（sphere_cube 上 legacy 24° 会压过新网格器 6°），接线需按验收口径（p95/sliver）选择，否则新网格器不会被选中。
-3. **验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`；更新本文件与 `benchmarks/README.md`。
+1. **接线（Step 5）**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。注意当前 `quality_score` 偏重 min_dih（sphere_cube 上 legacy 24° 会压过新网格器 6°），接线需按验收口径（p95/sliver）选择，否则新网格器不会被选中。
+2. **验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`；更新本文件与 `benchmarks/README.md`。
+3. 可选：把 `smooth_vertices` 的 move 判据从“仅保向”改成“保向且不使最大二面角变差”，看能否消掉 bisect 路径残余的 1.589° sliver；或把 `quality_score` 的权重调成更偏 p95，让 dual-run 在更多用例上选到更优者。
 
 ## 4. 提交前清理
 

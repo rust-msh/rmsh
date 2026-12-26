@@ -53,6 +53,11 @@ pub(crate) struct RefineParams {
     /// radius-edge p95 without a Delaunay restore / smoothing pass, so the
     /// guarded refinement without bisection measures better.
     pub bisect_boundary: bool,
+    /// TetGen's `smooth_vertices` (Laplacian relocation of the generated
+    /// vertices) before the sliver repair. It improves the dihedral angles
+    /// but can raise the radius-edge p95, so the guarded candidate leaves it
+    /// off and the bisected candidate uses it.
+    pub smooth_vertices: bool,
 }
 
 impl Default for RefineParams {
@@ -62,6 +67,7 @@ impl Default for RefineParams {
             max_dihedral_deg: 165.0,
             max_steiner: 500_000,
             bisect_boundary: true,
+            smooth_vertices: true,
         }
     }
 }
@@ -136,6 +142,13 @@ pub(crate) struct Mesher {
     pub enc_segments: Vec<([u32; 2], [f64; 3])>,
     /// Encroached facets queued during refinement (TetGen's `badsubfacs`).
     pub enc_facets: Vec<([u32; 3], [f64; 3])>,
+    /// The first generated node id: a vertex whose `node_ids` entry is at
+    /// least this is a Steiner point, not an input node. Smoothing moves
+    /// only Steiner points.
+    pub first_steiner_id: u64,
+    /// Whether `optimize` runs `smooth_vertices`
+    /// (`RefineParams::smooth_vertices`).
+    pub smooth: bool,
 }
 
 impl Mesher {
@@ -151,6 +164,9 @@ impl Mesher {
             recover::carve(&mut m)?;
             let mut p = params.clone();
             p.bisect_boundary = bisect;
+            // the guarded candidate skips smoothing (it costs p95); the
+            // bisected one uses it to clean the thin tets its splits create
+            p.smooth_vertices = bisect;
             refine::refine(&mut m, &p)?;
             optimize::optimize(&mut m, &p)?;
             let mesh = m.to_mesh()?;
@@ -199,6 +215,8 @@ impl Mesher {
             bisect: false,
             enc_segments: Vec::new(),
             enc_facets: Vec::new(),
+            first_steiner_id: b.node_ids.iter().copied().max().unwrap_or(0).saturating_add(1),
+            smooth: false,
         };
         m.stats.boundary_vertices = b.points.len();
         // A regular tetrahedron around the bounding ball: its vertices sit at
@@ -297,6 +315,13 @@ impl Mesher {
 
     pub(crate) fn is_segment(&self, a: u32, b: u32) -> bool {
         self.seg_set.contains(&key2(a, b))
+    }
+
+    /// Whether the vertex is a Steiner point (generated during meshing), not
+    /// an input node. TetGen's smoothing moves only Steiner points.
+    pub(crate) fn is_steiner(&self, v: u32) -> bool {
+        let id = self.node_ids.get(v as usize).copied().unwrap_or(u64::MAX);
+        id != u64::MAX && id >= self.first_steiner_id
     }
 
     /// Whether the current recovery attempt may still flip.
