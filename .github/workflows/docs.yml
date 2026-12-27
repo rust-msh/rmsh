@@ -27,6 +27,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: actions/configure-pages@v5
+        with:
+          # First run creates the Pages site with the GitHub Actions build
+          # source; later runs are a no-op. Requires the repo-level
+          # `pages: write` permission this workflow declares.
+          enablement: true
 
       - uses: peaceiris/actions-mdbook@v2
         with:
