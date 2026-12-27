@@ -42,6 +42,7 @@ OPTIONS:
     --case <ID>          Run only this case (repeatable; default all)
     --tool <ID>          Run only this implementation (repeatable; default all)
                          `rmsh` selects every rmsh-* implementation
+    --size <LEN>         Override every case's target element size (scaling run)
     --reps <N>           Timing repetitions (default 3)
     --out <DIR>          Report directory (default target/bench)
     --format <LIST>      Comma-separated: json,csv,md (default all)
@@ -94,6 +95,8 @@ pub enum Command {
 pub struct BenchArgs {
     pub cases: Vec<String>,
     pub tools: Vec<String>,
+    /// Overrides every case's target element size (scaling runs).
+    pub size: Option<f64>,
     pub reps: usize,
     pub out_dir: PathBuf,
     pub formats: Vec<Format>,
@@ -114,6 +117,7 @@ impl Default for BenchArgs {
         BenchArgs {
             cases: Vec::new(),
             tools: Vec::new(),
+            size: None,
             reps: 3,
             out_dir: repo_root().join("target").join("bench"),
             formats: vec![Format::Json, Format::Csv, Format::Markdown],
@@ -181,6 +185,9 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
                     "-h" | "--help" => return Ok(Command::BenchHelp),
                     "--case" => args.cases.push(take(&mut rest, "--case")?),
                     "--tool" => args.tools.push(take(&mut rest, "--tool")?),
+                    "--size" => {
+                        args.size = Some(parse_f64(&take(&mut rest, "--size")?, "--size")?)
+                    }
                     "--reps" => args.reps = parse_usize(&take(&mut rest, "--reps")?, "--reps")?,
                     "--out" => args.out_dir = PathBuf::from(take(&mut rest, "--out")?),
                     "--format" => args.formats = parse_formats(&take(&mut rest, "--format")?)?,
@@ -286,6 +293,8 @@ mod tests {
             "cube",
             "--tool",
             "rmsh",
+            "--size",
+            "0.2",
             "--reps",
             "5",
             "--format",
@@ -298,6 +307,7 @@ mod tests {
         };
         assert_eq!(args.cases, vec!["cube"]);
         assert_eq!(args.tools, vec!["rmsh"]);
+        assert_eq!(args.size, Some(0.2));
         assert_eq!(args.reps, 5);
         assert_eq!(args.formats, vec![Format::Json, Format::Markdown]);
         assert!(args.gate);

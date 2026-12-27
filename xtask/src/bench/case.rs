@@ -9,15 +9,17 @@ use std::f64::consts::PI;
 
 use rmsh_algo::corpus::{box_surface, l_shape_polygon, plate_with_hole_domain};
 use rmsh_algo::{Domain2D, GeometrySource};
-use rmsh_model::Mesh;
+use rmsh_model::{Element, ElementType, Mesh, Node};
 use rmsh_springrep::SphereStrategy;
 
 /// The identity of a benchmark case.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CaseId {
     PlateWithHole,
     LShape,
     Cube,
+    CubeH,
+    Bracket,
     Sphere,
     CubeRemeshed,
     SphereCube,
@@ -27,10 +29,12 @@ pub enum CaseId {
 
 impl CaseId {
     /// Every case, in registry order.
-    pub const ALL: [CaseId; 8] = [
+    pub const ALL: [CaseId; 10] = [
         CaseId::PlateWithHole,
         CaseId::LShape,
         CaseId::Cube,
+        CaseId::CubeH,
+        CaseId::Bracket,
         CaseId::Sphere,
         CaseId::CubeRemeshed,
         CaseId::SphereCube,
@@ -44,6 +48,8 @@ impl CaseId {
             CaseId::PlateWithHole => "plate_with_hole",
             CaseId::LShape => "l_shape",
             CaseId::Cube => "cube",
+            CaseId::CubeH => "cube_h",
+            CaseId::Bracket => "bracket",
             CaseId::Sphere => "sphere",
             CaseId::CubeRemeshed => "cube_remeshed",
             CaseId::SphereCube => "sphere_cube",
@@ -58,6 +64,8 @@ impl CaseId {
             "plate_with_hole" => Some(CaseId::PlateWithHole),
             "l_shape" => Some(CaseId::LShape),
             "cube" => Some(CaseId::Cube),
+            "cube_h" => Some(CaseId::CubeH),
+            "bracket" => Some(CaseId::Bracket),
             "sphere" => Some(CaseId::Sphere),
             "cube_remeshed" => Some(CaseId::CubeRemeshed),
             "sphere_cube" => Some(CaseId::SphereCube),
@@ -101,6 +109,36 @@ pub struct Case {
     pub expected: Expected,
 }
 
+/// The analytic CAD primitive a 3-D case describes.
+///
+/// External meshers that take CAD (gmsh) get this instead of the rmsh
+/// tessellation, so their front end does the same job as rmsh's kernel
+/// integration. The primitives mirror the case geometry exactly: the cube
+/// cases are the unit box, the sphere cases the unit ball.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CadPrimitive {
+    Box { lo: [f64; 3], hi: [f64; 3] },
+    Sphere { center: [f64; 3], radius: f64 },
+    /// A box with a through-hole along +z, centred at `hole_center`.
+    BoxWithHole {
+        lo: [f64; 3],
+        hi: [f64; 3],
+        hole_center: [f64; 2],
+        hole_radius: f64,
+    },
+}
+
+impl CadPrimitive {
+    /// A short human-readable description for the report notes.
+    pub fn label(self) -> &'static str {
+        match self {
+            CadPrimitive::Box { .. } => "CAD box",
+            CadPrimitive::Sphere { .. } => "CAD sphere",
+            CadPrimitive::BoxWithHole { .. } => "CAD box - cylinder",
+        }
+    }
+}
+
 /// The full case registry.
 pub fn all() -> Vec<Case> {
     vec![
@@ -122,6 +160,21 @@ pub fn all() -> Vec<Case> {
             dim: 3,
             size: 0.4,
             expected: Expected::Volume(1.0),
+        },
+        Case {
+            id: CaseId::CubeH,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(1.0),
+        },
+        Case {
+            id: CaseId::Bracket,
+            dim: 3,
+            // A finer target than the other 3-D cases: a radius-0.2 hole is
+            // under-sampled at h=0.4 (the volume error is ~19%).
+            size: 0.2,
+            // The unit box minus a radius-0.2 through-hole along +z.
+            expected: Expected::Volume(1.0 - PI * 0.2 * 0.2),
         },
         Case {
             id: CaseId::Sphere,
@@ -164,6 +217,8 @@ impl Case {
             CaseId::PlateWithHole => Some(plate_with_hole_domain()),
             CaseId::LShape => Some(Domain2D::from_outer(l_shape_polygon())),
             CaseId::Cube
+            | CaseId::CubeH
+            | CaseId::Bracket
             | CaseId::Sphere
             | CaseId::CubeRemeshed
             | CaseId::SphereCube
@@ -185,6 +240,10 @@ impl Case {
                 [0.0, 0.0, 0.0],
                 [1.0, 1.0, 1.0],
             ))),
+            // A boundary sampled at the target size, so the polyhedral
+            // comparison is not distorted by a coarse 24-triangle shell.
+            CaseId::CubeH => box_remeshed(self.size),
+            CaseId::Bracket => bracket_remeshed(self.size),
             CaseId::Sphere => Some(sphere_surface()),
             CaseId::CubeRemeshed => {
                 let solid = rmsh_springrep::primitives::box_solid(
@@ -205,19 +264,40 @@ impl Case {
         }
     }
 
-    /// Whether the external adapters have a CAD description for this case.
-    /// The curved case is exercised by rmsh only (it is built from the
-    /// tessellation, not a CAD primitive); the remeshed cases are surface
-    /// experiments, not external-tool inputs.
-    pub fn external_supported(&self) -> bool {
-        !matches!(
-            self.id,
+    /// The analytic CAD primitive for the external CAD meshers (gmsh), or
+    /// `None` for the 2-D cases.
+    pub fn cad_primitive(&self) -> Option<CadPrimitive> {
+        match self.id {
+            CaseId::Cube | CaseId::CubeH | CaseId::CubeRemeshed => {
+                Some(CadPrimitive::Box {
+                    lo: [0.0, 0.0, 0.0],
+                    hi: [1.0, 1.0, 1.0],
+                })
+            }
+            CaseId::Bracket => Some(CadPrimitive::BoxWithHole {
+                lo: [0.0, 0.0, 0.0],
+                hi: [1.0, 1.0, 1.0],
+                hole_center: [0.5, 0.5],
+                hole_radius: 0.2,
+            }),
             CaseId::Sphere
-                | CaseId::CubeRemeshed
-                | CaseId::SphereCube
-                | CaseId::SphereBand
-                | CaseId::SphereEquator
-        )
+            | CaseId::SphereCube
+            | CaseId::SphereBand
+            | CaseId::SphereEquator => Some(CadPrimitive::Sphere {
+                center: [0.0, 0.0, 0.0],
+                radius: 1.0,
+            }),
+            CaseId::PlateWithHole | CaseId::LShape => None,
+        }
+    }
+
+    /// Whether the external adapters have an input for this case.
+    ///
+    /// 2-D cases are meshed from the boundary `.geo`; 3-D cases either from
+    /// the analytic CAD primitive (gmsh) or from the same closed surface rmsh
+    /// meshes (TetGen / MMG). Every registered case therefore has an input.
+    pub fn external_supported(&self) -> bool {
+        self.dim == 2 || self.cad_primitive().is_some()
     }
 
     /// The numeric expected measure.
@@ -259,6 +339,88 @@ fn sphere_surface() -> Mesh {
     )
 }
 
+/// A unit-box surface remeshed at the given target size.
+fn box_remeshed(size: f64) -> Option<Mesh> {
+    let solid =
+        rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
+    let options = rmsh_springrep::RemeshOptions::with_size(size);
+    let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
+    Some(mesh)
+}
+
+/// The bracket surface: a unit box minus a radius-0.2 through-hole, built
+/// procedurally so the boundary is uniform (the kernel boolean tessellation
+/// leaves the flat box faces as two huge triangles, and `refine_faces`
+/// overflows the stack on the boolean topology).
+///
+/// The top/bottom faces are annuli between the hole ring and the square
+/// boundary sampled along the same rays; the four sides and the cylindrical
+/// wall close the shell.
+fn bracket_surface(size: f64) -> Mesh {
+    const R: f64 = 0.2;
+    let n = ((2.0 * PI * R / size).round() as usize)
+        .max(16)
+        .next_multiple_of(8);
+    let mut mesh = Mesh::new();
+    let mut base_ids = Vec::with_capacity(n);
+    for i in 0..n {
+        let theta = 2.0 * PI * i as f64 / n as f64;
+        let (s, c) = theta.sin_cos();
+        let hx = 0.5 + R * c;
+        let hy = 0.5 + R * s;
+        let scale = 0.5 / c.abs().max(s.abs());
+        let ox = 0.5 + scale * c;
+        let oy = 0.5 + scale * s;
+        let base = (4 * i + 1) as u64;
+        mesh.add_node(Node::new(base, hx, hy, 0.0));
+        mesh.add_node(Node::new(base + 1, hx, hy, 1.0));
+        mesh.add_node(Node::new(base + 2, ox, oy, 0.0));
+        mesh.add_node(Node::new(base + 3, ox, oy, 1.0));
+        base_ids.push(base);
+    }
+    let mut eid = 1u64;
+    let mut tri = |mesh: &mut Mesh, a: u64, b: u64, c: u64| {
+        mesh.add_element(Element::new(
+            eid,
+            ElementType::Triangle3,
+            vec![a, b, c],
+        ));
+        eid += 1;
+    };
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (bh_i, th_i, bo_i, to_i) = (
+            base_ids[i],
+            base_ids[i] + 1,
+            base_ids[i] + 2,
+            base_ids[i] + 3,
+        );
+        let (bh_j, th_j, bo_j, to_j) = (
+            base_ids[j],
+            base_ids[j] + 1,
+            base_ids[j] + 2,
+            base_ids[j] + 3,
+        );
+        // top annulus (z=1, outward +z)
+        tri(&mut mesh, th_i, to_i, to_j);
+        tri(&mut mesh, th_i, to_j, th_j);
+        // bottom annulus (z=0, outward -z)
+        tri(&mut mesh, bh_i, bh_j, bo_j);
+        tri(&mut mesh, bh_i, bo_j, bo_i);
+        // side strip (outer ring)
+        tri(&mut mesh, bo_i, bo_j, to_j);
+        tri(&mut mesh, bo_i, to_j, to_i);
+        // cylindrical wall (outward normal points into the hole)
+        tri(&mut mesh, bh_i, th_i, th_j);
+        tri(&mut mesh, bh_i, th_j, bh_j);
+    }
+    mesh
+}
+
+fn bracket_remeshed(_size: f64) -> Option<Mesh> {
+    Some(bracket_surface(_size))
+}
+
 /// A unit-sphere surface remeshed with the given strategy.
 fn sphere_remeshed(size: f64, strategy: SphereStrategy) -> Option<Mesh> {
     let solid = rmsh_springrep::primitives::sphere([0.0, 0.0, 0.0], 1.0).ok()?;
@@ -290,6 +452,44 @@ mod tests {
                 .iter()
                 .all(|e| e.etype == ElementType::Triangle3)
         );
+    }
+
+    #[test]
+    fn cad_primitives_match_the_case_geometry() {
+        let cube = Case {
+            id: CaseId::Cube,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(1.0),
+        };
+        assert_eq!(
+            cube.cad_primitive(),
+            Some(CadPrimitive::Box {
+                lo: [0.0, 0.0, 0.0],
+                hi: [1.0, 1.0, 1.0]
+            })
+        );
+        let sphere = Case {
+            id: CaseId::SphereCube,
+            dim: 3,
+            size: 0.4,
+            expected: Expected::Volume(4.0 / 3.0 * PI),
+        };
+        assert_eq!(
+            sphere.cad_primitive(),
+            Some(CadPrimitive::Sphere {
+                center: [0.0, 0.0, 0.0],
+                radius: 1.0
+            })
+        );
+        let plate = Case {
+            id: CaseId::PlateWithHole,
+            dim: 2,
+            size: 0.5,
+            expected: Expected::Area(100.0 - PI),
+        };
+        assert_eq!(plate.cad_primitive(), None);
+        assert!(plate.external_supported());
     }
 
     #[test]

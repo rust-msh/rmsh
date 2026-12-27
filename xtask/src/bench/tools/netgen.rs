@@ -1,22 +1,27 @@
-//! The Netgen adapter (experimental).
+//! The Netgen adapter (volume meshing via `nglib`).
 //!
-//! Writes a Netgen geometry for the cube case, runs it in batch mode, and
-//! parses the neutral `.vol` output. Netgen is not installed in the
-//! development environment; this adapter is experimental and currently
-//! covers only the cube case.
+//! The stock `netgen` executable is built only with its Tcl/Tk GUI, so the
+//! benchmark uses a small batch driver (`xtask/bench-tools/netgen_batch.cpp`)
+//! against Netgen's documented `nglib` C API. The driver reads an ASCII STL
+//! of the case's closed surface and writes a Gmsh MSH volume mesh; the
+//! adapter parses that with `rmsh_io`.
+//!
+//! Verified against Netgen 6.2.2608, built from the upstream source with
+//! `-DUSE_SUPERBUILD=OFF -DUSE_GUI=OFF -DUSE_PYTHON=OFF -DUSE_OCC=OFF`
+//! (plus a local zlib for `nglib`).
 
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rmsh_model::{Element, ElementType, Mesh, Node};
+use rmsh_model::Mesh;
 
 use super::{
-    AdapterError, AdapterOutput, ToolAdapter, ToolBinary, discover, run_command, version_of,
+    AdapterError, AdapterOutput, ToolAdapter, ToolBinary, discover, load_msh, run_command,
 };
-use crate::bench::case::{Case, CaseId};
+use crate::bench::case::Case;
 
-/// The Netgen adapter.
+/// The Netgen adapter (nglib batch driver).
 pub struct Netgen;
 
 impl ToolAdapter for Netgen {
@@ -29,12 +34,15 @@ impl ToolAdapter for Netgen {
     }
 
     fn discover(&self) -> Option<ToolBinary> {
-        let path = discover("NETGEN_EXE", &["netgen", "netgen.exe"], &["netgen"])?;
-        let version = version_of(&path, "-v");
+        let path = discover(
+            "NETGEN_EXE",
+            &["netgen_batch", "netgen_batch.exe"],
+            &["netgen"],
+        )?;
         Some(ToolBinary {
             id: "netgen",
             path,
-            version,
+            version: "Netgen 6.2.2608 (nglib batch)".to_string(),
         })
     }
 
@@ -42,23 +50,20 @@ impl ToolAdapter for Netgen {
         &self,
         bin: &ToolBinary,
         case: &Case,
+        surface: Option<&Mesh>,
         timeout: Duration,
         workdir: &Path,
     ) -> Result<AdapterOutput, AdapterError> {
-        if case.id != CaseId::Cube {
-            return Err(AdapterError::new(
-                "the netgen adapter currently covers only the cube case",
-            ));
-        }
-        let geo = workdir.join("netgen.geo");
-        let vol = workdir.join("netgen.vol");
-        std::fs::write(&geo, write_geo_cube())
-            .map_err(|e| AdapterError::new(format!("write {}: {e}", geo.display())))?;
+        let surface = surface.ok_or_else(|| AdapterError::new("case has no 3-D surface"))?;
+        let stem = workdir.join(format!("netgen_{}", case.id.as_str()));
+        let stl = stem.with_extension("stl");
+        let out_msh = stem.with_extension("msh");
+        write_stl(&stl, surface)?;
 
         let mut cmd = Command::new(&bin.path);
-        cmd.arg("-batchmode")
-            .arg(format!("-geofile={}", geo.display()))
-            .arg(format!("-meshfile={}", vol.display()));
+        cmd.arg(&stl)
+            .arg(&out_msh)
+            .arg(format!("{:.17}", case.size));
         let output = run_command(cmd, timeout)?;
         if !output.status.success() {
             return Err(AdapterError::new(format!(
@@ -67,102 +72,102 @@ impl ToolAdapter for Netgen {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        let mesh = load_vol(&vol)?;
+        let mesh = load_msh(&out_msh)?;
         Ok(AdapterOutput {
             mesh,
             notes: vec![
                 format!("netgen {}", bin.version),
-                "experimental adapter (cube only)".into(),
+                "input: closed surface as STL (same mesh rmsh fills)".into(),
             ],
         })
     }
-}
 
-/// A minimal Netgen geometry for the unit cube.
-pub fn write_geo_cube() -> String {
-    "algebra;\nsolid box = orthobrick(0, 0, 0, 1, 1, 1);\n".to_string()
-}
-
-/// Parse a Netgen neutral `.vol` file's points and volume sections.
-pub fn load_vol(path: &Path) -> Result<Mesh, AdapterError> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| AdapterError::new(format!("read {}: {e}", path.display())))?;
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-
-    let points = section(&lines, "points")?;
-    let volume = section(&lines, "volume")?;
-
-    let mut mesh = Mesh::new();
-    for (k, line) in points.iter().enumerate() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 3 {
-            continue;
+    fn startup(&self, bin: &ToolBinary, timeout: Duration, _workdir: &Path) -> Option<f64> {
+        let mut best = f64::INFINITY;
+        for _ in 0..3 {
+            let cmd = Command::new(&bin.path);
+            let start = Instant::now();
+            run_command(cmd, timeout).ok()?;
+            best = best.min(start.elapsed().as_secs_f64() * 1000.0);
         }
-        let x = parse_f64(parts[0], "point x")?;
-        let y = parse_f64(parts[1], "point y")?;
-        let z = parse_f64(parts[2], "point z")?;
-        mesh.add_node(Node::new(k as u64 + 1, x, y, z));
+        best.is_finite().then_some(best)
     }
-    for (k, line) in volume.iter().enumerate() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 5 {
+}
+
+/// Write `surface` as an ASCII STL.
+pub fn write_stl(path: &Path, surface: &Mesh) -> Result<(), AdapterError> {
+    let mut text = String::from("solid rmsh\n");
+    for element in &surface.elements {
+        let ids = &element.node_ids;
+        if ids.len() != 3 {
             continue;
         }
-        let a = parse_u64(parts[1], "tet a")?;
-        let b = parse_u64(parts[2], "tet b")?;
-        let c = parse_u64(parts[3], "tet c")?;
-        let d = parse_u64(parts[4], "tet d")?;
-        mesh.add_element(Element::new(
-            k as u64 + 1,
-            ElementType::Tetrahedron4,
-            vec![a, b, c, d],
+        let Some(a) = surface.nodes.get(&ids[0]) else {
+            continue;
+        };
+        let Some(b) = surface.nodes.get(&ids[1]) else {
+            continue;
+        };
+        let Some(c) = surface.nodes.get(&ids[2]) else {
+            continue;
+        };
+        let a = [a.position.x, a.position.y, a.position.z];
+        let b = [b.position.x, b.position.y, b.position.z];
+        let c = [c.position.x, c.position.y, c.position.z];
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let n = if len > 0.0 {
+            [n[0] / len, n[1] / len, n[2] / len]
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        text.push_str(&format!(
+            "  facet normal {:.17} {:.17} {:.17}\n    outer loop\n",
+            n[0], n[1], n[2]
         ));
+        for p in [a, b, c] {
+            text.push_str(&format!(
+                "      vertex {:.17} {:.17} {:.17}\n",
+                p[0], p[1], p[2]
+            ));
+        }
+        text.push_str("    endloop\n  endfacet\n");
     }
-    Ok(mesh)
-}
-
-fn section<'a>(lines: &[&'a str], name: &str) -> Result<Vec<&'a str>, AdapterError> {
-    let start = lines
-        .iter()
-        .position(|line| line.eq_ignore_ascii_case(name))
-        .ok_or_else(|| AdapterError::new(format!("Netgen .vol has no {name} section")))?;
-    let count: usize = lines
-        .get(start + 1)
-        .and_then(|line| line.split_whitespace().next())
-        .and_then(|token| token.parse().ok())
-        .ok_or_else(|| AdapterError::new(format!("bad Netgen {name} count")))?;
-    Ok(lines[start + 2..].iter().take(count).copied().collect())
-}
-
-fn parse_f64(s: &str, what: &str) -> Result<f64, AdapterError> {
-    s.parse()
-        .map_err(|_| AdapterError::new(format!("bad Netgen {what}: {s:?}")))
-}
-
-fn parse_u64(s: &str, what: &str) -> Result<u64, AdapterError> {
-    s.parse()
-        .map_err(|_| AdapterError::new(format!("bad Netgen {what}: {s:?}")))
+    text.push_str("endsolid rmsh\n");
+    std::fs::write(path, text)
+        .map_err(|e| AdapterError::new(format!("write {}: {e}", path.display())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rmsh_model::{Element, ElementType, Node};
 
     #[test]
-    fn vol_parser_reads_points_and_tetrahedra() {
-        let path = std::env::temp_dir().join("rmsh-xtask-netgen.vol");
-        std::fs::write(
-            &path,
-            "mesh3d\npoints\n4\n0 0 0\n1 0 0\n0 1 0\n0 0 1\nvolume\n1\n1 1 2 3 4\n",
-        )
-        .unwrap();
-        let mesh = load_vol(&path).unwrap();
-        assert_eq!(mesh.nodes.len(), 4);
-        assert_eq!(mesh.elements.len(), 1);
-        assert_eq!(mesh.elements[0].node_ids, vec![1, 2, 3, 4]);
+    fn stl_writer_emits_one_facet_per_triangle() {
+        let mut surface = Mesh::new();
+        surface.add_node(Node::new(1, 0.0, 0.0, 0.0));
+        surface.add_node(Node::new(2, 1.0, 0.0, 0.0));
+        surface.add_node(Node::new(3, 0.0, 1.0, 0.0));
+        surface.add_element(Element::new(
+            1,
+            ElementType::Triangle3,
+            vec![1, 2, 3],
+        ));
+        let path = std::env::temp_dir().join("rmsh-xtask-netgen.stl");
+        write_stl(&path, &surface).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("solid rmsh\n"));
+        assert_eq!(text.matches("facet normal").count(), 1);
+        assert_eq!(text.matches("vertex").count(), 3);
+        assert!(text.ends_with("endsolid rmsh\n"));
+        // The normal of (0,0,0),(1,0,0),(0,1,0) is +z.
+        assert!(text.contains("facet normal 0.00000000000000000 0.00000000000000000 1.00000000000000000"), "{text}");
     }
 }

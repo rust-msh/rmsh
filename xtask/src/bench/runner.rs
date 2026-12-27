@@ -20,6 +20,9 @@ use crate::bench::metrics::{RunMetrics, measure, min_median};
 pub enum RmshAlgo {
     FrontalDelaunay2D,
     MeshPolygon,
+    Delaunay3DRaw,
+    Frontal3DRaw,
+    Hxt3DRaw,
     Delaunay3D,
     Frontal3D,
     Hxt3D,
@@ -34,6 +37,9 @@ impl RmshAlgo {
         match self {
             RmshAlgo::FrontalDelaunay2D => "rmsh-frontal-delaunay-2d",
             RmshAlgo::MeshPolygon => "rmsh-mesh-polygon",
+            RmshAlgo::Delaunay3DRaw => "rmsh-delaunay-3d-raw",
+            RmshAlgo::Frontal3DRaw => "rmsh-frontal-3d-raw",
+            RmshAlgo::Hxt3DRaw => "rmsh-hxt-3d-raw",
             RmshAlgo::Delaunay3D => "rmsh-delaunay-3d",
             RmshAlgo::Frontal3D => "rmsh-frontal-3d",
             RmshAlgo::Hxt3D => "rmsh-hxt-3d",
@@ -49,11 +55,16 @@ impl RmshAlgo {
             CaseId::PlateWithHole => vec![RmshAlgo::FrontalDelaunay2D],
             CaseId::LShape => vec![RmshAlgo::MeshPolygon],
             CaseId::Cube
+            | CaseId::CubeH
+            | CaseId::Bracket
             | CaseId::Sphere
             | CaseId::CubeRemeshed
             | CaseId::SphereCube
             | CaseId::SphereBand
             | CaseId::SphereEquator => vec![
+                RmshAlgo::Delaunay3DRaw,
+                RmshAlgo::Frontal3DRaw,
+                RmshAlgo::Hxt3DRaw,
                 RmshAlgo::Delaunay3D,
                 RmshAlgo::Frontal3D,
                 RmshAlgo::Hxt3D,
@@ -64,7 +75,7 @@ impl RmshAlgo {
         }
     }
 
-    fn mesh(self, case: &Case) -> Result<Mesh, String> {
+    fn mesh(self, case: &Case, surface: Option<&Mesh>) -> Result<Mesh, String> {
         let params = MeshParams::with_size(case.size);
         match self {
             RmshAlgo::FrontalDelaunay2D => {
@@ -77,29 +88,36 @@ impl RmshAlgo {
                 let polygon = Polygon2D::new(l_shape_polygon());
                 mesh_polygon(&polygon, case.size).map_err(|e| e.to_string())
             }
-            RmshAlgo::Delaunay3D => mesh_3d(case, &params, |s, p| {
+            RmshAlgo::Delaunay3DRaw => mesh_3d(surface, &params, |s, p| {
+                Delaunay3D::new().mesh_3d(s, p)
+            }),
+            RmshAlgo::Frontal3DRaw => {
+                mesh_3d(surface, &params, |s, p| Frontal3D::new().mesh_3d(s, p))
+            }
+            RmshAlgo::Hxt3DRaw => mesh_3d(surface, &params, |s, p| Hxt3D::new().mesh_3d(s, p)),
+            RmshAlgo::Delaunay3D => mesh_3d(surface, &params, |s, p| {
                 Delaunay3D::new().with_quality_gate().mesh_3d(s, p)
             }),
-            RmshAlgo::Frontal3D => mesh_3d(case, &params, |s, p| {
+            RmshAlgo::Frontal3D => mesh_3d(surface, &params, |s, p| {
                 Frontal3D::new().with_quality_gate().mesh_3d(s, p)
             }),
-            RmshAlgo::Hxt3D => mesh_3d(case, &params, |s, p| {
+            RmshAlgo::Hxt3D => mesh_3d(surface, &params, |s, p| {
                 Hxt3D::new().with_quality_gate().mesh_3d(s, p)
             }),
             RmshAlgo::Delaunay3DOptimized => {
-                let base = mesh_3d(case, &params, |s, p| {
+                let base = mesh_3d(surface, &params, |s, p| {
                     Delaunay3D::new().with_quality_gate().mesh_3d(s, p)
                 })?;
                 optimize(base, case, &params)
             }
             RmshAlgo::Frontal3DOptimized => {
-                let base = mesh_3d(case, &params, |s, p| {
+                let base = mesh_3d(surface, &params, |s, p| {
                     Frontal3D::new().with_quality_gate().mesh_3d(s, p)
                 })?;
                 optimize(base, case, &params)
             }
             RmshAlgo::Hxt3DOptimized => {
-                let base = mesh_3d(case, &params, |s, p| {
+                let base = mesh_3d(surface, &params, |s, p| {
                     Hxt3D::new().with_quality_gate().mesh_3d(s, p)
                 })?;
                 optimize(base, case, &params)
@@ -109,12 +127,12 @@ impl RmshAlgo {
 }
 
 fn mesh_3d(
-    case: &Case,
+    surface: Option<&Mesh>,
     params: &MeshParams,
     run: impl FnOnce(&Mesh, &MeshParams) -> Result<Mesh, rmsh_algo::MeshAlgoError>,
 ) -> Result<Mesh, String> {
-    let surface = case.surface().ok_or("case has no 3-D surface")?;
-    run(&surface, params).map_err(|e| e.to_string())
+    let surface = surface.ok_or("case has no 3-D surface")?;
+    run(surface, params).map_err(|e| e.to_string())
 }
 
 fn optimize(mut mesh: Mesh, _case: &Case, params: &MeshParams) -> Result<Mesh, String> {
@@ -134,13 +152,21 @@ fn optimize(mut mesh: Mesh, _case: &Case, params: &MeshParams) -> Result<Mesh, S
 }
 
 /// Run `algo` on `case` `reps` times and measure the last mesh.
-pub fn run_rmsh(algo: RmshAlgo, case: &Case, reps: usize) -> Result<RunMetrics, String> {
+///
+/// `surface` is the prebuilt closed boundary for 3-D cases; building it is
+/// input preparation and is timed separately by the harness.
+pub fn run_rmsh(
+    algo: RmshAlgo,
+    case: &Case,
+    surface: Option<&Mesh>,
+    reps: usize,
+) -> Result<RunMetrics, String> {
     let n = reps.max(1);
     let mut times = Vec::with_capacity(n);
     let mut last: Option<Mesh> = None;
     for _ in 0..n {
         let start = Instant::now();
-        let mesh = algo.mesh(case)?;
+        let mesh = algo.mesh(case, surface)?;
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         last = Some(mesh);
     }

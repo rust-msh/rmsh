@@ -18,6 +18,10 @@ cargo xtask-release bench
 cargo xtask-release bench --case cube --tool rmsh --reps 5
 cargo xtask-release bench --case plate_with_hole --tool gmsh
 
+# a scaling run: override every case's target size
+cargo xtask-release bench --case sphere_cube --size 0.2 --reps 2 \
+  --out target/bench-scale
+
 # reports land in target/bench/
 ```
 
@@ -28,48 +32,105 @@ cargo xtask-release bench --case plate_with_hole --tool gmsh
 | `plate_with_hole` | 2 | 0.5 | area `100 - π` |
 | `l_shape` | 2 | 0.4 | area `3` |
 | `cube` | 3 | 0.4 | volume `1` |
+| `cube_h` | 3 | 0.4 | volume `1` (boundary sampled at h) |
+| `bracket` | 3 | 0.2 | volume `1 - π·0.2²` (box minus a through-hole) |
 | `sphere` | 3 | 0.4 | volume `4π/3` |
 | `cube_remeshed` | 3 | 0.4 | volume `1` |
 | `sphere_cube` | 3 | 0.4 | volume `4π/3` |
 | `sphere_band` | 3 | 0.4 | volume `4π/3` |
 | `sphere_equator` | 3 | 0.4 | volume `4π/3` |
 
-The polyhedral geometry reuses the shared corpus in `rmsh-algo::corpus`. The
+The polyhedral geometry reuses the shared corpus in `rmsh_algo::corpus`. The
 sphere is built through the default kernel integration (`rmsh-springrep`):
 its display tessellation is refined with the new face centres projected back
-onto the exact sphere. External tools skip the sphere (no CAD primitive is
-generated for it).
+onto the exact sphere.
 
 The `*_remeshed` cases use `rmsh_springrep::surface_remesh`, the per-face
 parametric remesher (each face meshed in its `(u, v)` domain, shared edges
 sampled once). A face with degenerate pole edges (the sphere) falls back to
-the display tessellation; see the findings below.
+the display tessellation.
+
+**Boundary resolution matters.** The report's *Cases* table records each 3-D
+case's boundary node/face count and build time. `cube` and `cube_remeshed`
+are deliberately coarse (24 and 36 boundary triangles, edges up to 1.0, at a
+target size of 0.4); `cube_h` is the boundary-matched version (62 nodes / 120
+faces, sampled at h); the sphere cases are sampled at or below the target
+size (304–834 faces); `bracket` uses the kernel display tessellation at
+deflection 0.002 (54 nodes / 108 faces). The coarse cube cases are
+quality-only; `cube_h` is the fair polyhedral timing comparison.
 
 ## Implementations
 
 rmsh:
 
-- `rmsh-frontal-delaunay-2d`
-- `rmsh-mesh-polygon`
-- `rmsh-delaunay-3d`
-- `rmsh-frontal-3d`
-- `rmsh-hxt-3d`
-- `rmsh-delaunay-3d-optimized`
-- `rmsh-frontal-3d-optimized`
-- `rmsh-hxt-3d-optimized`
-
-The `*-optimized` entries run the volume quality optimizer
-(`MeshQualityOptimizer`) after the raw mesher, so the report shows the
-production pipeline as well as the raw algorithm.
+- `rmsh-frontal-delaunay-2d`, `rmsh-mesh-polygon` — the 2-D meshers.
+- `rmsh-delaunay-3d-raw`, `rmsh-frontal-3d-raw`, `rmsh-hxt-3d-raw` — the
+  base 3-D algorithms with the quality gate **off**. These show what the
+  algorithm itself produces; on a dense curved boundary the raw Delaunay is
+  unusable (p95 in the thousands), which is why the gate exists.
+- `rmsh-delaunay-3d`, `rmsh-frontal-3d`, `rmsh-hxt-3d` — the **product
+  path**: `Delaunay3D::with_quality_gate()` (which may select the TetGen-style
+  constrained-Delaunay candidate), Frontal3D and HXT behind the same gate.
+- `rmsh-*-optimized` — the product path plus the volume quality optimizer.
 
 external (discovered via env var, `PATH`, or a known install root):
 
-- `gmsh` (`GMSH_EXE`) — verified; 2-D `.geo` and 3-D OpenCASCADE box.
-- `tetgen` (`TETGEN_EXE`) — PLC `.node`/`.face`; unverified adapter.
-- `mmg` (`MMG_EXE`, `mmg3d`) — remeshes a coarse rmsh volume; unverified.
-- `netgen` (`NETGEN_EXE`) — experimental, cube only; unverified.
+- `gmsh` (`GMSH_EXE`) — verified; 2-D Frontal-Delaunay (`Mesh.Algorithm = 6`)
+  and 3-D Delaunay (`Mesh.Algorithm3D = 1`) on the case's analytic CAD
+  primitive (box / sphere).
+- `gmsh-frontal` — 3-D Frontal (`Mesh.Algorithm3D = 4`), verified.
+- `gmsh-hxt` — 3-D HXT (`Mesh.Algorithm3D = 10`), verified.
+- `tetgen` (`TETGEN_EXE`) — verified against TetGen 1.6.3; writes the closed
+  surface as a PLC and runs `-pq1.414 -o1 -a<h³/6√2>`. The reference build in
+  `target/scratch/tgbuild/tetgen_ref` is a working binary (copy it to a
+  `tetgen.exe` and point `TETGEN_EXE` at it).
+- `mmg` (`MMG_EXE`, `mmg3d`) — verified against MMG 5.8.0, built from the
+  upstream source. MMG is a **volume remesher**: the adapter first builds a
+  coarse **quality-gated** rmsh volume, writes it as MEDIT, and runs
+  `mmg3d -hsiz <size>`. The gated input matters: the raw Delaunay is unusable
+  on dense boundaries and made MMG collapse at h=0.2. Its time therefore
+  includes the coarse rmsh mesh, and it is not a from-scratch CAD mesher.
+- `netgen` (`NETGEN_EXE`) — verified against Netgen 6.2.2608, built from the
+  upstream source as `libnglib` (no GUI/OCC/Python) plus a small batch driver
+  (`xtask/bench-tools/netgen_batch.cpp`, STL → MSH). The stock `netgen`
+  executable is only built with its Tcl/Tk GUI; the driver uses the documented
+  `nglib` C API so the benchmark can run headless. At `maxh=0.4` Netgen's STL
+  front end is coarser than the target on the sphere cases (see the results).
+- `triangle` (`TRIANGLE_EXE`) — verified against the upstream 2005 sources,
+  built **32-bit** (Triangle casts pointers through `unsigned long`, which
+  truncates on 64-bit Windows). It runs `-pq30 -a<max area>` on the case's
+  PSLG (outer ring + hole points).
 
 A missing tool is recorded as `skipped` and never fails the run.
+`fTetWild` is not included: it publishes no Windows release, and building it
+needs CGAL/Eigen.
+
+## Building the external tools
+
+The tools are not shipped with the repo. The verified local setup is:
+
+```sh
+# MMG 5.8.0 (source -> MSVC x64)
+cmake -S <mmg-5.8.0> -B <build> -G "Visual Studio 18 2026" -A x64 \
+  -DBUILD_TESTING=OFF -DBUILD_MMG3D=ON -DBUILD_MMG2D=ON -DBUILD_MMG=ON
+cmake --build <build> --config Release
+
+# Triangle (source -> MSVC x86; 64-bit truncates pointers)
+#   add_executable(triangle triangle.c), compile definition NO_TIMER, -A Win32
+
+# Netgen 6.2.2608 (source -> MSVC x64; zlib built locally)
+# copy zconf.h from the zlib build dir next to zlib.h first
+cmake -S <netgen> -B <build> -G "Visual Studio 18 2026" -A x64 \
+  -DUSE_SUPERBUILD=OFF -DUSE_GUI=OFF -DUSE_PYTHON=OFF -DUSE_OCC=OFF \
+  -DUSE_NATIVE_ARCH=OFF -DUSE_INTERFACE=ON -DUSE_CSG=ON -DUSE_STLGEOM=ON \
+  -DZLIB_LIBRARY=<zlib>/Release/zlibstatic.lib -DZLIB_INCLUDE_DIR=<zlib>
+cmake --build <build> --config Release --target nglib
+# then build xtask/bench-tools/netgen_batch.cpp against nglib.lib and copy
+# nglib.dll + ngcore.dll next to the driver
+```
+
+Point `MMG_EXE`, `NETGEN_EXE`, `TRIANGLE_EXE` (and `GMSH_EXE`, `TETGEN_EXE`)
+at the resulting executables.
 
 ## Reports
 
@@ -77,8 +138,52 @@ A missing tool is recorded as `skipped` and never fails the run.
 human-readable summary; the JSON carries the full structured metrics and the
 build metadata (git rev, rustc, profile, tolerances).
 
+The Markdown report has four sections:
+
+1. **Cases** — target size, expected measure, boundary resolution and the
+   boundary build time.
+2. **Runs** — every (case, implementation) row with time, elements and
+   quality.
+3. **Head-to-head** — matched rmsh product paths vs their external peers,
+   with end-to-end and startup-adjusted ratios.
+4. **Skipped / errors**.
+
 Timing is min and median over `--reps` (default 3). Element counts and quality
 are deterministic; only time is machine-relative.
+
+## Measurement method
+
+- **Boundary build is excluded from run times.** For 3-D cases the harness
+  builds the closed surface once, outside the timed region, and passes the
+  same `Mesh` to every rmsh mesher and to the PLC-based external tools. The
+  build cost is reported separately (Cases table). This makes the comparison
+  about meshing rather than about how the input was produced.
+- **External startup is measured.** gmsh / TetGen / MMG / Netgen / Triangle
+  are separate processes; the harness runs a trivial invocation three times
+  and records the minimum fixed cost (`external_startup_ms` in the JSON). The
+  head-to-head reports the raw wall time, the startup, the net meshing time,
+  and an end-to-end ratio. On this machine the measured costs are ~105 ms
+  (gmsh), ~29 ms (TetGen / MMG / Netgen / Triangle).
+- **Input front ends differ.** TetGen and Netgen receive the same closed
+  surface rmsh fills (PLC / STL); gmsh gets the analytic CAD primitive; MMG
+  remeshes a coarse quality-gated rmsh volume. Netgen's STL path and MMG's
+  remesher input are the two caveats to keep in mind when reading their rows.
+- **Startup-dominated runs are flagged.** When the peer's meshing is less
+  than 5% of its run, subtracting startup is below the run-to-run noise; the
+  report prints `startup-dominated` instead of a spurious speedup. On this
+  machine gmsh's fixed cost is ~105 ms, so every case below ~2000 elements is
+  in that regime.
+- **Element counts are not normalized away.** Different front ends sample the
+  boundary differently, so a tool that emits more elements is not credited
+  with the extra work. The head-to-head shows both element counts; the
+  analysis below calls out where the difference is structural.
+- **Product path vs raw algorithm.** The head-to-head uses the product paths
+  (quality gate on). The raw variants are in the Runs table for reference;
+  their quality on curved inputs is far worse, so timing them against a
+  quality-meshing competitor would be misleading.
+- **Scaling runs.** `--size <LEN>` overrides every case's target size and
+  rebuilds the boundaries at that size. Use it for time-vs-N and quality-vs-N
+  curves; the default matrix is a single h=0.4/0.5 point.
 
 ## Baseline gate
 
@@ -95,82 +200,362 @@ min-angle drop below 0.9x, a min-dihedral drop below 1 degree, a
 p95 radius-edge above `--quality-tol` (default 1.10x), or a sliver fraction
 above `1.5x + 1e-3`. `--strict` also fails on runs missing from the baseline.
 
-## What the numbers say (release, 2026-12-26)
+## What the numbers say (release, 2026-12-27, reps 3)
 
-On the unit cube and the plate-with-hole, with `--reps 2`. gmsh is pinned to
-`Mesh.CharacteristicLengthMin = Max = size` so both sides use the same target
-element size (without the min pin gmsh refines to a much finer default and the
-comparison is not apples-to-apples).
+Machine: Windows 10, x86-64, 24 logical cores, rustc 1.99.1, release build.
+Times vary by a few percent (and the curved cases' p95 by ~0.02) between runs;
+the table is one representative run. Command:
 
-| case | tool | time | elems | quality |
+```sh
+GMSH_EXE=C:/tools/gmsh-4.14.0-Windows64/gmsh.exe \
+TETGEN_EXE=.../tetgen.exe \
+MMG_EXE=.../mmg3d.exe \
+NETGEN_EXE=.../netgen_batch.exe \
+TRIANGLE_EXE=.../triangle.exe \
+cargo xtask-release bench --reps 3
+```
+
+gmsh's 3-D rows use the exact CAD box / sphere at the same target size as
+rmsh. TetGen and Netgen receive the same closed surface rmsh fills (PLC /
+STL); MMG remeshes a coarse quality-gated rmsh volume. `end-to-end` is the peer's
+raw wall time over rmsh's time (>1 means rmsh is faster); `net` subtracts the
+peer's measured startup.
+
+### 2-D
+
+| case | tool | ms | elems | min angle | p95 RE |
+|---|---|---:|---:|---:|---:|
+| plate_with_hole | rmsh-frontal-delaunay-2d | 21.8 | 1155 | 37.98° | 0.692 |
+| plate_with_hole | gmsh | 106.5 (net 1.4) | 1391 | 37.31° | 0.689 |
+| plate_with_hole | triangle | 30.1 (net 0.7) | 1438 | 30.09° | 0.884 |
+| l_shape | rmsh-mesh-polygon | 0.18 | 44 | 26.57° | 1.032 |
+| l_shape | gmsh | 106.4 (startup-only) | 58 | 42.73° | 0.721 |
+| l_shape | triangle | 30.2 (net 0.8) | 67 | 31.50° | 0.901 |
+
+- **plate_with_hole**: rmsh and gmsh are statistically equal (p95 0.692 vs
+  0.689, min angle 37.98° vs 37.31°). Triangle is the fastest mesher in
+  absolute terms (~0.7 ms) but produces a lower-quality mesh (30.09° / 0.884)
+  and more elements (1438). End-to-end rmsh is **4.9× faster** than gmsh and
+  **1.4× faster** than Triangle, because both pay ~29–105 ms of startup.
+- **l_shape**: gmsh has the best quality (42.73° / 0.721); Triangle is in
+  between (31.50° / 0.901); rmsh's polygon mesher emits the fewest triangles
+  (44) but has the lowest min angle (26.57°). It is a different algorithm
+  (polygon filling vs Delaunay refinement), so it has no matched peer.
+
+### 3-D polyhedral (cube, cube_remeshed)
+
+These cases use coarse boundaries (24 / 36 triangles), so their element
+counts and timings are not boundary-matched with gmsh's CAD box. TetGen gets
+the same PLC and is the fair peer; MMG remeshes a coarse quality-gated rmsh
+volume and Netgen uses the STL front end.
+
+| case | tool | ms | tets | min dih | p95 RE | sliver |
+|---|---|---:|---:|---:|---:|---:|
+| cube | rmsh-delaunay-3d (gate) | 3.6 | 24 | 54.74° | 0.707 | 0 |
+| cube | rmsh-delaunay-3d-raw | 2.5 | 94 | 22.50° | 3.161 | 0 |
+| cube | tetgen | 29.5 (net 0.3) | 192 | 46.91° | 0.754 | 0 |
+| cube | gmsh (Delaunay) | 106.0 (net 0.9) | 184 | 33.61° | 1.247 | 0 |
+| cube | gmsh-hxt | 106.0 (net 0.9) | 176 | 22.62° | 1.473 | 0 |
+| cube | mmg (remesher) | 417 | 228 | 29.42° | 1.232 | 0 |
+| cube | netgen (STL) | 30.0 | 89 | 27.90° | 1.056 | 0 |
+| cube_remeshed | rmsh-delaunay-3d (gate) | 3.6 | 36 | 35.26° | 0.866 | 0 |
+| cube_remeshed | rmsh-delaunay-3d-raw | 1.7 | 74 | 0.176° | 599.3 | 14.9% |
+| cube_remeshed | tetgen | 29.5 (net 0.3) | 240 | 7.60° | 1.065 | 0 |
+| cube_remeshed | gmsh (Delaunay) | 106.3 (net 1.2) | 184 | 33.61° | 1.247 | 0 |
+| cube_remeshed | mmg (remesher) | 414 | 181 | 33.67° | 1.227 | 0 |
+| cube_remeshed | netgen (STL) | 55.2 | 82 | 28.68° | 1.049 | 0 |
+
+- **cube**: the gate keeps the 24-tet centroid-star seed, which is both
+  coarser and better than every competitor (54.74° / 0.707). TetGen refines
+  to 192 tets at 46.91° / 0.754; MMG to 228 tets at 29.42° / 1.232; Netgen to
+  89 tets at 27.90° / 1.056. rmsh's 8× fewer tets and better p95 are partly
+  "less work"; the cube is too small (24–224 tets) for a timing verdict.
+- **cube_remeshed**: the raw Delaunay is unusable on this boundary (0.176°,
+  p95 599, 14.9% slivers); the gate returns the 36-tet seed at 35.26° /
+  0.866, which beats TetGen (7.60° / 1.065), gmsh (33.61° / 1.247), MMG
+  (33.67° / 1.227) and Netgen (28.68° / 1.049). This is the clearest quality
+  win in the matrix.
+
+#### Boundary-matched cube (`cube_h`)
+
+The fair polyhedral comparison: the boundary is remeshed at the target size
+(62 nodes / 120 faces, build 1.9 ms), matching gmsh's CAD box.
+
+| case | tool | ms | tets | min dih | p95 RE | sliver |
+|---|---|---:|---:|---:|---:|---:|
+| cube_h | rmsh-delaunay-3d (gate) | 7.3 | 174 | 7.74° | 1.121 | 0 |
+| cube_h | rmsh-delaunay-3d-raw | 1.1 | 162 | 0.23° | 10195 | 9.9% |
+| cube_h | rmsh-hxt-3d | 23.9 | 163 | 21.09° | 1.181 | 0 |
+| cube_h | tetgen | 30.1 (net 1.2) | 258 | 3.23° | 1.154 | 0 |
+| cube_h | gmsh | 107.1 (net 2.3) | 184 | 33.61° | 1.247 | 0 |
+| cube_h | gmsh-frontal | 106.6 (net 1.8) | 236 | 27.14° | 0.984 | 0 |
+| cube_h | gmsh-hxt | 106.0 (net 1.2) | 176 | 22.62° | 1.473 | 0 |
+| cube_h | mmg (remesher) | 443.4 | 246 | 22.36° | 1.134 | 0 |
+| cube_h | netgen (STL) | 29.7 | 86 | 29.97° | 1.073 | 0 |
+
+- The raw Delaunay is unusable even on the boundary-matched box (p95 10195,
+  9.9% slivers); the gate is essential. It returns 174 tets at p95 1.121 /
+  7.74°.
+- Quality: gmsh-frontal has the best p95 (0.984); Netgen is second (1.073,
+  with only 86 tets and 29.97°); rmsh is third (1.121); MMG 1.134, TetGen
+  1.154, gmsh 1.247. rmsh's min_dih (7.74°) is lower than Netgen/gmsh/MMG but
+  higher than TetGen (3.23°).
+- Speed: end-to-end rmsh 7.3 ms vs gmsh 107 ms (14.7×), TetGen 30.1 ms
+  (4.2×), Netgen 29.7 ms (4.1×), MMG 443.4 ms (61×). The peers' startup
+  dominates; per element TetGen/gmsh are ~3–9× faster.
+
+### 3-D curved (sphere, sphere_cube, sphere_band, sphere_equator)
+
+| case | tool | ms | tets | min dih | p95 RE | sliver |
+|---|---|---:|---:|---:|---:|---:|
+| sphere_cube | rmsh-delaunay-3d (gate) | 734.6 | 3457 | 6.00° | 1.238 | 0 |
+| sphere_cube | rmsh-delaunay-3d-raw | 6.7 | 622 | 0.003° | 2466 | 3.9% |
+| sphere_cube | tetgen (same PLC) | 56.0 (net 26.8) | 2314 | 2.37° | 1.350 | 0.09% |
+| sphere_cube | gmsh (exact CAD) | 105.9 (net 0.9) | 364 | 14.40° | 1.113 | 0 |
+| sphere_cube | mmg (remesher) | 1234.4 | 3618 | 19.94° | 1.136 | 0 |
+| sphere_cube | netgen (STL) | 81.3 | 128 | 45.81° | 1.339 | 0 |
+| sphere_band | rmsh-delaunay-3d (gate) | 67.9 | 900 | 7.29° | 1.263 | 0 |
+| sphere_band | tetgen (same PLC) | 31.4 (net 2.2) | 1024 | 1.51° | 1.217 | 0.68% |
+| sphere_band | mmg (remesher) | 557.2 | 2865 | 21.47° | 1.161 | 0 |
+| sphere_band | netgen (STL) | 81.0 | 142 | 48.12° | 1.361 | 0 |
+| sphere_equator | rmsh-delaunay-3d (gate) | 72.7 | 906 | 9.49° | 1.256 | 0 |
+| sphere_equator | tetgen (same PLC) | 32.8 (net 3.6) | 1083 | 1.90° | 1.271 | 0.28% |
+| sphere_equator | mmg (remesher) | 557.1 | 2914 | 15.60° | 1.153 | 0 |
+| sphere_equator | netgen (STL) | 81.2 | 187 | 20.39° | 1.284 | 0 |
+| sphere | rmsh-delaunay-3d (gate) | 2631.5 | 834 | 3.01° | 6.068 | 0.48% |
+| sphere | tetgen (same PLC) | 83.0 (net 53.8) | 4052 | 1.38° | 2.362 | 1.06% |
+| sphere | gmsh (exact CAD) | 105.7 (net 0.6) | 364 | 14.40° | 1.113 | 0 |
+| sphere | mmg (remesher) | 3111.6 | 5511 | 5.32° | 1.070 | 0.05% |
+| sphere | netgen (STL) | 234.9 | 524 | 4.65° | 4.242 | 0.38% |
+
+- **sphere_cube** is the boundary-identical quality comparison. The raw
+  Delaunay is again unusable (p95 2466); the gate selects the TetGen-style
+  candidate and produces 3457 tets at **p95 1.238 / 6.00° / 0 slivers**,
+  slightly better than TetGen's 2314 tets at **1.350 / 2.37°**. Quality is
+  competitive; speed is not: 734.6 ms vs TetGen's 26.8 ms of meshing
+  (**27× slower**, 18× per element). The gate runs both the legacy and the
+  candidate path and selects by score, so this is the cost of the quality
+  guarantee.
+- **sphere_band / sphere_equator** are the strongest curved results: 900
+  tets at p95 1.256–1.263, equal to TetGen on the same PLC (1.217–1.271).
+  gmsh's exact-CAD sphere has a lower p95 (1.113) but a coarser boundary
+  (364 tets vs 900), so that is not a like-for-like quality comparison.
+- **sphere** is the raw display tessellation (834 faces) rather than a
+  remeshed surface. The gate takes 2.6 s and still ends at p95 6.07 /
+  3.01°, while TetGen reaches 2.36 / 1.38° in 53 ms. This case isolates the
+  front-end gap: a display tessellation is a valid closed shell but not a
+  quality surface, and the volume gate cannot fully repair it.
+- **MMG** is a volume remesher, not a from-scratch mesher: its 0.4–3.1 s
+  includes building the coarse **quality-gated** rmsh volume. With the gated
+  input the curved quality is good: p95 1.07–1.18, min_dih 5.3–21.5°, and 0
+  slivers (the old raw-input rows had min_dih ~0 and 0.9–1.9% slivers). Its
+  volume error is 1.1–1.2%.
+- **Netgen** is the fastest curved row (81 ms) but its STL front end is
+  coarse at `maxh=0.4`: 128–187 tets and an **11% volume error** on the
+  remeshed sphere cases (7.8% on `sphere`). Its `maxh` is not binding on the
+  STL surface; on the cube it is reasonable (89 tets, p95 1.056).
+- **gmsh's exact CAD sphere** is the fastest path (net ~1 ms) and produces a
+  clean 364-tet mesh (p95 1.113, 14.40°), but it starts from analytic
+  geometry while rmsh starts from a 304–834-face tessellation. The boundary
+  build itself is only 2.4–7.6 ms, so the gap is in the volume fill/gate,
+  not in boundary generation.
+
+### Real multi-face CAD part (`bracket`)
+
+A unit box minus a radius-0.2 through-hole along +z: a genus-1 part with six
+planar box faces and a cylindrical wall. Target size 0.2; the boundary is
+built procedurally (64 nodes / 128 faces: an annulus on the top and bottom
+faces, the four sides, and the cylindrical wall). gmsh gets the OpenCASCADE
+`BooleanDifference(Box, Cylinder)`; TetGen / Netgen / MMG get the same closed
+shell.
+
+| tool | ms | tets | min_dih | p95 RE | sliver | volume error |
+|---|---:|---:|---:|---:|---:|---:|
+| rmsh-delaunay-3d (gate) | 327 | 96 | 4.05° | 6.836 | 16.7% | **0.37%** |
+| rmsh-delaunay-3d-raw | 286 | 235 | 0.18° | 1332 | 8.1% | 19.0% |
+| gmsh | 132.9 (net 26.8) | 736 | 13.19° | 1.215 | 0 | 1.48% |
+| gmsh-frontal | 133.3 (net 27.2) | 947 | 14.67° | 1.259 | 0 | 1.48% |
+| gmsh-hxt | 107.1 (net 0.9) | 729 | 17.20° | 1.231 | 0 | 1.48% |
+| tetgen | 81.5 (net 52.3) | 2164 | 2.15° | 1.222 | 0 | 0.37% |
+| netgen | 82.1 | 544 | 15.25° | 1.297 | 0 | 1.73% |
+| mmg | 560 | 2663 | 17.84° | 1.301 | 0 | 0.32% |
+
+- **The through-hole is now preserved.** The volume gate compares each
+  candidate's volume with the shell's enclosed volume and rejects a mesh that
+  fills the hole; the bracket's rmsh volume error is 0.37% (the polygon hole
+  vs the exact circle), matching TetGen (0.37%) and MMG (0.32%).
+- The raw Delaunay still fills the hole (19.0%) because it bypasses the gate;
+  the product path is correct.
+- The remaining bracket problem is **quality**: the gate mesh has p95 6.84
+  and 16.7% slivers (the boundary-anchored slivers the optimizer cannot
+  move). gmsh (1.215), TetGen (1.222), Netgen (1.297) and MMG (1.301) are all
+  better on this part.
+- MMG now works on the bracket (its gated rmsh input preserves the hole).
+
+### Scaling (h = 0.4/0.5 → 0.2)
+
+`--size` overrides every case's target size. The first meaningful scaling
+point is h=0.2 (`--case plate_with_hole --case sphere_cube --size 0.2
+--reps 2 --out target/bench-scale`). `sphere_cube`'s boundary grows from 564
+to 1980 faces; the plate's triangle count grows ~6×.
+
+| case | tool | h=0.4/0.5 | h=0.2 | quality at h=0.2 |
 |---|---|---:|---:|---|
-| plate_with_hole | rmsh-frontal-delaunay-2d | 21.8 ms | 1155 | min_angle 37.98°, p95 0.692 |
-| plate_with_hole | gmsh | 106 ms | 1391 | min_angle 37.31°, p95 0.689 |
-| cube | rmsh-delaunay-3d | 3.0 ms | 94 | min_dih 22.5°, p95 3.16, sliver 0 |
-| cube | rmsh-delaunay-3d-optimized | 59 ms | 90 | min_dih 30.0°, p95 2.92, sliver 0 |
-| cube | rmsh-hxt-3d | 36 ms | 89 | min_dih 30.0°, p95 2.91, sliver 0 |
-| cube | gmsh | 109 ms | 184 | min_dih 33.6°, p95 1.25, sliver 0 |
-| sphere | rmsh-delaunay-3d | 49 ms | 875 | min_dih 0.034°, p95 57.2, sliver 2.6% |
-| sphere | rmsh-hxt-3d | 60 ms | 872 | min_dih 0.034°, p95 28.1, sliver 2.5% |
-| sphere | rmsh-hxt-3d-optimized | 67 ms | 872 | min_dih 0.034°, p95 28.1, sliver 2.4% |
+| plate_with_hole | rmsh-frontal-delaunay-2d | 21.8 ms / 1155 | 317.6 ms / 6991 | 34.65° / 0.647 |
+| plate_with_hole | gmsh (net) | 1.4 ms / 1391 | 78.7 ms / 6456 | 40.56° / 0.667 |
+| plate_with_hole | triangle (net) | 0.7 ms / 1438 | 6.3 ms / 8959 | 30.00° / 0.896 |
+| sphere_cube | rmsh-delaunay-3d (gate) | 734.6 ms / 3457 | 7281.7 ms / 13448 | 1.75° / 1.192 (0.09% sliver) |
+| sphere_cube | tetgen | 56.0 ms / 2314 | 162.2 ms / 11456 | 1.59° / 1.196 |
+| sphere_cube | gmsh (net) | 0.9 ms / 364 | 28.0 ms / 2583 | 13.09° / 1.023 |
+| sphere_cube | netgen | 81.3 ms / 128 | 213.2 ms / 1383 | 21.99° / 1.133 |
+| sphere_cube | mmg | 1234.4 ms / 3618 | 7397.0 ms / 6627 | 19.28° / 1.014 |
 
-- **2-D**: rmsh Frontal-Delaunay matches gmsh's min angle and p95 radius-edge
-  on the plate-with-hole and is ~5× faster.
-- **3-D polyhedral**: the coarse benchmark surface is refined around each face
-  centre (`rmsh_algo::refine_faces`) before meshing. That removes the long
-  corner-to-corner face diagonals that anchored the sliver family: raw
-  Delaunay goes from min_dih 5.63° / p95 8.86 / 2.6% slivers to 22.5° / 3.16
-  / 0, and the optimizer lifts it to 30.0° / 2.92 / 0. gmsh, at the same
-  target size, is 33.6° / 1.25 / 0. The remaining p95 gap is about 2.3×.
-- **3-D curved**: the sphere exposes the next major gap. The kernel's display
-  tessellation is a watertight but not a quality surface mesh. The case
-  refines the boundary and then fairs it with `rmsh_algo::smooth_surface`
-  (10 rounds, lambda 0.5, projected onto the exact sphere). That improves the
-  fill roughly 2× over refine-only (min_dih 0.012°→0.034°, p95 121→57 for
-  Delaunay, 36.7→28.1 for HXT; unrefined it is ~31000), but the curved gap
-  remains. The path forward is a curvature-adaptive **surface remesher** on
-  the parametric CAD faces before the volume fill — not a local volume
-  optimization.
-- **3-D remeshed**: the root cause of the volume slivers was the Delaunay
-  **refinement pass**, not the surface: the raw centroid-star seed is
-  high-quality (refined cube 45°/1.12/0), but `refine_bad_tetrahedra` could
-  return a far worse mesh on a dense boundary. `Delaunay3D::with_quality_gate`
-  (enabled in `volume_mesh_from_surface`) keeps the seed when the refinement
-  would degrade it; the same gate now covers Frontal3D, HXT and the optimizer
-  in the benchmark. `cube_remeshed` is 28–36 tets, min_dih 35.3–54.7°,
-  p95 0.866, 0 slivers — beating gmsh's 33.6°/1.25.
-- **3-D sphere strategies**: all three mature strategies (`sphere_cube`
-  cube-sphere, `sphere_band` lat-long + pole caps, `sphere_equator`
-  hemispheres) produce closed, volume-correct surfaces (tests assert
-  `is_closed` and volume error < 8%). `Delaunay3D::with_quality_gate` now
-  also runs a **TetGen-style constrained-Delaunay candidate** (boundary
-  bisection with `rejflag=3`, Bowyer–Watson boundary-edge insertion,
-  `repairencsegs` queue, `lawsonflip3d`, `smooth_vertices`) and selects it
-  when it passes the roadmap quality gate the centroid-star mesh fails. On
-  `sphere_cube` it is selected: 3457 tets, min_dih 6.0°, p95 **1.238**,
-  0 slivers — at gmsh level, replacing the centroid-star fill's 564 tets,
-  p95 4.97. The candidate is slightly *better* than TetGen 1.6.3 on the
-  same input (68 splits, p95 1.349). `cube_remeshed` keeps the legacy mesh
-  (35.3°, p95 0.866) because the candidate's min_dih (25.2°) is worse. The
-  volume error is ~3% on the sphere, which is the input shell's chordal
-  error (any volume mesher cannot go below it at h=0.4).
+- **2-D**: rmsh scales ~14.6× in time for ~6× the triangles (2.4× per
+  element); gmsh scales ~56× in net time for ~4.6× the triangles (12× per
+  element, but still 4× faster than rmsh at h=0.2); Triangle stays near-linear
+  (9× time for 6.2× triangles) and is ~50× faster than rmsh in-process, at
+  lower quality.
+- **sphere_cube quality at h=0.2**: the candidate has `min_dih 1.748° /
+  p95 1.192 / sliver 0.089%`; the legacy has `min_dih 21.78° / p95 9.624`.
+  Both fail the hard gate (the candidate on min_dih, the legacy on p95).
+  The candidate's p95 is 8× better, so the gate's new fallback (candidate
+  p95 < ½ legacy p95 and sliver ≤ 0.1%) selects it: the h=0.2 mesh is now
+  13448 tets at p95 1.192 instead of 1980 tets at p95 9.624. The cost is
+  7.28 s (the candidate was already being run; the fallback only changes what
+  is returned). The remaining blocker is the single 1.748° sliver
+  (`nodes [801, 1019, 437, 2407]`: two input boundary nodes + one boundary
+  Steiner + one interior Steiner). Moving the boundary Steiner along its
+  facet plane only improves it to ~1.86°, so the fix needs a topology change
+  (collapse/remove the boundary Steiner) or a gate-policy decision, not just
+  `smooth_vertices`.
+- **HXT raw** fails at h=0.2 with a degenerate zero-volume tetrahedron
+  (`nodes [1027, 992, 1026, 1028]`); the gated HXT path still returns a valid
+  mesh (13448 tets, 13.2 s). This is a separate HXT-raw bug to file.
+- **TetGen** scales sub-linearly (2.9× time for 4.95× tets) and keeps p95
+  1.196, but its min_dih drops to 1.59° (0.17% slivers).
+- **gmsh** stays clean (p95 1.023, min_dih 13.09°) and its net meshing is
+  28.0 ms for 2583 tets.
+- **Netgen**'s STL front end improves at h=0.2: 1383 tets and a 2.64% volume
+  error (vs 11.1% at h=0.4), confirming the coarse h=0.4 row was a maxh
+  artifact rather than a mesher failure.
+- **MMG** with the gated input is now clean at h=0.2 (6627 tets, p95 1.014,
+  min_dih 19.28°, 0 slivers) but slow (7.4 s), because a large part of its
+  time is the gated coarse input at 0.3.
 
-`refine_faces` is exact for planar faces; `refine_faces_with` projects the
-added centre, which is what the sphere case uses. `smooth_surface` then fairs
-the refined mesh with a projection (connectivity unchanged).
-`volume_mesh_from_surface_refined` is the convenience wrapper (refine then
-fill).
+#### Boundary-matched cube scaling (`cube_h`)
 
-These numbers are the harness's purpose: they turn the earlier qualitative
-gap analysis into pinned, re-runnable evidence.
+| case | tool | h=0.4 | h=0.2 | quality at h=0.2 |
+|---|---|---:|---:|---|
+| cube_h | rmsh-delaunay-3d (gate) | 7.3 ms / 174 / 1.121 | 37.6 ms / 883 / 1.097 | 7.00° / 0% |
+| cube_h | tetgen | 30.1 ms / 258 / 1.154 | 31.1 ms / 1872 / 0.966 | 2.39° / 0% |
+| cube_h | gmsh (net) | 2.3 ms / 184 / 1.247 | 1.3 ms / 734 / 1.096 | 13.03° / 0% |
+| cube_h | netgen | 29.7 ms / 86 / 1.073 | 82.5 ms / 514 / 1.045 | 27.34° / 0% |
+| cube_h | mmg | 443.4 ms / 246 / 1.134 | 583.6 ms / 1699 / 1.098 | 19.47° / 0% |
+
+- rmsh scales **linearly** on the boundary-matched cube (5.1× elements,
+  5.2× time) and keeps p95 ~1.10 and min_dih ~7°; unlike `sphere_cube`, the
+  gate is stable at h=0.2 on this polyhedral input.
+- TetGen refines to 1872 tets at p95 0.966 (the best at h=0.2) but
+  min_dih 2.39°; its 31 ms is startup-dominated.
+- gmsh stays clean (p95 1.096, min_dih 13.03°) with ~1.3 ms of net meshing.
+- Netgen 514 tets at p95 1.045 / 27.34°.
+- **MMG no longer breaks at h=0.2**: with the quality-gated input it gives
+  1699 tets at p95 1.098 / min_dih 19.47° / 0 slivers. The old raw-input row
+  collapsed to p95 10.482 / 5.7% slivers; the gated input is why its time
+  (584 ms) is higher than the raw-input row.
+
+### Quality summary
+
+- **2-D**: equal to gmsh (p95 ratio 1.00 on plate_with_hole); Triangle is
+  lower (0.884 vs 0.692).
+- **Polyhedral 3-D**: the gate is the best in the matrix on cube_remeshed
+  (0.866 vs 1.049–1.488) and slightly better than TetGen on cube
+  (0.707 vs 0.754). On the boundary-matched cube_h it is third on p95
+  (1.121 vs gmsh-frontal 0.984, Netgen 1.073), ahead of MMG/TetGen/gmsh, but
+  its min_dih (7.74°) is lower than Netgen/gmsh/MMG.
+- **Curved 3-D**: p95 ratio vs TetGen is 1.09 on sphere_cube (rmsh better),
+  0.96 / 1.01 on sphere_band / equator (equal within 4%), and 0.39 on sphere
+  (rmsh worse). Slivers are 0 on the three remeshed sphere cases and 0 on the
+  cube cases; MMG's gated input leaves 0–0.05% slivers on the curved cases.
+- **Volume error**: 2.6–4.1% on the sphere cases for rmsh/TetGen, which is
+  the chordal error of the input shell at h=0.4; 1.1–1.2% for MMG (its
+  remesher moves boundary vertices); **7.8–11.2% for Netgen's coarse STL
+  mesh**; 1e-16 on the cube cases; 0.37% on the bracket (the polygon hole).
+
+**Correctness first: the genus-1 through-hole is now preserved.** The volume
+gate compares the candidate and legacy volumes with the shell's enclosed
+volume and rejects a mesh that fills the hole. The bracket's volume error is
+0.37% (matching TetGen and MMG); the remaining bracket problem is quality
+(p95 6.84, 16.7% slivers), not correctness.
+
+### What this means
+
+1. **Quality is no longer the blocker on the remeshed sphere cases.** The
+   gate matches or beats TetGen on sphere_cube / band / equator, and beats
+   TetGen, gmsh, MMG and Netgen on cube_remeshed.
+2. **Speed is.** On the one boundary-identical curved case with a measurable
+   peer time (sphere_cube vs TetGen), rmsh is 27× slower at equal quality;
+   the dual-run gate is the hotspot. The raw Delaunay is 6.7 ms, so the
+   candidate path (not the base algorithm) is where the time goes.
+3. **The coarse cube cases are quality-only; `cube_h` is the timing case.**
+   `cube` / `cube_remeshed` have 24–36 boundary triangles, so their per-element
+   comparisons are meaningless. `cube_h` (120 boundary faces at h) is the fair
+   polyhedral comparison: rmsh 174 tets / 1.121 / 7.3 ms, competitive with
+   gmsh-frontal and Netgen on p95, slower per element than TetGen/gmsh.
+4. **External CLI startup dominates small cases.** gmsh is ~105 ms and
+   TetGen / MMG / Netgen / Triangle ~29 ms before any meshing. End-to-end
+   ratios on the small cases therefore mostly measure process startup, not
+   meshing; the report flags them as `startup-dominated`.
+5. **The completed adapters sharpen the picture.** TetGen remains the
+   speed/quality reference on curved geometry. gmsh is the fastest CAD path
+   but its boundary is coarser than rmsh's. Triangle is fast but lower-quality
+   in 2-D. MMG is a remesher; with the gated input it no longer leaves
+   curved slivers, but it is much slower than rmsh because it includes the
+   gated input build. Netgen's STL path is fast but under-resolved at the same
+   `maxh` (11% volume error), so its row is a front-end caveat rather than a
+   quality win.
+6. **The scaling problem is specific to the curved boundary.** On the
+   boundary-matched polyhedral `cube_h`, rmsh scales linearly and stably
+   (174→883 tets, 7.3→37.6 ms, p95 1.121→1.097, min_dih 7.74→7.00°). On
+   `sphere_cube` at h=0.2 the candidate is selected by the p95 fallback
+   (p95 1.192, 13448 tets) but costs 7.3 s and carries a single 1.748°
+   boundary sliver. The next blocker is the candidate's min-dihedral behaviour
+   on the dense curved boundary, not the h=0.4 timing.
+
+### Follow-ups
+
+- **Improve the bracket's quality**: the genus-1 hole is now preserved
+  (0.37% volume error), but the gate mesh has p95 6.84 / 16.7% slivers. The
+  slivers are boundary-anchored (the flat box faces are still coarse), so the
+  next step is a finer bracket boundary or a boundary-anchored sliver repair.
+- **Fix the 1.748° boundary sliver at h=0.2** (sphere_cube, 1980-face
+  boundary, `nodes [801, 1019, 437, 2407]`): two input boundary nodes + one
+  boundary Steiner + one interior Steiner. Moving the boundary Steiner only
+  reaches ~1.86°, so the fix needs a boundary-Steiner collapse/removal (or a
+  documented gate policy that accepts byte-level boundary slivers).
+- **Fix the HXT-raw degenerate tetrahedron** at h=0.2 (zero-volume tet
+  `[1027, 992, 1026, 1028]`).
+- Profile the TetGen-style candidate on sphere_cube (refinement queue,
+  `lawsonflip3d`, `smooth_vertices`) to close the 18× per-element gap.
+- Add h=0.1 scaling points (sphere_cube, plate) once the h=0.2 candidate is
+  fixed.
+- Tune Netgen's STL front end (a finer `maxh`, or the stock GUI/CSG path) so
+  its curved mesh is comparable to the target; h=0.2 already shows 2.64%
+  volume error, so a calibrated maxh is the cheap fix.
+- The gated MMG input fixed the curved slivers and the h=0.2 collapse;
+  optionally use a boundary-matched input or `mmg2d` for 2-D to make the
+  remesher row independent of the coarse rmsh mesh.
+- Add fTetWild if a Windows build becomes available; it publishes no Windows
+  release and needs CGAL/Eigen to build.
 
 ## Notes
 
 - Performance numbers are only meaningful in release builds; the harness
   warns in debug.
-- The adapters for TetGen / MMG / Netgen are implemented against their
-  documented formats but are not verified here (those tools are not installed
-  in the development environment). Add them to `PATH` or set the matching env
-  var to use them.
+- Verified adapters: gmsh 4.14.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608
+  (`nglib` batch driver), Triangle (2005 source, 32-bit build).
+- TetGen's reference binary is `target/scratch/tgbuild/tetgen_ref`; copy it to
+  a `tetgen.exe` and set `TETGEN_EXE`. Netgen's driver needs `nglib.dll` and
+  `ngcore.dll` next to it.
 - Per ROADMAP §4, builds on this machine use
   `CARGO_TARGET_DIR=D:/tmp/rmsh-target`.

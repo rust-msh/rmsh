@@ -1,15 +1,17 @@
 //! The TetGen adapter.
 //!
-//! Writes the closed surface as a TetGen PLC (`.node` + `.face`), runs
-//! `tetgen -pq1.414 -o2`, and parses the `.1.node` / `.1.ele` output.
+//! Writes the case's closed surface as a TetGen PLC (`.poly`), runs
+//! `tetgen -pq1.414 -o1 -a<max volume> <stem>.poly`, and parses the
+//! `.1.node` / `.1.ele` output.
 //!
-//! TetGen is not installed in the development environment; this adapter is
-//! implemented against the documented PLC format and marked unverified.
+//! Verified against TetGen 1.6.3 (the reference build in
+//! `target/scratch/tgbuild/tetgen_ref`); point `TETGEN_EXE` at it (or any
+//! `tetgen` on `PATH`) to include the column.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
@@ -44,22 +46,22 @@ impl ToolAdapter for Tetgen {
         &self,
         bin: &ToolBinary,
         case: &Case,
+        surface: Option<&Mesh>,
         timeout: Duration,
         workdir: &Path,
     ) -> Result<AdapterOutput, AdapterError> {
-        let surface = case
-            .surface()
-            .ok_or_else(|| AdapterError::new("case has no 3-D surface"))?;
+        let surface = surface.ok_or_else(|| AdapterError::new("case has no 3-D surface"))?;
         let stem = workdir.join(format!("tetgen_{}", case.id.as_str()));
-        write_plc(&stem, &surface)?;
+        let poly = write_poly(&stem, surface)?;
 
-        // A target maximum tetra volume roughly matching the element size.
+        // A target maximum tetra volume matching a regular tetrahedron of
+        // edge `case.size` (h^3 / (6 sqrt 2) ~ 0.1179 h^3).
         let max_volume = case.size.powi(3) * 0.12;
         let mut cmd = Command::new(&bin.path);
         cmd.arg("-pq1.414")
-            .arg("-o2")
+            .arg("-o1")
             .arg(format!("-a{max_volume:.17}"))
-            .arg(&stem);
+            .arg(&poly);
         let output = run_command(cmd, timeout)?;
         if !output.status.success() {
             return Err(AdapterError::new(format!(
@@ -70,16 +72,42 @@ impl ToolAdapter for Tetgen {
         }
         let node_path = stem.with_extension("1.node");
         let ele_path = stem.with_extension("1.ele");
+        if !ele_path.is_file() {
+            return Err(AdapterError::new(format!(
+                "tetgen produced no tetrahedra for {}: {}",
+                case.id.as_str(),
+                String::from_utf8_lossy(&output.stdout).trim()
+            )));
+        }
         let mesh = load_tetgen(&node_path, &ele_path)?;
         Ok(AdapterOutput {
             mesh,
-            notes: vec![format!("tetgen {}", bin.version), "unverified adapter".into()],
+            notes: vec![
+                format!("tetgen {}", bin.version),
+                "input: closed surface as PLC (same mesh rmsh fills)".into(),
+            ],
         })
+    }
+
+    fn startup(&self, bin: &ToolBinary, timeout: Duration, _workdir: &Path) -> Option<f64> {
+        let mut best = f64::INFINITY;
+        for _ in 0..3 {
+            let mut cmd = Command::new(&bin.path);
+            cmd.arg("-h");
+            let start = Instant::now();
+            run_command(cmd, timeout).ok()?;
+            best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        best.is_finite().then_some(best)
     }
 }
 
-/// Write `surface` as a TetGen PLC pair (`<stem>.node`, `<stem>.face`).
-pub fn write_plc(stem: &Path, surface: &Mesh) -> Result<(), AdapterError> {
+/// Write `surface` as a TetGen PLC (`.poly`) and return the path.
+///
+/// The `.poly` format is required: TetGen only reads `.node` + `.face` when
+/// the input file itself is a `.node` (or when the `.poly` claims zero
+/// points), so a standalone `.face` pair is silently ignored.
+pub fn write_poly(stem: &Path, surface: &Mesh) -> Result<PathBuf, AdapterError> {
     let mut nodes: Vec<(&u64, &Node)> = surface.nodes.iter().collect();
     nodes.sort_by_key(|(id, _)| **id);
     let index: BTreeMap<u64, usize> = nodes
@@ -87,20 +115,6 @@ pub fn write_plc(stem: &Path, surface: &Mesh) -> Result<(), AdapterError> {
         .enumerate()
         .map(|(i, (id, _))| (**id, i + 1))
         .collect();
-
-    let node_path = stem.with_extension("node");
-    let mut node_text = format!("{} 3 0 0\n", nodes.len());
-    for (i, (_, node)) in nodes.iter().enumerate() {
-        node_text.push_str(&format!(
-            "{} {:.17} {:.17} {:.17}\n",
-            i + 1,
-            node.position.x,
-            node.position.y,
-            node.position.z
-        ));
-    }
-    std::fs::write(&node_path, node_text)
-        .map_err(|e| AdapterError::new(format!("write {}: {e}", node_path.display())))?;
 
     let mut faces: Vec<[u64; 3]> = Vec::new();
     for element in &surface.elements {
@@ -119,16 +133,31 @@ pub fn write_plc(stem: &Path, surface: &Mesh) -> Result<(), AdapterError> {
             _ => {}
         }
     }
-    let face_path = stem.with_extension("face");
-    let mut face_text = format!("{} 0\n", faces.len());
-    for (i, face) in faces.iter().enumerate() {
+
+    let path = stem.with_extension("poly");
+    let mut text = format!("{} 3 0 0\n", nodes.len());
+    for (i, (_, node)) in nodes.iter().enumerate() {
+        text.push_str(&format!(
+            "{} {:.17} {:.17} {:.17}\n",
+            i + 1,
+            node.position.x,
+            node.position.y,
+            node.position.z
+        ));
+    }
+    // Facets: every facet is one polygon, no holes, boundary marker 0.
+    text.push_str(&format!("{} 1\n", faces.len()));
+    for face in &faces {
         let a = index[&face[0]];
         let b = index[&face[1]];
         let c = index[&face[2]];
-        face_text.push_str(&format!("{} 3 {a} {b} {c}\n", i + 1));
+        text.push_str(&format!("1 0 0\n3 {a} {b} {c}\n"));
     }
-    std::fs::write(&face_path, face_text)
-        .map_err(|e| AdapterError::new(format!("write {}: {e}", face_path.display())))
+    // Holes, then regions (both empty).
+    text.push_str("0\n");
+    std::fs::write(&path, text)
+        .map_err(|e| AdapterError::new(format!("write {}: {e}", path.display())))?;
+    Ok(path)
 }
 
 /// Parse TetGen's `.node` / `.ele` output into an `rmsh_model::Mesh`.
@@ -221,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn plc_writer_round_trips_through_the_parser() {
+    fn poly_writer_emits_a_readable_plc() {
         let mut surface = Mesh::new();
         surface.add_node(Node::new(10, 0.0, 0.0, 0.0));
         surface.add_node(Node::new(20, 1.0, 0.0, 0.0));
@@ -233,26 +262,31 @@ mod tests {
             vec![10, 20, 30],
         ));
         let stem = temp_stem("roundtrip");
-        write_plc(&stem, &surface).unwrap();
+        let path = write_poly(&stem, &surface).unwrap();
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("poly"));
 
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "4 3 0 0");
+        assert_eq!(lines[1], "1 0.00000000000000000 0.00000000000000000 0.00000000000000000");
+        // One facet: header, then the single polygon, then the empty hole list.
+        assert_eq!(lines[5], "1 1");
+        assert_eq!(lines[6], "1 0 0");
+        assert_eq!(lines[7], "3 1 2 3");
+        assert_eq!(lines[8], "0");
+    }
+
+    #[test]
+    fn node_and_element_parser_read_a_linear_mesh() {
+        let stem = temp_stem("parse");
         let node = stem.with_extension("node");
-        let face = stem.with_extension("face");
-        let node_text = std::fs::read_to_string(&node).unwrap();
-        let face_text = std::fs::read_to_string(&face).unwrap();
-        assert!(node_text.starts_with("4 3 0 0"));
-        assert!(face_text.starts_with("1 0"));
-        assert!(face_text.contains("1 3 1 2 3"));
-
-        // Feed the PLC back through the element parser (as a .1.ele would).
         let ele = stem.with_extension("ele");
-        std::fs::write(
-            &ele,
-            "1 4 0\n1 1 2 3 4\n",
-        )
-        .unwrap();
+        std::fs::write(&node, "4 3 0 0\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 0 0 1\n").unwrap();
+        std::fs::write(&ele, "1 4 0\n1 1 2 3 4\n").unwrap();
         let mesh = load_tetgen(&node, &ele).unwrap();
         assert_eq!(mesh.nodes.len(), 4);
         assert_eq!(mesh.elements.len(), 1);
         assert_eq!(mesh.elements[0].etype, ElementType::Tetrahedron4);
+        assert_eq!(mesh.elements[0].node_ids, vec![1, 2, 3, 4]);
     }
 }

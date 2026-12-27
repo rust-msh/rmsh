@@ -8,6 +8,7 @@ pub mod report;
 pub mod runner;
 pub mod tools;
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,15 +31,43 @@ pub fn run(args: BenchArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
 fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
     for filter in &args.cases {
         if filter != "all" && case::CaseId::parse(filter).is_none() {
+            let known: Vec<&str> = case::CaseId::ALL.iter().map(|id| id.as_str()).collect();
             return Err(format!(
-                "unknown case {filter:?} (known: plate_with_hole, l_shape, cube)"
+                "unknown case {filter:?} (known: {})",
+                known.join(", ")
             ));
         }
     }
-    let cases: Vec<Case> = case::all()
+    let mut cases: Vec<Case> = case::all();
+    if let Some(size) = args.size {
+        if !(size > 0.0) {
+            return Err("--size must be positive".to_string());
+        }
+        for case in &mut cases {
+            case.size = size;
+        }
+    }
+    let cases: Vec<Case> = cases
         .into_iter()
         .filter(|c| case_selected(c, &args.cases))
         .collect();
+
+    // Build each case's closed boundary once, outside the timed regions, so
+    // the reported times measure meshing only. The build cost and resolution
+    // are reported separately in the case table.
+    let mut surfaces: BTreeMap<case::CaseId, Option<rmsh_model::Mesh>> = BTreeMap::new();
+    let mut boundary_build_ms: BTreeMap<case::CaseId, f64> = BTreeMap::new();
+    for case in &cases {
+        let (surface, build_ms) = if case.dim == 3 {
+            let start = Instant::now();
+            let surface = case.surface();
+            (surface, start.elapsed().as_secs_f64() * 1000.0)
+        } else {
+            (None, 0.0)
+        };
+        surfaces.insert(case.id, surface);
+        boundary_build_ms.insert(case.id, build_ms);
+    }
 
     let mut discovered: Vec<(Box<dyn tools::ToolAdapter>, tools::ToolBinary)> = Vec::new();
     for adapter in tools::all() {
@@ -53,13 +82,19 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
         "rmsh-delaunay-3d",
         "rmsh-frontal-3d",
         "rmsh-hxt-3d",
+        "rmsh-delaunay-3d-raw",
+        "rmsh-frontal-3d-raw",
+        "rmsh-hxt-3d-raw",
         "rmsh-delaunay-3d-optimized",
         "rmsh-frontal-3d-optimized",
         "rmsh-hxt-3d-optimized",
         "gmsh",
+        "gmsh-frontal",
+        "gmsh-hxt",
         "tetgen",
         "mmg",
         "netgen",
+        "triangle",
     ];
     for filter in &args.tools {
         if filter == "all" || filter == "rmsh" {
@@ -86,7 +121,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
         for (adapter, bin) in &discovered {
             writeln!(
                 out,
-                "  {:<8} {}  {}",
+                "  {:<14} {}  {}",
                 adapter.id(),
                 bin.version,
                 bin.path.display()
@@ -95,12 +130,17 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
         }
         for adapter in tools::all() {
             if !discovered.iter().any(|(d, _)| d.id() == adapter.id()) {
-                writeln!(out, "  {:<8} (not found)", adapter.id())
+                writeln!(out, "  {:<14} (not found)", adapter.id())
                     .map_err(|e| e.to_string())?;
             }
         }
         return Ok(EXIT_OK);
     }
+
+    // The fixed startup cost is a property of the executable, not the
+    // adapter variant, so probe each distinct binary once. Done after
+    // `--list` so listing stays cheap.
+    let startup_ms = measure_startup(&discovered, args.timeout_secs);
 
     let mut rows: Vec<report::RunRow> = Vec::new();
     let mut ok_metrics: Vec<(String, RunMetrics)> = Vec::new();
@@ -114,10 +154,11 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
             if args.verbose {
                 let _ = writeln!(out, "run {key}");
             }
-            match runner::run_rmsh(algo, case, args.reps) {
+            let surface = surfaces.get(&case.id).and_then(|s| s.as_ref());
+            match runner::run_rmsh(algo, case, surface, args.reps) {
                 Ok(m) => {
                     ok_metrics.push((key, m.clone()));
-                    rows.push(ok_row(case, algo.id(), m, Vec::new()));
+                    rows.push(ok_row(case, algo.id(), m, Vec::new(), None));
                 }
                 Err(e) => rows.push(error_row(case, algo.id(), e)),
             }
@@ -142,6 +183,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
                         "case has no CAD description for external tools".to_string(),
                     ),
                     metrics: None,
+                    startup_ms: None,
                     notes: Vec::new(),
                 });
                 continue;
@@ -155,10 +197,12 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
             if args.verbose {
                 let _ = writeln!(out, "run {key} ({})", bin.version);
             }
-            match run_external(adapter.as_ref(), bin, case, &args, &workdir) {
+            let surface = surfaces.get(&case.id).and_then(|s| s.as_ref());
+            match run_external(adapter.as_ref(), bin, case, surface, &args, &workdir) {
                 Ok((m, notes)) => {
                     ok_metrics.push((key.clone(), m.clone()));
-                    rows.push(ok_row(case, adapter.id(), m, notes));
+                    let startup = startup_ms.get(adapter.id()).copied();
+                    rows.push(ok_row(case, adapter.id(), m, notes, startup));
                 }
                 Err(e) => rows.push(error_row(case, adapter.id(), e)),
             }
@@ -184,6 +228,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
             status: "skipped".into(),
             detail: Some("not installed".into()),
             metrics: None,
+            startup_ms: None,
             notes: Vec::new(),
         });
     }
@@ -203,15 +248,22 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
             args.timeout_secs,
             args.time_tol,
             args.quality_tol,
+            &startup_ms,
         ),
         cases: cases
             .iter()
-            .map(|c| report::CaseRow {
-                id: c.id.as_str().to_string(),
-                dim: c.dim,
-                size: c.size,
-                expected_label: c.expected.label().to_string(),
-                expected: c.expected_value(),
+            .map(|c| {
+                let boundary = surfaces.get(&c.id).and_then(|s| s.as_ref());
+                report::CaseRow {
+                    id: c.id.as_str().to_string(),
+                    dim: c.dim,
+                    size: c.size,
+                    expected_label: c.expected.label().to_string(),
+                    expected: c.expected_value(),
+                    boundary_nodes: boundary.map(|s| s.nodes.len()),
+                    boundary_elements: boundary.map(|s| s.elements.len()),
+                    boundary_build_ms: boundary_build_ms.get(&c.id).copied().unwrap_or(0.0),
+                }
             })
             .collect(),
         runs: rows,
@@ -257,6 +309,7 @@ fn run_external(
     adapter: &dyn tools::ToolAdapter,
     bin: &tools::ToolBinary,
     case: &Case,
+    surface: Option<&rmsh_model::Mesh>,
     args: &BenchArgs,
     workdir: &Path,
 ) -> Result<(RunMetrics, Vec<String>), String> {
@@ -266,7 +319,13 @@ fn run_external(
     for _ in 0..n {
         let start = Instant::now();
         let output = adapter
-            .run(bin, case, Duration::from_secs(args.timeout_secs), workdir)
+            .run(
+                bin,
+                case,
+                surface,
+                Duration::from_secs(args.timeout_secs),
+                workdir,
+            )
             .map_err(|e| e.to_string())?;
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         last = Some(output);
@@ -305,7 +364,44 @@ fn workdir_for(key: &str) -> PathBuf {
     std::env::temp_dir().join(format!("rmsh-bench-{}-{safe}", std::process::id()))
 }
 
-fn ok_row(case: &Case, tool: &str, m: RunMetrics, notes: Vec<String>) -> report::RunRow {
+fn measure_startup(
+    discovered: &[(Box<dyn tools::ToolAdapter>, tools::ToolBinary)],
+    timeout_secs: u64,
+) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    let mut probed: BTreeMap<PathBuf, f64> = BTreeMap::new();
+    let dir = std::env::temp_dir().join(format!("rmsh-bench-startup-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    for (adapter, bin) in discovered {
+        let value = match probed.get(&bin.path) {
+            Some(value) => Some(*value),
+            None => {
+                let value = adapter.startup(
+                    bin,
+                    Duration::from_secs(timeout_secs.max(1)),
+                    &dir,
+                );
+                if let Some(value) = value {
+                    probed.insert(bin.path.clone(), value);
+                }
+                value
+            }
+        };
+        if let Some(value) = value {
+            out.insert(adapter.id().to_string(), value);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn ok_row(
+    case: &Case,
+    tool: &str,
+    m: RunMetrics,
+    notes: Vec<String>,
+    startup_ms: Option<f64>,
+) -> report::RunRow {
     report::RunRow {
         case: case.id.as_str().to_string(),
         tool: tool.to_string(),
@@ -313,6 +409,7 @@ fn ok_row(case: &Case, tool: &str, m: RunMetrics, notes: Vec<String>) -> report:
         status: "ok".to_string(),
         detail: None,
         metrics: Some(m),
+        startup_ms,
         notes,
     }
 }
@@ -325,6 +422,7 @@ fn error_row(case: &Case, tool: &str, detail: String) -> report::RunRow {
         status: "error".to_string(),
         detail: Some(detail),
         metrics: None,
+        startup_ms: None,
         notes: Vec::new(),
     }
 }

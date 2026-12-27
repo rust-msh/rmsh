@@ -9,6 +9,7 @@ pub mod gmsh;
 pub mod mmg;
 pub mod netgen;
 pub mod tetgen;
+pub mod triangle;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -61,22 +62,38 @@ pub trait ToolAdapter: Send + Sync {
     /// Discover the executable, or `None` when it is not installed.
     fn discover(&self) -> Option<ToolBinary>;
     /// Run the tool on `case` and return the parsed mesh.
+    ///
+    /// `surface` is the prebuilt closed boundary for 3-D cases (the same
+    /// input rmsh fills). Adapters that take CAD ignore it.
     fn run(
         &self,
         bin: &ToolBinary,
         case: &Case,
+        surface: Option<&Mesh>,
         timeout: Duration,
         workdir: &Path,
     ) -> Result<AdapterOutput, AdapterError>;
+
+    /// The tool's fixed process/startup cost, in milliseconds, measured on a
+    /// trivial invocation. `None` when the adapter cannot probe it safely
+    /// (for example a tool that opens a GUI). The harness subtracts this
+    /// from the reported wall time to expose the meshing cost itself.
+    fn startup(&self, bin: &ToolBinary, timeout: Duration, workdir: &Path) -> Option<f64> {
+        let _ = (bin, timeout, workdir);
+        None
+    }
 }
 
 /// Every adapter the harness knows about.
 pub fn all() -> Vec<Box<dyn ToolAdapter>> {
     vec![
         Box::new(gmsh::Gmsh),
+        Box::new(gmsh::GmshFrontal),
+        Box::new(gmsh::GmshHxt),
         Box::new(tetgen::Tetgen),
         Box::new(mmg::Mmg),
         Box::new(netgen::Netgen),
+        Box::new(triangle::Triangle),
     ]
 }
 
