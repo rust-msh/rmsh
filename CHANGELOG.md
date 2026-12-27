@@ -25,6 +25,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dependencies now declare the version `cargo publish` records.
 - The workspace is rustfmt-clean; `cargo fmt --all` is enforced by CI.
 
+### Fixed
+
+- Upgraded `pyo3` from 0.23.5 to 0.29, clearing the two advisories CI's
+  `cargo audit` reported: RUSTSEC-2025-0020 (`PyString::from_object` buffer
+  overflow) and RUSTSEC-2026-0177 (missing `Sync` bound on
+  `PyCFunction::new_closure`).
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

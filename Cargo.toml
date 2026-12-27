@@ -39,7 +39,7 @@ rmsh-algo = { path = "crates/algo", version = "0.1.0" }
 # a consumer opts into a CAD kernel by depending on an integration crate.
 rmsh-springrep = { path = "crates/springrep", version = "0.1.0" }
 rayon = "1.10"
-pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39", "generate-import-lib"] }
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py39", "generate-import-lib"] }
 
 # Kernel integrations. springrep is the default integration shipped with this
 # workspace; other kernels can be integrated the same way behind the
