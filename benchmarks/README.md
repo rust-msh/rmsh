@@ -142,13 +142,18 @@ comparison is not apples-to-apples).
 - **3-D sphere strategies**: all three mature strategies (`sphere_cube`
   cube-sphere, `sphere_band` lat-long + pole caps, `sphere_equator`
   hemispheres) produce closed, volume-correct surfaces (tests assert
-  `is_closed` and volume error < 8%). With the gated meshers,
-  `sphere_cube` is 564 tets, min_dih 24.1°, p95 4.97, 0 slivers across
-  Delaunay/Frontal/HXT. The remaining p95 gap (4.97 vs gmsh 1.25) is
-  **structural for the centroid-star fill**: refining the seed makes p95
-  worse (h=0.4: 4.97; 0.2: 9.62; 0.1: 18.77), and the optimizer cannot fix
-  boundary-frozen fan tets. Closing it needs a proper Delaunay refinement /
-  sliver exudation, which is the next major project.
+  `is_closed` and volume error < 8%). `Delaunay3D::with_quality_gate` now
+  also runs a **TetGen-style constrained-Delaunay candidate** (boundary
+  bisection with `rejflag=3`, Bowyer–Watson boundary-edge insertion,
+  `repairencsegs` queue, `lawsonflip3d`, `smooth_vertices`) and selects it
+  when it passes the roadmap quality gate the centroid-star mesh fails. On
+  `sphere_cube` it is selected: 3457 tets, min_dih 6.0°, p95 **1.238**,
+  0 slivers — at gmsh level, replacing the centroid-star fill's 564 tets,
+  p95 4.97. The candidate is slightly *better* than TetGen 1.6.3 on the
+  same input (68 splits, p95 1.349). `cube_remeshed` keeps the legacy mesh
+  (35.3°, p95 0.866) because the candidate's min_dih (25.2°) is worse. The
+  volume error is ~3% on the sphere, which is the input shell's chordal
+  error (any volume mesher cannot go below it at h=0.4).
 
 `refine_faces` is exact for planar faces; `refine_faces_with` projects the
 added centre, which is what the sphere case uses. `smooth_surface` then fairs

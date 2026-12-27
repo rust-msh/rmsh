@@ -134,6 +134,8 @@ legacy 的 `best` 计算（`quality_score(refined) < quality_score(seed)`）**�
 
 → **两条验收都满足**：sphere_cube p95 1.238 ≤1.25、sliver 0；cube_remeshed min_dih 35.264 ≥35、p95 0.866 ≤0.87，不回退。`cargo test --workspace` 全绿。代价：gate 打开时多跑一次新网格器（sphere_cube ~3.8 s，含 dual-run）。
 
+正式 bench（`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`，报告 `target/bench/bench-report.md`）确认：`rmsh-delaunay-3d` = 3457 tets、min_dih 6.003、p95 1.238、sliver 0.0000；`cube_remeshed` = 36 tets、min_dih 35.264、p95 0.866、sliver 0（体积误差 2.2e-16）。`benchmarks/README.md` 已更新。
+
 另外第九轮给 `try_insert_boundary` 加了“从被切 facet 的相邻四面体开始 locate”的 hint（对精确落在边界面的插入更稳），并把 ENCSUBFACE 细化点的尝试记录在案：精确 `locate` 对“浮点重心略偏出 facet 平面”的点返回 Outside，所以 `split_subface` 的细化插入在 carve 后不可用；本语料 `rej_fac=0`（ENCSUBFACE 从不触发），该分支目前等价于用恢复期的点。要真正启用需给 `locate` 加容差或对偶/精确共面点。
 
 ## 3. 下一步
