@@ -398,6 +398,11 @@ MMG get the same closed shell.
   The worst radius-edge tets are **all boundary nodes** (4/4 Boundary), so
   the p95 is boundary-limited: the next step is a boundary smoothing/quality
   pass, not a volume-side optimization.
+- **The bracket is a fixed-h case**: its angular count is clamped at 16, and
+  the TetGen-style candidate's refinement is boundary-driven (it ignores
+  `MeshParams::element_size`), so `--size 0.1` produces the same 288 tets /
+  p95 3.699 as h=0.2. The bracket is not a scaling case; the scaling study
+  uses the cases whose boundary is generated from the target size.
 - MMG works on the bracket (its gated rmsh input preserves the hole).
 
 ### Scaling (h = 0.4/0.5 → 0.2)
