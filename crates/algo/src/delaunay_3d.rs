@@ -147,7 +147,8 @@ impl Mesher3D for Delaunay3D {
             surface,
             &crate::delaunay_refine::RefineParams::default(),
         ) {
-            if candidate_is_better(&candidate, &legacy_best) {
+            let surface_volume = crate::volume::surface_volume(surface);
+            if candidate_is_better(&candidate, &legacy_best, surface_volume) {
                 return Ok(candidate);
             }
         }
@@ -157,15 +158,67 @@ impl Mesher3D for Delaunay3D {
 
 /// Whether the TetGen-style candidate should replace the legacy gated mesh:
 /// a candidate that satisfies the roadmap quality gate beats one that does
-/// not; when both do (or both do not), the higher quality score wins.
-fn candidate_is_better(candidate: &Mesh, legacy: &Mesh) -> bool {
+/// not; when both do, the higher quality score wins. When both fail, a
+/// candidate with a dramatically better p95 (and sliver fraction within the
+/// gate's 0.1%) beats the legacy, so a single boundary-anchored sliver does
+/// not force a much worse fallback.
+fn candidate_is_better(candidate: &Mesh, legacy: &Mesh, surface_volume: f64) -> bool {
+    // Volume consistency first: a mesh that fills a through-hole (a genus-1
+    // shell) is invalid regardless of its quality score. The centroid-star
+    // seed has no notion of an inner boundary loop.
+    let (candidate_vol_err, legacy_vol_err) = if surface_volume > 1.0e-12 {
+        let error = |mesh: &Mesh| {
+            (crate::volume::mesh_volume(mesh) - surface_volume).abs() / surface_volume
+        };
+        (error(candidate), error(legacy))
+    } else {
+        (0.0, 0.0)
+    };
+    if candidate_vol_err + 1.0e-3 < legacy_vol_err {
+        return true;
+    }
+    if legacy_vol_err + 1.0e-3 < candidate_vol_err {
+        return false;
+    }
     let gate = crate::corpus::QualityGate::roadmap_hard_gate();
     let candidate_stats = crate::corpus::tet_quality_stats(candidate);
     let legacy_stats = crate::corpus::tet_quality_stats(legacy);
     let candidate_ok = gate.violations(&candidate_stats).is_empty();
     let legacy_ok = gate.violations(&legacy_stats).is_empty();
+    if std::env::var_os("RMSH_DEBUG_GATE").is_some() {
+        eprintln!(
+            "gate: candidate [min_dih {:.3}, p95 {:.3}, sliver {:.5}, vol_err {:.5}] ok={} | \
+             legacy [min_dih {:.3}, p95 {:.3}, sliver {:.5}, vol_err {:.5}] ok={} | \
+             scores {:.3} vs {:.3}",
+            candidate_stats.min_dihedral_deg,
+            candidate_stats.p95_radius_edge,
+            candidate_stats.sliver_fraction,
+            candidate_vol_err,
+            candidate_ok,
+            legacy_stats.min_dihedral_deg,
+            legacy_stats.p95_radius_edge,
+            legacy_stats.sliver_fraction,
+            legacy_vol_err,
+            legacy_ok,
+            quality_score(candidate),
+            quality_score(legacy),
+        );
+    }
     if candidate_ok != legacy_ok {
         return candidate_ok;
+    }
+    if candidate_ok {
+        return quality_score(candidate) > quality_score(legacy);
+    }
+    // Both fail the hard gate. A single boundary-anchored sliver can leave the
+    // candidate at min_dih ~1.7° while the legacy mesh is far worse in p95
+    // (e.g. 9.6 on the h=0.2 sphere_cube). Prefer the candidate when its p95
+    // is dramatically better and its sliver fraction is within the gate's
+    // 0.1%; otherwise keep the score comparison.
+    if candidate_stats.p95_radius_edge * 2.0 < legacy_stats.p95_radius_edge
+        && candidate_stats.sliver_fraction <= 1.0e-3
+    {
+        return true;
     }
     quality_score(candidate) > quality_score(legacy)
 }
