@@ -388,6 +388,11 @@ MMG get the same closed shell.
   2 z layers, the gate mesh has 0 slivers and p95 3.699 (down from 16.7% /
   6.836 with the coarse boundary). The raw Delaunay still fills the hole
   (19.0%) because it bypasses the gate.
+- **Finer boundaries are not a free win**: a 3×3 boundary lowers p95 to 2.88
+  but reintroduces slivers (0.44%, min_dih 0.79°) and 5× the tets; a 2×3
+  boundary carves cleanly (10.7°, 0 slivers) but the refinement then explodes
+  to 3704 tets and min_dih 0.97°. The 2×2 boundary is the stable choice; the
+  remaining p95 gap is in the refinement, not the boundary.
 - The remaining bracket gap is p95: gmsh (1.215), TetGen (1.206), Netgen
   (1.292) and MMG (1.192) are still better; rmsh's 3.699 is the next target.
 - MMG works on the bracket (its gated rmsh input preserves the hole).
@@ -428,9 +433,10 @@ to 1980 faces; the plate's triangle count grows ~6×.
   facet plane only improves it to ~1.86°, so the fix needs a topology change
   (collapse/remove the boundary Steiner) or a gate-policy decision, not just
   `smooth_vertices`.
-- **HXT raw** fails at h=0.2 with a degenerate zero-volume tetrahedron
-  (`nodes [1027, 992, 1026, 1028]`); the gated HXT path still returns a valid
-  mesh (13448 tets, 13.2 s). This is a separate HXT-raw bug to file.
+- **HXT raw** used to fail at h=0.2 on a zero-volume tetrahedron in the raw
+  Delaunay base. The mesher now falls back to the unoptimized base when the
+  optimizer rejects it, so the row is valid (2042 tets, p95 10.1) instead of
+  an error; the underlying raw-Delaunay degeneracy remains.
 - **TetGen** scales sub-linearly (2.9× time for 4.95× tets) and keeps p95
   1.196, but its min_dih drops to 1.59° (0.17% slivers).
 - **gmsh** stays clean (p95 1.023, min_dih 13.09°) and its net meshing is
@@ -533,8 +539,9 @@ volume and rejects a mesh that fills the hole. The bracket's volume error is
   boundary Steiner + one interior Steiner. Moving the boundary Steiner only
   reaches ~1.86°, so the fix needs a boundary-Steiner collapse/removal (or a
   documented gate policy that accepts byte-level boundary slivers).
-- **Fix the HXT-raw degenerate tetrahedron** at h=0.2 (zero-volume tet
-  `[1027, 992, 1026, 1028]`).
+- **Remove the HXT-raw degenerate tetrahedron** at h=0.2 (zero-volume tet
+  `[1027, 992, 1026, 1028]`): the raw HXT now falls back to the base, but the
+  raw Delaunay that produces the degenerate tet should be fixed upstream.
 - Profile the TetGen-style candidate on sphere_cube (refinement queue,
   `lawsonflip3d`, `smooth_vertices`) to close the 18× per-element gap.
 - Add h=0.1 scaling points (sphere_cube, plate) once the h=0.2 candidate is
