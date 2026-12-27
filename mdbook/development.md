@@ -95,7 +95,7 @@ mdbook serve
 mdbook build
 ```
 
-源文件在 `mdbook/`，`book.toml` 在仓库根目录。CI 在 PR 上只构建，不部署；main 推送才部署到 Pages。首次启用需要把仓库 Settings → Pages → Build and deployment → Source 设为 **GitHub Actions**。
+源文件在 `mdbook/`，`book.toml` 在仓库根目录。CI 在 PR 上只构建，不部署；main 推送时先构建。首次启用需要把仓库 Settings → Pages → Build and deployment → Source 设为 **GitHub Actions**，然后新建 Actions variable `PAGES_ENABLED=true`（Settings → Secrets and variables → Actions → Variables）；`docs.yml` 的 deploy job 只在变量为 `true` 时执行。GITHUB_TOKEN 不能自行创建 Pages 站点，所以这一步需要仓库管理员手动完成。
 
 ## 变更记录
 

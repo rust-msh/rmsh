@@ -20,18 +20,13 @@ permissions:
   id-token: write
 
 jobs:
+  # Build on every push/PR touching the book. This validates the mdBook
+  # sources without requiring the repository to have Pages enabled.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/configure-pages@v5
-        with:
-          # First run creates the Pages site with the GitHub Actions build
-          # source; later runs are a no-op. Requires the repo-level
-          # `pages: write` permission this workflow declares.
-          enablement: true
 
       - uses: peaceiris/actions-mdbook@v2
         with:
@@ -43,9 +38,13 @@ jobs:
         with:
           path: target/mdbook
 
+  # Deployment is opt-in: enable the site in Settings -> Pages (Source:
+  # GitHub Actions) and set the repository variable PAGES_ENABLED=true.
+  # The variable keeps CI green on repositories where Pages is not enabled
+  # yet; GITHUB_TOKEN cannot create the Pages site itself.
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.PAGES_ENABLED == 'true'
     needs: build
     runs-on: ubuntu-latest
     environment:
