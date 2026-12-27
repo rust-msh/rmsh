@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+repository.workspace = true
+readme = "../../readme.md"
+description = "Python bindings for the rmsh mesh toolkit"
+keywords = ["mesh", "cad", "python", "meshing"]
+categories = ["api-bindings", "science::geo"]
+# Shipped as the `rmsh` wheel on PyPI (maturin), not as a crates.io crate.
+publish = false
 
 [lib]
 name = "rmsh_py"

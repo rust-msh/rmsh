@@ -25,16 +25,19 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.85"
+authors = ["The rmsh contributors"]
+repository = "https://github.com/rust-msh/rmsh"
 
 [workspace.dependencies]
-# Internal crates
-rmsh-model = { path = "crates/model" }
-rmsh-geo = { path = "crates/geo" }
-rmsh-io = { path = "crates/io" }
-rmsh-algo = { path = "crates/algo" }
+# Internal crates. The `version` is what `cargo publish` records for the
+# published crates; the `path` keeps local builds inside the workspace.
+rmsh-model = { path = "crates/model", version = "0.1.0" }
+rmsh-geo = { path = "crates/geo", version = "0.1.0" }
+rmsh-io = { path = "crates/io", version = "0.1.0" }
+rmsh-algo = { path = "crates/algo", version = "0.1.0" }
 # The optional kernel integration: the mesh product is kernel-independent and
 # a consumer opts into a CAD kernel by depending on an integration crate.
-rmsh-springrep = { path = "crates/springrep" }
+rmsh-springrep = { path = "crates/springrep", version = "0.1.0" }
 rayon = "1.10"
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39", "generate-import-lib"] }
 

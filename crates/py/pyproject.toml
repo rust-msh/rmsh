@@ -6,7 +6,23 @@ build-backend = "maturin"
 name = "rmsh"
 version = "0.1.0"
 description = "Python bindings for the rmsh mesh toolkit"
+readme = "README.md"
 requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "The rmsh contributors" }]
+keywords = ["mesh", "cad", "meshing", "gmsh"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Repository = "https://github.com/rust-msh/rmsh"
 
 [tool.maturin]
 manifest-path = "Cargo.toml"

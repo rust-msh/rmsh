@@ -3,7 +3,12 @@ name = "rmsh-springrep"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "../../readme.md"
 description = "springrep kernel integration for the rmsh mesh product"
+keywords = ["cad", "mesh", "brep", "geometry-kernel"]
+categories = ["science::geo", "simulation"]
 
 # This is the optional kernel half of rmsh: it is the only place in the mesh
 # product that names a CAD kernel. The core crates (model/geo/io/algo) stay

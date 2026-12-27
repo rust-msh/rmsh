@@ -3,7 +3,12 @@ name = "rmsh-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "../../readme.md"
 description = "Command-line interface for the rmsh mesh toolchain"
+keywords = ["mesh", "cad", "cli", "meshing"]
+categories = ["command-line-utilities", "science::geo"]
 
 # Dependency charter (rmsh ROADMAP.md section 0, hard constraint): std +
 # rmsh-owned crates only; the CLI is kernel-independent. No clap: argument

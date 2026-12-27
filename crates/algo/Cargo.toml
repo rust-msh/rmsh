@@ -2,6 +2,13 @@
 name = "rmsh-algo"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "../../readme.md"
+description = "Meshing and mesh optimization algorithms (Delaunay, frontal, HXT, smoothing) for rmsh"
+keywords = ["mesh", "meshing", "delaunay", "triangulation", "finite-element"]
+categories = ["science::geo", "algorithms", "simulation"]
 
 [dependencies]
 rmsh-io = { workspace = true }

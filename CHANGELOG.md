@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- CI (`.github/workflows/ci.yml`): `cargo test` on Ubuntu and Windows,
+  rustfmt check, and an advisory clippy job.
+- Dependency audit workflow (`.github/workflows/audit.yml`).
+- Tag-driven release workflow (`.github/workflows/release.yml`): crates.io in
+  dependency order, abi3 wheels on PyPI for Linux/Windows/macOS, and a GitHub
+  Release.
+
+### Changed
+
+- Repository automation: every crate now carries publishable metadata
+  (description, repository, keywords, categories, readme) and the workspace
+  inherits a shared license/author/repository block. Internal path
+  dependencies now declare the version `cargo publish` records.
+- The workspace is rustfmt-clean; `cargo fmt --all` is enforced by CI.
+
+## [0.1.0] - 2026-12-27
+
+### Added
+
+- Kernel-independent mesh model (`rmsh-model`), geometry helpers
+  (`rmsh-geo`), Gmsh MSH / VTK I/O (`rmsh-io`), and meshing algorithms
+  (`rmsh-algo`: Delaunay 3D, frontal 3D, HXT 3D, 2D CDT, smoothing).
+- Kernel integration (`rmsh-springrep`) built on the springrep exact B-rep
+  kernel: primitives, booleans, transforms, STEP, surface and volume meshing.
+- Command-line interface (`rmsh-cli`): `convert`, `refine`, `quality`.
+- Python bindings (`rmsh-py`) with a Gmsh-shaped API.
+- Benchmark harness (`cargo xtask bench`) comparing rmsh against Gmsh,
+  TetGen, MMG, Netgen and Triangle across shared cases, with startup
+  measurement, boundary-build exclusion and head-to-head pairing.
+
+[Unreleased]: https://github.com/rust-msh/rmsh/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rust-msh/rmsh/releases/tag/v0.1.0

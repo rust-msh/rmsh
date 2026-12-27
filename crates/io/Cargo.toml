@@ -1,10 +1,17 @@
 [package]
 name = "rmsh-io"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "../../readme.md"
+description = "Gmsh MSH and VTK readers and writers for the rmsh mesh toolchain"
+keywords = ["mesh", "cad", "io", "msh", "step"]
+categories = ["science::geo", "parser-implementations"]
 
 [dependencies]
-rmsh-model = { path = "../model" }
+rmsh-model.workspace = true
 glam.workspace = true
 thiserror = "2"
 log = "0.4"

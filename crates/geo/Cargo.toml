@@ -2,6 +2,13 @@
 name = "rmsh-geo"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme = "../../readme.md"
+description = "Geometry helpers for the rmsh mesh toolchain: classification, surface extraction, triangulation, watertightness"
+keywords = ["geometry", "mesh", "cad", "spatial-predicates"]
+categories = ["science::geo", "simulation"]
 
 [dependencies]
 rmsh-model = { workspace = true }
