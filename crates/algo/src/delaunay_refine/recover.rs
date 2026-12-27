@@ -903,8 +903,15 @@ fn try_insert_boundary(
     } else {
         0.0
     };
+    // Start the locate from a tetrahedron adjacent to the facet being split:
+    // after carving, a point exactly on a boundary face is `Outside` when the
+    // walk starts elsewhere (the boundary face has no neighbour).
+    let hint = splitting.and_then(|f| {
+        let (a, b) = m.cx.face_tets(face_key(f));
+        a.or(b)
+    });
     let mut trial = m.cx.clone();
-    let out = match trial.insert(p, VertexKind::Boundary, u64::MAX, None) {
+    let out = match trial.insert(p, VertexKind::Boundary, u64::MAX, hint) {
         Ok(out) => out,
         Err(e) => {
             dbg_recover(|| format!("  insert {p:?}: {e:?}"));
@@ -1613,6 +1620,12 @@ pub(crate) fn split_facet(m: &mut Mesher, f: [u32; 3]) -> Option<u32> {
             return None;
         }
     }
+    insert_facet_steiner(m, f, ip)
+}
+
+/// Insert the facet Steiner point `ip`, split the facet into its three
+/// parts and re-constrain the parts.
+fn insert_facet_steiner(m: &mut Mesher, f: [u32; 3], ip: [f64; 3]) -> Option<u32> {
     let Ok((v, lost)) = try_insert_boundary(m, ip, Some(f)) else {
         dbg_recover(|| {
             format!(

@@ -1,7 +1,7 @@
 # 3D 网格质量交接
 
-更新时间：2026-12-27（第八轮）
-当前 `main`：见最近一次提交（第三~七轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 插入 + `repairencsegs` 队列 + `smooth_vertices`；第八轮：Lawson 补 4-4 翻转）
+更新时间：2026-12-27（第九轮）
+当前 `main`：见最近一次提交（第三~八轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 插入 + `repairencsegs` 队列 + `smooth_vertices` + Lawson 4-4；第九轮：Step 5 接线，产品路径验收通过）
 状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
 
 ## 1. 目标（不变）
@@ -117,11 +117,30 @@
 - `lawson` 之前只做 2-3 / 3-2；共球（co-spherical）情形需要 TetGen `lawsonflip3d` 的 **4-4 翻转**。现补上：2-3/3-2 都被拒时尝试 `flip44(d,e,k)`（k=0..3，事务式，失败不改网格）。本轮对 sphere_cube 指标无变化（该输入未触发 flat case），但补全了 Lawson。
 - 定位 bisect 路径残余的 1.589° sliver：节点 `[133,269,263,270]` 全是**输入边界节点**（id ≤ 284），ratio 7.1。因此 `collapse_sliver`（只塌缩 interior→boundary 边）、`perturb_sliver`/`smooth_vertices`（只动 Steiner 点）都动不了它。它是边界几何本身的薄片，TetGen 因边界网格略有不同而没有它；要消掉只能切分/移动输入边界（会改 CAD 几何），不在本阶段范围内。
 
+### 2.12 第九轮：Step 5 接线（质量门选候选）
+
+`Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径现在把 TetGen 风格候选（`delaunay_refine::Mesher::tetrahedralize`，默认参数）也跑一遍，`candidate_is_better` 选择：
+1. 先看 `QualityGate::roadmap_hard_gate`（5° / p95 2.0 / sliver 0.1%）：候选通过而 legacy 不通过 → 选候选；
+2. 都通过（或都不通过）→ 按 `quality_score`（min_dih − 2·p95 − 100·sliver）取高者。
+
+legacy 的 `best` 计算（`quality_score(refined) < quality_score(seed)`）**逐字节不变**；gate 关闭时完全不跑候选，默认路径不变。
+
+实测（经 `Delaunay3D::with_quality_gate()`，即产品路径）：
+
+| 用例 | tets | p95 | min_dih | sliver | 选中 |
+|---|---|---|---|---|---|
+| sphere_cube h=0.4 | 3457 | **1.2381** | 6.003° | **0.000%** | 新候选（legacy p95 4.97） |
+| cube_remeshed | 36 | **0.8660** | **35.264°** | 0.000% | legacy（新候选 25.24° 差于 35.26°） |
+
+→ **两条验收都满足**：sphere_cube p95 1.238 ≤1.25、sliver 0；cube_remeshed min_dih 35.264 ≥35、p95 0.866 ≤0.87，不回退。`cargo test --workspace` 全绿。代价：gate 打开时多跑一次新网格器（sphere_cube ~3.8 s，含 dual-run）。
+
+另外第九轮给 `try_insert_boundary` 加了“从被切 facet 的相邻四面体开始 locate”的 hint（对精确落在边界面的插入更稳），并把 ENCSUBFACE 细化点的尝试记录在案：精确 `locate` 对“浮点重心略偏出 facet 平面”的点返回 Outside，所以 `split_subface` 的细化插入在 carve 后不可用；本语料 `rej_fac=0`（ENCSUBFACE 从不触发），该分支目前等价于用恢复期的点。要真正启用需给 `locate` 加容差或对偶/精确共面点。
+
 ## 3. 下一步
 
-1. **接线（Step 5）**：在 `Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径里把新网格器作为候选；legacy 的 `best` 计算保持字节一致（默认路径不变）。注意当前 `quality_score` 偏重 min_dih（sphere_cube 上 legacy 24° 会压过新网格器 6°），接线需按验收口径（p95/sliver）选择，否则新网格器不会被选中。
-2. **验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`；更新本文件与 `benchmarks/README.md`。
-3. 可选：把 `smooth_vertices` 的 move 判据从“仅保向”改成“保向且不使最大二面角变差”，看能否消掉 bisect 路径残余的 1.589° sliver；或把 `quality_score` 的权重调成更偏 p95，让 dual-run 在更多用例上选到更优者。
+1. **跑正式验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`，更新本文件与 `benchmarks/README.md`；确认 `volume_mesh_from_surface` 等 gate-on 调用方在新候选下的 corpus pin（当前 `cargo test --workspace` 已全绿）。
+2. 可选：ENCSUBFACE 细化插入（需 tolerant locate）；`smooth_vertices` 的 move 判据加“不使最大二面角变差”；把 `quality_score` 权重调偏 p95。
+3. 清理：删除 `target/scratch/ref/tetgen/` 等参考物（勿提交）。
 
 ## 4. 提交前清理
 

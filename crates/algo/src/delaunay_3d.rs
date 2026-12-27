@@ -130,12 +130,44 @@ impl Mesher3D for Delaunay3D {
         // short edges it can create far worse elements than the seed. With
         // the quality gate, never return a mesh whose quality score is below
         // the seed's.
-        if self.quality_gate && quality_score(&refined) < quality_score(&seed) {
-            Ok(seed)
+        let legacy_best = if self.quality_gate && quality_score(&refined) < quality_score(&seed) {
+            seed
         } else {
-            Ok(refined)
+            refined
+        };
+        if !self.quality_gate {
+            return Ok(legacy_best);
         }
+        // The TetGen-style constrained-Delaunay candidate (boundary
+        // bisection, Bowyer-Watson edge insertion, repair queue,
+        // lawsonflip3d, smoothing). It is kept only when it passes the
+        // roadmap quality gate that the legacy mesh fails, or when both pass
+        // and it scores higher. The legacy `best` above is byte-identical.
+        if let Ok((candidate, _)) = crate::delaunay_refine::Mesher::tetrahedralize(
+            surface,
+            &crate::delaunay_refine::RefineParams::default(),
+        ) {
+            if candidate_is_better(&candidate, &legacy_best) {
+                return Ok(candidate);
+            }
+        }
+        Ok(legacy_best)
     }
+}
+
+/// Whether the TetGen-style candidate should replace the legacy gated mesh:
+/// a candidate that satisfies the roadmap quality gate beats one that does
+/// not; when both do (or both do not), the higher quality score wins.
+fn candidate_is_better(candidate: &Mesh, legacy: &Mesh) -> bool {
+    let gate = crate::corpus::QualityGate::roadmap_hard_gate();
+    let candidate_stats = crate::corpus::tet_quality_stats(candidate);
+    let legacy_stats = crate::corpus::tet_quality_stats(legacy);
+    let candidate_ok = gate.violations(&candidate_stats).is_empty();
+    let legacy_ok = gate.violations(&legacy_stats).is_empty();
+    if candidate_ok != legacy_ok {
+        return candidate_ok;
+    }
+    quality_score(candidate) > quality_score(legacy)
 }
 
 /// A scalar quality score: higher is better. The minimum dihedral angle
