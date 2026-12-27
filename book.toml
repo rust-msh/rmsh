@@ -1,0 +1,14 @@
+[book]
+title = "rmsh"
+authors = ["The rmsh contributors"]
+description = "rmsh 网格生成与优化框架文档"
+language = "zh"
+src = "mdbook"
+
+[build]
+build-dir = "target/mdbook"
+
+[output.html]
+git-repository-url = "https://github.com/rust-msh/rmsh"
+edit-url-template = "https://github.com/rust-msh/rmsh/edit/main/mdbook/{{path}}"
+site-url = "/rmsh/"

@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/rust-msh/rmsh/actions/workflows/ci.yml/badge.svg)](https://github.com/rust-msh/rmsh/actions/workflows/ci.yml)
 [![Audit](https://github.com/rust-msh/rmsh/actions/workflows/audit.yml/badge.svg)](https://github.com/rust-msh/rmsh/actions/workflows/audit.yml)
+[![Docs](https://github.com/rust-msh/rmsh/actions/workflows/docs.yml/badge.svg)](https://github.com/rust-msh/rmsh/actions/workflows/docs.yml)
 [![crates.io](https://img.shields.io/crates/v/rmsh-algo)](https://crates.io/crates/rmsh-algo)
 
 A Rust mesh generation and optimization framework, independent of any CAD
@@ -37,6 +38,15 @@ rmsh/
 │   ├── cli/         # Command-line interface (kernel-independent)
 │   └── py/          # Python bindings (over rmsh-springrep)
 └── testdata/
+```
+
+## Documentation
+
+The mdBook source lives in [`mdbook/`](mdbook) and is published at
+<https://rust-msh.github.io/rmsh/>. Build it locally with:
+
+```sh
+mdbook build
 ```
 
 ## Kernel integration

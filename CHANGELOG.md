@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Tag-driven release workflow (`.github/workflows/release.yml`): crates.io in
   dependency order, abi3 wheels on PyPI for Linux/Windows/macOS, and a GitHub
   Release.
+- mdBook documentation site (`mdbook/`, `book.toml`) with a GitHub Pages
+  workflow (`.github/workflows/docs.yml`).
 
 ### Changed
 
