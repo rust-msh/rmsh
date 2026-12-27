@@ -1,0 +1,102 @@
+name: Release
+
+# Tag-driven release of the v0.1.0 artifacts.
+#
+# Required repository secrets (set under Settings -> Secrets and variables ->
+# Actions before pushing the first tag):
+#   CARGO_REGISTRY_TOKEN  a crates.io token with publish rights
+#   PYPI_API_TOKEN        a PyPI API token scoped to the `rmsh` project
+#
+# Publishing order matters: rmsh-geo/io/algo/springrep/cli depend on
+# rmsh-model and on each other by version, so the crates job publishes them
+# sequentially. rmsh-py is published to PyPI instead of crates.io.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo test --workspace --exclude rmsh-py
+
+  crates:
+    name: crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Publish in dependency order
+        shell: bash
+        run: |
+          set -euo pipefail
+          for crate in rmsh-model rmsh-geo rmsh-io rmsh-algo rmsh-springrep rmsh-cli; do
+            echo "==> publishing $crate"
+            cargo publish -p "$crate" --token "$CARGO_REGISTRY_TOKEN"
+          done
+
+  python:
+    name: PyPI (${{ matrix.os }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # x86_64 Linux (manylinux via Docker), x86_64 Windows, and both macOS
+        # architectures. The extension is abi3, so one wheel per platform.
+        os: [ubuntu-latest, windows-latest, macos-13, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: publish
+          working-directory: crates/py
+          args: --release --non-interactive
+        env:
+          MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+
+  release:
+    name: GitHub Release
+    needs: [verify, crates, python]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create the release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true

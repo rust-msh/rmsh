@@ -1,5 +1,9 @@
 # rmsh
 
+[![CI](https://github.com/rust-msh/rmsh/actions/workflows/ci.yml/badge.svg)](https://github.com/rust-msh/rmsh/actions/workflows/ci.yml)
+[![Audit](https://github.com/rust-msh/rmsh/actions/workflows/audit.yml/badge.svg)](https://github.com/rust-msh/rmsh/actions/workflows/audit.yml)
+[![crates.io](https://img.shields.io/crates/v/rmsh-algo)](https://crates.io/crates/rmsh-algo)
+
 A Rust mesh generation and optimization framework, independent of any CAD
 kernel.
 
@@ -63,9 +67,9 @@ cargo xtask bench --list          # cases + discovered external tools
 cargo xtask-release bench         # release timings + quality, reports in target/bench/
 ```
 
-The harness also drives external meshers (gmsh, and TetGen/MMG/Netgen when
-installed) through a common adapter. See [benchmarks/README.md](benchmarks/README.md)
-for the case matrix, report formats and the optional baseline gate.
+The harness also drives external meshers (Gmsh, TetGen, MMG, Netgen, Triangle)
+through a common adapter. See [benchmarks/README.md](benchmarks/README.md) for
+the case matrix, report formats and the optional baseline gate.
 
 ## Python bindings
 
@@ -76,3 +80,16 @@ cd crates/py
 maturin develop
 python -c "import rmsh; rmsh.initialize()"
 ```
+
+## Releasing
+
+CI runs `cargo test` on Linux and Windows, a rustfmt check, and an advisory
+clippy pass on every push and PR. Pushing a `v*` tag runs the release workflow:
+the six crates are published to crates.io in dependency order, abi3 wheels are
+built and uploaded to PyPI for Linux/Windows/macOS, and a GitHub Release is
+created. Set the `CARGO_REGISTRY_TOKEN` and `PYPI_API_TOKEN` repository secrets
+before the first tag.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
