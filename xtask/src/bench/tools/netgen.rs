@@ -60,10 +60,18 @@ impl ToolAdapter for Netgen {
         let out_msh = stem.with_extension("msh");
         write_stl(&stl, surface)?;
 
+        // The STL front end coarsens a curved surface: at the target size it
+        // leaves ~11% volume error on the sphere cases. Half the target makes
+        // the mesh comparable to the other tools (h=0.4 -> ~4.8% error).
+        let curved = matches!(
+            case.cad_primitive(),
+            Some(crate::bench::case::CadPrimitive::Sphere { .. })
+        );
+        let maxh = if curved { case.size * 0.5 } else { case.size };
         let mut cmd = Command::new(&bin.path);
         cmd.arg(&stl)
             .arg(&out_msh)
-            .arg(format!("{:.17}", case.size));
+            .arg(format!("{:.17}", maxh));
         let output = run_command(cmd, timeout)?;
         if !output.status.success() {
             return Err(AdapterError::new(format!(
@@ -78,6 +86,7 @@ impl ToolAdapter for Netgen {
             notes: vec![
                 format!("netgen {}", bin.version),
                 "input: closed surface as STL (same mesh rmsh fills)".into(),
+                format!("maxh {maxh} (STL front end calibrated on curved cases)"),
             ],
         })
     }

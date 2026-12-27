@@ -313,20 +313,20 @@ The fair polyhedral comparison: the boundary is remeshed at the target size
 | sphere_cube | tetgen (same PLC) | 56.0 (net 26.8) | 2314 | 2.37° | 1.350 | 0.09% |
 | sphere_cube | gmsh (exact CAD) | 105.9 (net 0.9) | 364 | 14.40° | 1.113 | 0 |
 | sphere_cube | mmg (remesher) | 1234.4 | 3618 | 19.94° | 1.136 | 0 |
-| sphere_cube | netgen (STL) | 81.3 | 128 | 45.81° | 1.339 | 0 |
+| sphere_cube | netgen (STL) | 159.7 | 1384 | 21.15° | 1.115 | 0 |
 | sphere_band | rmsh-delaunay-3d (gate) | 67.9 | 900 | 7.29° | 1.263 | 0 |
 | sphere_band | tetgen (same PLC) | 31.4 (net 2.2) | 1024 | 1.51° | 1.217 | 0.68% |
 | sphere_band | mmg (remesher) | 557.2 | 2865 | 21.47° | 1.161 | 0 |
-| sphere_band | netgen (STL) | 81.0 | 142 | 48.12° | 1.361 | 0 |
+| sphere_band | netgen (STL) | 158.7 | 1372 | 22.05° | 1.155 | 0 |
 | sphere_equator | rmsh-delaunay-3d (gate) | 72.7 | 906 | 9.49° | 1.256 | 0 |
 | sphere_equator | tetgen (same PLC) | 32.8 (net 3.6) | 1083 | 1.90° | 1.271 | 0.28% |
 | sphere_equator | mmg (remesher) | 557.1 | 2914 | 15.60° | 1.153 | 0 |
-| sphere_equator | netgen (STL) | 81.2 | 187 | 20.39° | 1.284 | 0 |
+| sphere_equator | netgen (STL) | 134.0 | 1391 | 21.67° | 1.128 | 0 |
 | sphere | rmsh-delaunay-3d (gate) | 2631.5 | 834 | 3.01° | 6.068 | 0.48% |
 | sphere | tetgen (same PLC) | 83.0 (net 53.8) | 4052 | 1.38° | 2.362 | 1.06% |
 | sphere | gmsh (exact CAD) | 105.7 (net 0.6) | 364 | 14.40° | 1.113 | 0 |
 | sphere | mmg (remesher) | 3111.6 | 5511 | 5.32° | 1.070 | 0.05% |
-| sphere | netgen (STL) | 234.9 | 524 | 4.65° | 4.242 | 0.38% |
+| sphere | netgen (STL) | 287.3 | 1845 | 3.85° | 1.824 | 0.05% |
 
 - **sphere_cube** is the boundary-identical quality comparison. The raw
   Delaunay is again unusable (p95 2466); the gate selects the TetGen-style
@@ -350,10 +350,11 @@ The fair polyhedral comparison: the boundary is remeshed at the target size
   input the curved quality is good: p95 1.07–1.18, min_dih 5.3–21.5°, and 0
   slivers (the old raw-input rows had min_dih ~0 and 0.9–1.9% slivers). Its
   volume error is 1.1–1.2%.
-- **Netgen** is the fastest curved row (81 ms) but its STL front end is
-  coarse at `maxh=0.4`: 128–187 tets and an **11% volume error** on the
-  remeshed sphere cases (7.8% on `sphere`). Its `maxh` is not binding on the
-  STL surface; on the cube it is reasonable (89 tets, p95 1.056).
+- **Netgen**'s STL front end coarsens a curved surface at the target size
+  (128–187 tets, 11% volume error). The adapter now calibrates `maxh` to
+  0.5× the target on curved cases: 1384–1391 tets, p95 1.115–1.155, and a
+  4.75–5.88% volume error (still above rmsh's 3.24% because the STL boundary
+  is coarser). On the cube it uses the target size (89 tets, p95 1.056).
 - **gmsh's exact CAD sphere** is the fastest path (net ~1 ms) and produces a
   clean 364-tet mesh (p95 1.113, 14.40°), but it starts from analytic
   geometry while rmsh starts from a 304–834-face tessellation. The boundary
@@ -420,7 +421,7 @@ to 1980 faces; the plate's triangle count grows ~6×.
 | sphere_cube | rmsh-delaunay-3d (gate) | 734.6 ms / 3457 | 7281.7 ms / 13448 | 1.75° / 1.192 (0.09% sliver) |
 | sphere_cube | tetgen | 56.0 ms / 2314 | 162.2 ms / 11456 | 1.59° / 1.196 |
 | sphere_cube | gmsh (net) | 0.9 ms / 364 | 28.0 ms / 2583 | 13.09° / 1.023 |
-| sphere_cube | netgen | 81.3 ms / 128 | 213.2 ms / 1383 | 21.99° / 1.133 |
+| sphere_cube | netgen | 159.7 ms / 1384 | 854.6 ms / 13100 | 19.25° / 1.052 |
 | sphere_cube | mmg | 1234.4 ms / 3618 | 7397.0 ms / 6627 | 19.28° / 1.014 |
 
 - **2-D**: rmsh scales ~14.6× in time for ~6× the triangles (2.4× per
@@ -493,8 +494,9 @@ to 1980 faces; the plate's triangle count grows ~6×.
   cube cases; MMG's gated input leaves 0–0.05% slivers on the curved cases.
 - **Volume error**: 2.6–4.1% on the sphere cases for rmsh/TetGen, which is
   the chordal error of the input shell at h=0.4; 1.1–1.2% for MMG (its
-  remesher moves boundary vertices); **7.8–11.2% for Netgen's coarse STL
-  mesh**; 1e-16 on the cube cases; 0.37% on the bracket (the polygon hole).
+  remesher moves boundary vertices); **4.0–5.9% for Netgen's calibrated STL
+  mesh** (11% before the 0.5× calibration); 1e-16 on the cube cases; 0.32%
+  on the bracket (the polygon hole).
 
 **Correctness first: the genus-1 through-hole is now preserved.** The volume
 gate compares the candidate and legacy volumes with the shell's enclosed
@@ -554,9 +556,9 @@ volume and rejects a mesh that fills the hole. The bracket's volume error is
   `lawsonflip3d`, `smooth_vertices`) to close the 18× per-element gap.
 - Add h=0.1 scaling points (sphere_cube, plate) once the h=0.2 candidate is
   fixed.
-- Tune Netgen's STL front end (a finer `maxh`, or the stock GUI/CSG path) so
-  its curved mesh is comparable to the target; h=0.2 already shows 2.64%
-  volume error, so a calibrated maxh is the cheap fix.
+- The Netgen STL front end is calibrated to 0.5× the target on curved cases
+  (4.0–5.9% volume error, down from 11%). A finer calibration or the stock
+  GUI/CSG path would close the remaining boundary-coarsening gap.
 - The gated MMG input fixed the curved slivers and the h=0.2 collapse;
   optionally use a boundary-matched input or `mmg2d` for 2-D to make the
   remesher row independent of the coarse rmsh mesh.
