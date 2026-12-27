@@ -304,7 +304,14 @@ pub(crate) fn lawson(m: &mut Mesher) {
                 }
                 m.reset_flip_budget(1024);
                 let d = m.cx.vertices_of(t)[i];
-                if m.cx.flip23(t, i).is_ok() || m.cx.flip32(d, e).is_ok() {
+                let mut flipped = m.cx.flip23(t, i).is_ok() || m.cx.flip32(d, e).is_ok();
+                // co-spherical flat case: TetGen's `lawsonflip3d` uses the
+                // 4-to-4 flip (the 2-to-3 and 3-to-2 flips are both refused
+                // because the edge has four cospherical tetrahedra)
+                if !flipped {
+                    flipped = (0..4).any(|k| m.cx.flip44(d, e, k).is_ok());
+                }
+                if flipped {
                     m.flips += 1;
                     flips += 1;
                     progress = true;

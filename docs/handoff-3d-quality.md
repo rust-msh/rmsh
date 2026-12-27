@@ -1,7 +1,7 @@
 # 3D 网格质量交接
 
-更新时间：2026-12-27（第七轮）
-当前 `main`：见最近一次提交（第三~六轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 插入 + `repairencsegs` 队列；第七轮：补 `smooth_vertices`，bisect 路径 p95 1.313 优于 TetGen）
+更新时间：2026-12-27（第八轮）
+当前 `main`：见最近一次提交（第三~七轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 插入 + `repairencsegs` 队列 + `smooth_vertices`；第八轮：Lawson 补 4-4 翻转）
 状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
 
 ## 1. 目标（不变）
@@ -110,7 +110,12 @@
 | TetGen 1.6.3 同输入 | 68 | 1.3487 | 2.040° | 0.000% |
 | 默认（dual-run，返回有守卫） | 22 | **1.2381** | 6.003° | 0.000% |
 
-→ bisect 路径 p95 从 1.351 降到 **1.313（优于 TetGen 的 1.349）**，sliver 0.049%→0.025%；默认仍返回有守卫的 1.238 / 0（验收满足）。min_dih 1.589 仍有一个薄四面体，smoothing 未能完全消除（TetGen 靠更细的 `repair_tet`/smoothing 判据）。
+→ bisect 路径 p95 从 1.351 降到 **1.313（优于 TetGen 的 1.349）**，sliver 0.049%→0.025%；默认仍返回有守卫的 1.238 / 0（验收满足）。min_dih 1.589 仍有一个薄四面体。
+
+### 2.11 第八轮：Lawson 补 4-4 翻转 + 残余 sliver 定位
+
+- `lawson` 之前只做 2-3 / 3-2；共球（co-spherical）情形需要 TetGen `lawsonflip3d` 的 **4-4 翻转**。现补上：2-3/3-2 都被拒时尝试 `flip44(d,e,k)`（k=0..3，事务式，失败不改网格）。本轮对 sphere_cube 指标无变化（该输入未触发 flat case），但补全了 Lawson。
+- 定位 bisect 路径残余的 1.589° sliver：节点 `[133,269,263,270]` 全是**输入边界节点**（id ≤ 284），ratio 7.1。因此 `collapse_sliver`（只塌缩 interior→boundary 边）、`perturb_sliver`/`smooth_vertices`（只动 Steiner 点）都动不了它。它是边界几何本身的薄片，TetGen 因边界网格略有不同而没有它；要消掉只能切分/移动输入边界（会改 CAD 几何），不在本阶段范围内。
 
 ## 3. 下一步
 
