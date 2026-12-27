@@ -202,7 +202,9 @@ mod tests {
     fn adapter_dispatches_through_the_rmsh_trait_object() {
         let body = primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).expect("box builds");
         let source: Box<dyn GeometrySource> = Box::new(SpringrepGeometrySource::new(&body));
-        let hit = source.closest_hit(DVec3::new(0.5, 0.5, 1.25)).expect("answers");
+        let hit = source
+            .closest_hit(DVec3::new(0.5, 0.5, 1.25))
+            .expect("answers");
         assert!((hit.point.z - 1.0).abs() < 1.0e-9);
     }
 }

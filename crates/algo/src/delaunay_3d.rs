@@ -255,7 +255,8 @@ fn refine_bad_tetrahedra(
             (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25,
         ];
 
-        let sliver_like = min_dihedral < sliver_floor_deg * 2.0 && ratio > max_radius_edge_ratio * 1.1;
+        let sliver_like =
+            min_dihedral < sliver_floor_deg * 2.0 && ratio > max_radius_edge_ratio * 1.1;
         let best_point = if sliver_like {
             stats.sliver_priority_inserts += 1;
             select_fallback_refinement_point(p0, p1, p2, p3)
@@ -483,8 +484,18 @@ fn optimize_local_face_flips(
             }
 
             let old_tets = [
-                [e0.node_ids[0], e0.node_ids[1], e0.node_ids[2], e0.node_ids[3]],
-                [e1.node_ids[0], e1.node_ids[1], e1.node_ids[2], e1.node_ids[3]],
+                [
+                    e0.node_ids[0],
+                    e0.node_ids[1],
+                    e0.node_ids[2],
+                    e0.node_ids[3],
+                ],
+                [
+                    e1.node_ids[0],
+                    e1.node_ids[1],
+                    e1.node_ids[2],
+                    e1.node_ids[3],
+                ],
             ];
             let new_tets = [
                 [o0, o1, face[0], face[1]],
@@ -780,11 +791,14 @@ fn optimize_local_face_flips(
 fn is_better_quality(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
     (a.0 > b.0 + 1e-6)
         || ((a.0 - b.0).abs() < 1e-6
-            && ((a.1 < b.1 - 1e-9)
-                || ((a.1 - b.1).abs() < 1e-9 && a.2 < b.2 - 1e-9)))
+            && ((a.1 < b.1 - 1e-9) || ((a.1 - b.1).abs() < 1e-9 && a.2 < b.2 - 1e-9)))
 }
 
-fn has_sliver_pressure(mesh: &Mesh, sliver_fraction_threshold: f64, min_dihedral_threshold: f64) -> bool {
+fn has_sliver_pressure(
+    mesh: &Mesh,
+    sliver_fraction_threshold: f64,
+    min_dihedral_threshold: f64,
+) -> bool {
     let mut total = 0usize;
     let mut sliver_like = 0usize;
     let mut global_min_d = f64::MAX;
@@ -1011,12 +1025,9 @@ fn select_refinement_point(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -
                         || ((child_min_dihedral - bd).abs() < 1e-9
                             && ((child_sliver_frac > bs)
                                 || ((child_sliver_frac - bs).abs() < 1e-9
-                                    && child_max_ratio >= br))) =>
-                {
-                }
+                                    && child_max_ratio >= br))) => {}
                 _ => {
-                    best_strict =
-                        Some((p, child_min_dihedral, child_sliver_frac, child_max_ratio))
+                    best_strict = Some((p, child_min_dihedral, child_sliver_frac, child_max_ratio))
                 }
             }
         }
@@ -1026,9 +1037,8 @@ fn select_refinement_point(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -
                 if (child_min_dihedral < bd)
                     || ((child_min_dihedral - bd).abs() < 1e-9
                         && ((child_sliver_frac > bs)
-                            || ((child_sliver_frac - bs).abs() < 1e-9 && child_max_ratio >= br))) =>
-            {
-            }
+                            || ((child_sliver_frac - bs).abs() < 1e-9
+                                && child_max_ratio >= br))) => {}
             _ => best = Some((p, child_min_dihedral, child_sliver_frac, child_max_ratio)),
         }
     }
@@ -1335,8 +1345,7 @@ fn select_fallback_refinement_point(
         if !point_in_tetrahedron(a, b, c, d, p, 1e-14) {
             continue;
         }
-        let Some((_score, min_d, max_r, sliver_frac)) = split_quality_metrics(a, b, c, d, p)
-        else {
+        let Some((_score, min_d, max_r, sliver_frac)) = split_quality_metrics(a, b, c, d, p) else {
             continue;
         };
 
@@ -1347,9 +1356,7 @@ fn select_fallback_refinement_point(
                     if (min_d < bd)
                         || ((min_d - bd).abs() < 1e-9
                             && ((sliver_frac > bs)
-                                || ((sliver_frac - bs).abs() < 1e-9 && max_r >= br))) =>
-                {
-                }
+                                || ((sliver_frac - bs).abs() < 1e-9 && max_r >= br))) => {}
                 _ => best_strict = Some((p, min_d, sliver_frac, max_r)),
             }
         }
@@ -1363,9 +1370,7 @@ fn select_fallback_refinement_point(
             _ => best = Some((p, min_d, sliver_frac, max_r)),
         }
     }
-    best_strict
-        .or(best)
-        .map(|(p, _, _, _)| p)
+    best_strict.or(best).map(|(p, _, _, _)| p)
 }
 
 fn tetra_volume(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
@@ -1901,7 +1906,10 @@ mod tests {
         let c = [0.0, 1.0, 0.0];
         let d = [0.5, 0.5, 0.0]; // same plane
         let (_, radius) = circumsphere(a, b, c, d);
-        assert!(!radius.is_finite(), "degenerate tet should give infinite radius");
+        assert!(
+            !radius.is_finite(),
+            "degenerate tet should give infinite radius"
+        );
     }
 
     #[test]

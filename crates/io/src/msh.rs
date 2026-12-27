@@ -315,10 +315,7 @@ pub fn parse_msh<R: BufRead>(reader: R) -> Result<Mesh, MshError> {
                     section.push(l);
                 }
                 let refs: Vec<&str> = section.iter().map(|s| s.as_str()).collect();
-                let mut info = crate::msh_partitioned::parse_partitioned_v4_ascii(
-                    &refs,
-                    line_num,
-                )?;
+                let mut info = crate::msh_partitioned::parse_partitioned_v4_ascii(&refs, line_num)?;
                 info.ghost_elements = mesh
                     .partitioned
                     .take()
@@ -336,10 +333,7 @@ pub fn parse_msh<R: BufRead>(reader: R) -> Result<Mesh, MshError> {
                     section.push(l);
                 }
                 let refs: Vec<&str> = section.iter().map(|s| s.as_str()).collect();
-                let cells = crate::msh_partitioned::parse_ghost_elements_v4_ascii(
-                    &refs,
-                    line_num,
-                )?;
+                let cells = crate::msh_partitioned::parse_ghost_elements_v4_ascii(&refs, line_num)?;
                 match mesh.partitioned.as_mut() {
                     Some(info) => info.ghost_elements = cells,
                     None => {
@@ -736,11 +730,7 @@ fn declared_entities(
             .or_insert(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
         for node_id in &element.node_ids {
             if let Some(node) = mesh.nodes.get(node_id) {
-                let p = [
-                    node.position.x,
-                    node.position.y,
-                    node.position.z,
-                ];
+                let p = [node.position.x, node.position.y, node.position.z];
                 for d in 0..3 {
                     entry.0[d] = entry.0[d].min(p[d]);
                     entry.1[d] = entry.1[d].max(p[d]);
@@ -853,8 +843,7 @@ fn skip_to_marker(pos: &mut usize, bytes: &[u8], marker: &[u8]) {
 /// the official manual's abridged list and real Gmsh 4.14 output, kept so
 /// such files still parse at their historical counts).
 fn chunk_node_count(element_type_id: i32) -> Option<usize> {
-    rmsh_model::gmsh_node_count(element_type_id)
-        .or_else(|| v2_nodes_per_element(element_type_id))
+    rmsh_model::gmsh_node_count(element_type_id).or_else(|| v2_nodes_per_element(element_type_id))
 }
 
 /// Legacy fallback table, trimmed to the ids NOT covered by
@@ -928,7 +917,12 @@ fn parse_msh_v2_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                 message: "binary v2: unexpected end reading int32".into(),
             });
         }
-        let v = i32::from_le_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
+        let v = i32::from_le_bytes([
+            bytes[*pos],
+            bytes[*pos + 1],
+            bytes[*pos + 2],
+            bytes[*pos + 3],
+        ]);
         *pos += 4;
         Ok(v)
     };
@@ -997,7 +991,10 @@ fn parse_msh_v2_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                 // Gmsh keeps the MSH2 $Periodic section in ASCII even inside
                 // binary files (only $Nodes/$Elements payloads go binary),
                 // so the ASCII-form parser runs against the byte cursor.
-                let mut src = crate::msh_periodic::ByteLineSource { bytes, pos: &mut pos };
+                let mut src = crate::msh_periodic::ByteLineSource {
+                    bytes,
+                    pos: &mut pos,
+                };
                 mesh.periodic = crate::msh_periodic::parse_periodic_v2(&mut src)?;
             }
             "$Nodes" => {
@@ -1030,10 +1027,11 @@ fn parse_msh_v2_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                 let Some(total_line) = read_line(&mut pos) else {
                     break;
                 };
-                let total_elements: usize = total_line.trim().parse().map_err(|_| MshError::Parse {
-                    line: 0,
-                    message: "binary v2: invalid total element count".into(),
-                })?;
+                let total_elements: usize =
+                    total_line.trim().parse().map_err(|_| MshError::Parse {
+                        line: 0,
+                        message: "binary v2: invalid total element count".into(),
+                    })?;
 
                 let mut parsed_elements = 0usize;
                 while parsed_elements < total_elements {
@@ -1049,7 +1047,10 @@ fn parse_msh_v2_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                     let Some(n_nodes_per) = chunk_node_count(element_type_id) else {
                         return Err(MshError::Parse {
                             line: 0,
-                            message: format!("binary v2: unsupported element type {}", element_type_id),
+                            message: format!(
+                                "binary v2: unsupported element type {}",
+                                element_type_id
+                            ),
                         });
                     };
 
@@ -1180,7 +1181,12 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("system time should be after unix epoch")
             .as_nanos();
-        std::env::temp_dir().join(format!("{}_{}_{}.msh", env!("CARGO_PKG_NAME"), stem, unique))
+        std::env::temp_dir().join(format!(
+            "{}_{}_{}.msh",
+            env!("CARGO_PKG_NAME"),
+            stem,
+            unique
+        ))
     }
 
     #[test]
@@ -1397,7 +1403,8 @@ $EndElements
         }
         data.extend_from_slice(b"$EndElements\n");
 
-        let mesh = load_msh_from_bytes(&data).expect("binary v2 type-10 and type-12 blocks should parse");
+        let mesh =
+            load_msh_from_bytes(&data).expect("binary v2 type-10 and type-12 blocks should parse");
         assert_eq!(mesh.node_count(), 27);
         assert_eq!(mesh.element_count(), 2);
         assert_eq!(mesh.elements[0].physical_tag, Some(88));
@@ -1441,7 +1448,10 @@ $EndElements
             .expect("binary v2 unknown high-order element should be preserved");
         assert_eq!(mesh.node_count(), 55);
         assert_eq!(mesh.element_count(), 1);
-        assert_eq!(mesh.elements[0].etype, rmsh_model::ElementType::Unknown(119));
+        assert_eq!(
+            mesh.elements[0].etype,
+            rmsh_model::ElementType::Unknown(119)
+        );
         assert_eq!(mesh.elements[0].physical_tag, Some(123));
         assert_eq!(mesh.elements[0].node_ids.len(), 55);
     }
@@ -1527,7 +1537,12 @@ pub(crate) fn bin_read_i32(bytes: &[u8], pos: &mut usize, what: &str) -> Result<
             message: format!("binary: unexpected end reading int32 ({what})"),
         });
     }
-    let v = i32::from_le_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
+    let v = i32::from_le_bytes([
+        bytes[*pos],
+        bytes[*pos + 1],
+        bytes[*pos + 2],
+        bytes[*pos + 3],
+    ]);
     *pos += 4;
     Ok(v)
 }
@@ -1613,10 +1628,19 @@ fn read_binary_magic(bytes: &[u8], pos: &mut usize, flavor: &str) -> Result<(), 
             message: format!("binary {flavor}: truncated endianness magic"),
         });
     }
-    let flag = i32::from_le_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
+    let flag = i32::from_le_bytes([
+        bytes[*pos],
+        bytes[*pos + 1],
+        bytes[*pos + 2],
+        bytes[*pos + 3],
+    ]);
     if flag != 1 {
-        let be_flag =
-            i32::from_be_bytes([bytes[*pos], bytes[*pos + 1], bytes[*pos + 2], bytes[*pos + 3]]);
+        let be_flag = i32::from_be_bytes([
+            bytes[*pos],
+            bytes[*pos + 1],
+            bytes[*pos + 2],
+            bytes[*pos + 3],
+        ]);
         return Err(MshError::Parse {
             line: 0,
             message: format!(
@@ -1923,7 +1947,8 @@ fn parse_msh_v4_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                     // Entity block header: i32 entityDim, i32 entityTag,
                     // i32 elementType, u64 numElementsInBlock — binary.
                     let _entity_dim = bin_read_i32(bytes, &mut pos, "element block dim")?;
-                    let entity_tag: i32 = bin_read_i32(bytes, &mut pos, "element block entity tag")?;
+                    let entity_tag: i32 =
+                        bin_read_i32(bytes, &mut pos, "element block entity tag")?;
                     let element_type_id: i32 = bin_read_i32(bytes, &mut pos, "element type")?;
                     let count = bin_read_u64(bytes, &mut pos, "element block count")? as usize;
                     let etype = ElementType::from_gmsh_type_id(element_type_id);
@@ -1931,7 +1956,9 @@ fn parse_msh_v4_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                     if expected == 0 {
                         return Err(MshError::Parse {
                             line: 0,
-                            message: format!("binary v4: unsupported element type {element_type_id}"),
+                            message: format!(
+                                "binary v4: unsupported element type {element_type_id}"
+                            ),
                         });
                     }
                     for _ in 0..count {
@@ -1962,10 +1989,8 @@ fn parse_msh_v4_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
                 // The partition decomposition is RETAINED (unlike the
                 // discarded $Entities payload): the retained records are
                 // what the v4 writers re-emit for the round trip.
-                let mut info = crate::msh_partitioned::parse_partitioned_v4_binary(
-                    bytes,
-                    &mut pos,
-                )?;
+                let mut info =
+                    crate::msh_partitioned::parse_partitioned_v4_binary(bytes, &mut pos)?;
                 info.ghost_elements = mesh
                     .partitioned
                     .take()

@@ -103,11 +103,7 @@ fn cube_to_sphere(
     ]
 }
 
-fn remesh_cube_sphere(
-    center: [f64; 3],
-    radius: f64,
-    options: &RemeshOptions,
-) -> Result<Mesh> {
+fn remesh_cube_sphere(center: [f64; 3], radius: f64, options: &RemeshOptions) -> Result<Mesh> {
     let h = options.element_size;
     // Sample the cube edges at half the target size so the 2-D mesher never
     // subdivides a shared boundary edge (which would break the weld).
@@ -130,15 +126,7 @@ fn remesh_cube_sphere(
             .map_err(|e| SpringrepError::Remesh(format!("cube-sphere patch {patch}: {e}")))?;
         let mut map: HashMap<u64, u32> = HashMap::new();
         for (id, node) in &mesh2d.nodes {
-            let p = cube_to_sphere(
-                center,
-                radius,
-                w,
-                u,
-                v,
-                node.position.x,
-                node.position.y,
-            );
+            let p = cube_to_sphere(center, radius, w, u, v, node.position.x, node.position.y);
             map.insert(*id, positions.len() as u32);
             positions.push(p);
         }
@@ -263,7 +251,12 @@ fn band_mesh(
     // Left seam (v_hi -> v_lo at u = 0), excluding both endpoints.
     for i in 1..n_v {
         let v = v_hi - (v_hi - v_lo) * i as f64 / n_v as f64;
-        push_boundary([0.0, v], seam_nodes[n_v - i], &mut boundary, &mut node_of_uv);
+        push_boundary(
+            [0.0, v],
+            seam_nodes[n_v - i],
+            &mut boundary,
+            &mut node_of_uv,
+        );
     }
 
     // Drop consecutive duplicate nodes (the ring/seam corners).

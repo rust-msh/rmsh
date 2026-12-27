@@ -177,9 +177,15 @@ fn main_help_first_line_is_pinned() {
 #[test]
 fn verb_help_first_lines_are_pinned() {
     let expected_first = [
-        ("convert", "rmsh convert - convert a mesh between MSH formats"),
+        (
+            "convert",
+            "rmsh convert - convert a mesh between MSH formats",
+        ),
         ("refine", "rmsh refine - optimize tetrahedral mesh quality"),
-        ("quality", "rmsh quality - audit watertightness and mesh quality"),
+        (
+            "quality",
+            "rmsh quality - audit watertightness and mesh quality",
+        ),
     ];
     for (verb, first_line) in expected_first {
         let out = run_cli(&[verb, "--help"]);
@@ -199,7 +205,10 @@ fn no_args_is_a_usage_error_on_stderr() {
     let stderr = stderr_of(&out);
     assert!(stderr.contains("error:"), "stderr explains the error");
     assert!(stderr.contains("--help"), "stderr points at --help");
-    assert!(stdout_of(&out).is_empty(), "no stdout chatter on usage error");
+    assert!(
+        stdout_of(&out).is_empty(),
+        "no stdout chatter on usage error"
+    );
 }
 
 #[test]
@@ -256,7 +265,10 @@ fn non_numeric_flag_value_is_a_usage_error() {
     ]);
     assert_eq!(out.status.code(), Some(2), "bad --passes exits 2");
     let stderr = stderr_of(&out);
-    assert!(stderr.contains("--passes"), "stderr names the offending flag");
+    assert!(
+        stderr.contains("--passes"),
+        "stderr names the offending flag"
+    );
     assert!(stderr.contains("many"), "stderr echoes the bad value");
 }
 
@@ -330,7 +342,10 @@ fn convert_defaults_to_v4_ascii_output() {
     );
     let data = fs::read(&output).expect("read default output");
     let text = String::from_utf8(data).expect("default output is ASCII text");
-    assert!(text.contains("4.1 0 8"), "default payload is MSH v4.1 ASCII");
+    assert!(
+        text.contains("4.1 0 8"),
+        "default payload is MSH v4.1 ASCII"
+    );
 }
 
 #[test]
@@ -345,7 +360,10 @@ fn convert_garbage_input_fails_cleanly() {
     ]);
     assert_eq!(out.status.code(), Some(3), "garbage input exits 3");
     let stderr = stderr_of(&out);
-    assert!(stderr.contains("error:"), "stderr carries the error: {stderr:?}");
+    assert!(
+        stderr.contains("error:"),
+        "stderr carries the error: {stderr:?}"
+    );
     assert!(
         stderr.contains("garbage.msh"),
         "stderr names the input file: {stderr:?}"

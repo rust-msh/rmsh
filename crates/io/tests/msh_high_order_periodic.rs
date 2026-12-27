@@ -135,7 +135,8 @@ fn v2_ascii_refuses_wrong_node_count_for_known_high_order_type() {
 }
 
 #[test]
-fn v2_binary_refuses_type_outside_the_node_count_table() {    // The chunked v2 binary layout has no per-file node count: the table IS
+fn v2_binary_refuses_type_outside_the_node_count_table() {
+    // The chunked v2 binary layout has no per-file node count: the table IS
     // the contract. A type with no entry anywhere must be refused by name.
     let mut data = Vec::<u8>::new();
     data.extend_from_slice(b"$MeshFormat\n2.2 1 8\n");
@@ -201,7 +202,11 @@ fn v4_binary_loads_the_compact_gmsh_magic() {
     // Same compact form for the v4.1 binary flavor: strip the f64 half of
     // a written file's magic and the reader must still load it.
     let mut mesh = Mesh::new();
-    for (id, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0])] {
+    for (id, xyz) in [
+        (1, [0.0, 0.0, 0.0]),
+        (2, [1.0, 0.0, 0.0]),
+        (3, [0.0, 1.0, 0.0]),
+    ] {
         mesh.add_node(Node::new(id, xyz[0], xyz[1], xyz[2]));
     }
     let mut tri = Element::new(1, ElementType::Triangle3, vec![1, 2, 3]);

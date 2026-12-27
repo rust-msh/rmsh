@@ -480,7 +480,8 @@ fn dedup_loop(uv: Vec<Vec2>, nodes: Vec<u64>) -> (Vec<Vec2>, Vec<u64>) {
     if out_uv.len() > 1 {
         let first = out_uv[0];
         let last = *out_uv.last().expect("non-empty");
-        let same_uv = last.x.to_bits() == first.x.to_bits() && last.y.to_bits() == first.y.to_bits();
+        let same_uv =
+            last.x.to_bits() == first.x.to_bits() && last.y.to_bits() == first.y.to_bits();
         if same_uv || *out_nodes.last().expect("non-empty") == out_nodes[0] {
             out_uv.pop();
             out_nodes.pop();
@@ -605,7 +606,11 @@ mod tests {
 
     #[test]
     fn signed_area_is_positive_for_ccw() {
-        let ccw = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
+        let ccw = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, 1.0),
+        ];
         let cw: Vec<Vec2> = ccw.iter().rev().copied().collect();
         assert!(signed_area(&ccw) > 0.0);
         assert!(signed_area(&cw) < 0.0);

@@ -115,8 +115,10 @@ fn segments_intersect_closed(p: [f64; 2], q: [f64; 2], a: [f64; 2], b: [f64; 2])
         return true;
     }
     let on = |s: [f64; 2], e: [f64; 2], x: [f64; 2]| {
-        x[0] >= s[0].min(e[0]) && x[0] <= s[0].max(e[0])
-            && x[1] >= s[1].min(e[1]) && x[1] <= s[1].max(e[1])
+        x[0] >= s[0].min(e[0])
+            && x[0] <= s[0].max(e[0])
+            && x[1] >= s[1].min(e[1])
+            && x[1] <= s[1].max(e[1])
     };
     if o1 == 0.0 && on(p, q, a) {
         return true;
@@ -290,8 +292,9 @@ impl TriMesh2d {
     fn recover_constraint(&mut self, a: usize, b: usize) {
         // a vertex strictly inside the segment forces a split (collinear
         // boundary chains)
-        let split = (0..self.pts.len())
-            .find(|&i| i != a && i != b && Self::point_on_open_segment(self.pts[i], self.pts[a], self.pts[b]));
+        let split = (0..self.pts.len()).find(|&i| {
+            i != a && i != b && Self::point_on_open_segment(self.pts[i], self.pts[a], self.pts[b])
+        });
         if let Some(m) = split {
             self.recover_constraint(a, m);
             self.recover_constraint(m, b);
@@ -353,9 +356,7 @@ impl TriMesh2d {
             };
             // the quad (u, w, v, x) must be strictly convex for the flip to
             // preserve the triangulation
-            if !Self::quad_strictly_convex(
-                self.pts[u], self.pts[w], self.pts[v], self.pts[x],
-            ) {
+            if !Self::quad_strictly_convex(self.pts[u], self.pts[w], self.pts[v], self.pts[x]) {
                 // not flippable yet: retry later (after other flips reshape
                 // the pocket)
                 crossing.insert(0, (u, v));
@@ -451,10 +452,7 @@ impl TriMesh2d {
 
     /// The vertex of triangle `t` opposite the edge `(u, v)`.
     fn opposite(&self, t: usize, u: usize, v: usize) -> Option<usize> {
-        self.tri[t]
-            .iter()
-            .find(|&&k| k != u && k != v)
-            .copied()
+        self.tri[t].iter().find(|&&k| k != u && k != v).copied()
     }
 
     /// Flip the shared edge `(u, v)` of triangles `t0`/`t1` (with apices
@@ -536,7 +534,10 @@ impl TriMesh2d {
             }
             if self.dead[t] {
                 // walk to any live neighbour
-                let Some(nt) = self.neigh[t].iter().copied().find(|&n| n >= 0 && !self.dead[n as usize])
+                let Some(nt) = self.neigh[t]
+                    .iter()
+                    .copied()
+                    .find(|&n| n >= 0 && !self.dead[n as usize])
                 else {
                     return None;
                 };
@@ -596,11 +597,7 @@ impl TriMesh2d {
             let l1 = l1.clamp(0.0, 1.0);
             let s = |v: usize| {
                 let sv = self.vsize[v];
-                if sv.is_finite() && sv > 0.0 {
-                    sv
-                } else {
-                    bnew
-                }
+                if sv.is_finite() && sv > 0.0 { sv } else { bnew }
             };
             (l0 * s(h0) + l1 * s(h1) + l2 * s(h2)).max(1e-6)
         } else {
@@ -727,19 +724,14 @@ impl TriMesh2d {
                         if !force && (d1 < 0.5 * ll || d2 < 0.5 * ll || cosv < -0.9999) {
                             too_close = true;
                         }
-                        if !force
-                            && boundary_pt.contains(&u)
-                            && boundary_pt.contains(&v)
-                        {
+                        if !force && boundary_pt.contains(&u) && boundary_pt.contains(&v) {
                             let d4 = point_segment_distance(pp, pu, pv);
                             if d4 < 0.4 * ll {
                                 too_close = true;
                             }
                         }
                     }
-                    if !too_close
-                        && (old_volume - new_volume).abs() <= 1e-12 * old_volume
-                    {
+                    if !too_close && (old_volume - new_volume).abs() <= 1e-12 * old_volume {
                         candidate = Some(ord);
                     }
                 }
@@ -787,7 +779,8 @@ impl TriMesh2d {
                     if d1 < 0.5 * ll || d2 < 0.5 * ll || cosv < -0.9999 {
                         too_close_any = true;
                     }
-                    if boundary_pt.contains(&u) && boundary_pt.contains(&v)
+                    if boundary_pt.contains(&u)
+                        && boundary_pt.contains(&v)
                         && point_segment_distance(pp, pu, pv) < 0.4 * ll
                     {
                         too_close_any = true;
@@ -806,10 +799,12 @@ impl TriMesh2d {
             let mut far_d = -1.0f64;
             for &t in &live_cavity {
                 let c = [
-                    (self.pts[self.tri[t][0]][0] + self.pts[self.tri[t][1]][0]
+                    (self.pts[self.tri[t][0]][0]
+                        + self.pts[self.tri[t][1]][0]
                         + self.pts[self.tri[t][2]][0])
                         / 3.0,
-                    (self.pts[self.tri[t][0]][1] + self.pts[self.tri[t][1]][1]
+                    (self.pts[self.tri[t][0]][1]
+                        + self.pts[self.tri[t][1]][1]
                         + self.pts[self.tri[t][2]][1])
                         / 3.0,
                 ];
@@ -859,18 +854,18 @@ impl TriMesh2d {
             }) else {
                 continue;
             };
-            let Some(k) = (0..3).find(|&k| {
-                edge_key(self.tri[cavity_t][k], self.tri[cavity_t][(k + 1) % 3]) == key
-            }) else {
+            let Some(k) = (0..3)
+                .find(|&k| edge_key(self.tri[cavity_t][k], self.tri[cavity_t][(k + 1) % 3]) == key)
+            else {
                 continue;
             };
             let n = self.neigh[cavity_t][k];
             self.neigh[t][0] = n;
             if n >= 0 && !self.dead[n as usize] {
                 let nt = n as usize;
-                if let Some(kk) = (0..3).find(|&kk| {
-                    edge_key(self.tri[nt][kk], self.tri[nt][(kk + 1) % 3]) == key
-                }) {
+                if let Some(kk) =
+                    (0..3).find(|&kk| edge_key(self.tri[nt][kk], self.tri[nt][(kk + 1) % 3]) == key)
+                {
                     self.neigh[nt][kk] = t as i32;
                 }
             }
@@ -908,10 +903,11 @@ impl TriMesh2d {
     /// Delaunay property (in-circumcircle test) — the max-min-angle flip.
     /// Constraint edges are never swapped.
     pub(crate) fn delaunay_swap_at(&mut self, t0: usize, k: usize) -> bool {
-        if self.dead[t0] || self.constraint.contains(&edge_key(
-            self.tri[t0][k],
-            self.tri[t0][(k + 1) % 3],
-        )) {
+        if self.dead[t0]
+            || self
+                .constraint
+                .contains(&edge_key(self.tri[t0][k], self.tri[t0][(k + 1) % 3]))
+        {
             return false;
         }
         let n = self.neigh[t0][k];
@@ -932,9 +928,7 @@ impl TriMesh2d {
         if !in_circumcircle(self.pts[u], self.pts[v], self.pts[w], self.pts[x]) {
             return false;
         }
-        if !Self::quad_strictly_convex(
-            self.pts[u], self.pts[w], self.pts[v], self.pts[x],
-        ) {
+        if !Self::quad_strictly_convex(self.pts[u], self.pts[w], self.pts[v], self.pts[x]) {
             return false;
         }
         self.flip(t0, t1, u, v, w, x);
@@ -1028,7 +1022,11 @@ impl TriMesh2d {
                 let w = self.opposite(t, eu, ev);
                 let Some(w) = w else { continue };
                 let t_left_of_carried = orient(self.pts[eu], self.pts[ev], self.pts[w]) > 0.0;
-                let t_left_of_ring = if forward { t_left_of_carried } else { !t_left_of_carried };
+                let t_left_of_ring = if forward {
+                    t_left_of_carried
+                } else {
+                    !t_left_of_carried
+                };
                 let seeded = if t_left_of_ring == domain_left {
                     let across = self.neigh[t][k];
                     if across >= 0 && !self.dead[across as usize] {
@@ -1068,8 +1066,14 @@ impl TriMesh2d {
             .collect();
         let centroid = |t: usize| {
             [
-                (self.pts[self.tri[t][0]][0] + self.pts[self.tri[t][1]][0] + self.pts[self.tri[t][2]][0]) / 3.0,
-                (self.pts[self.tri[t][0]][1] + self.pts[self.tri[t][1]][1] + self.pts[self.tri[t][2]][1]) / 3.0,
+                (self.pts[self.tri[t][0]][0]
+                    + self.pts[self.tri[t][1]][0]
+                    + self.pts[self.tri[t][2]][0])
+                    / 3.0,
+                (self.pts[self.tri[t][0]][1]
+                    + self.pts[self.tri[t][1]][1]
+                    + self.pts[self.tri[t][2]][1])
+                    / 3.0,
             ]
         };
         let mut outside: HashSet<usize> = HashSet::new();
@@ -1203,8 +1207,7 @@ impl TriMesh2d {
         let mut carriers: Vec<(usize, usize)> = Vec::new(); // (triangle, apex)
         for t in self.live() {
             if (0..3).any(|k| edge_key(self.tri[t][k], self.tri[t][(k + 1) % 3]) == key) {
-                let apex = self
-                    .tri[t]
+                let apex = self.tri[t]
                     .iter()
                     .copied()
                     .find(|&x| x != u && x != v)
@@ -1240,11 +1243,7 @@ impl TriMesh2d {
 
     /// The distinct vertices referenced by live triangles.
     pub(crate) fn live_vertices(&self) -> Vec<usize> {
-        let mut s: Vec<usize> = self
-            .live()
-            .iter()
-            .flat_map(|&t| self.tri[t])
-            .collect();
+        let mut s: Vec<usize> = self.live().iter().flat_map(|&t| self.tri[t]).collect();
         s.sort_unstable();
         s.dedup();
         s
@@ -1339,8 +1338,14 @@ mod tests {
         // no live triangle crosses the hole
         for &t in mesh.live().iter() {
             let c = [
-                (mesh.pts[mesh.tri[t][0]][0] + mesh.pts[mesh.tri[t][1]][0] + mesh.pts[mesh.tri[t][2]][0]) / 3.0,
-                (mesh.pts[mesh.tri[t][0]][1] + mesh.pts[mesh.tri[t][1]][1] + mesh.pts[mesh.tri[t][2]][1]) / 3.0,
+                (mesh.pts[mesh.tri[t][0]][0]
+                    + mesh.pts[mesh.tri[t][1]][0]
+                    + mesh.pts[mesh.tri[t][2]][0])
+                    / 3.0,
+                (mesh.pts[mesh.tri[t][0]][1]
+                    + mesh.pts[mesh.tri[t][1]][1]
+                    + mesh.pts[mesh.tri[t][2]][1])
+                    / 3.0,
             ];
             assert!(
                 !(c[0] > 1.5 && c[0] < 2.5 && c[1] > 1.5 && c[1] < 2.5),
@@ -1385,12 +1390,10 @@ mod tests {
                 }
                 let nt = n as usize;
                 let key = edge_key(mesh.tri[t][k], mesh.tri[t][(k + 1) % 3]);
-                let back = (0..3).any(|kk| {
-                    edge_key(mesh.tri[nt][kk], mesh.tri[nt][(kk + 1) % 3]) == key
-                });
+                let back =
+                    (0..3).any(|kk| edge_key(mesh.tri[nt][kk], mesh.tri[nt][(kk + 1) % 3]) == key);
                 assert!(back, "asymmetric neighbour link {t}.{k} -> {nt}");
             }
         }
     }
 }
-

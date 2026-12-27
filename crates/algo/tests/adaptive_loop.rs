@@ -11,12 +11,10 @@
 //   count in the feature band, shrinks the max indicator, honors the
 //   size clamps, and is deterministic (same input -> same step sizes).
 
-use rmsh_algo::adaptive::{
-    AdaptiveConfig, AdaptiveLoop2D, AdaptiveSizeField, GradientRecovery,
-};
-use rmsh_algo::adaptive::ErrorEstimator;
-use rmsh_algo::traits::{Domain2D, MeshParams, Mesher2D};
 use rmsh_algo::FrontalDelaunay2D;
+use rmsh_algo::adaptive::ErrorEstimator;
+use rmsh_algo::adaptive::{AdaptiveConfig, AdaptiveLoop2D, AdaptiveSizeField, GradientRecovery};
+use rmsh_algo::traits::{Domain2D, MeshParams, Mesher2D};
 use rmsh_model::{ElementType, Mesh};
 
 /// A structured-enough plate with a hole (the corpus domain shape).
@@ -37,12 +35,7 @@ fn plate_with_hole_domain() -> Domain2D {
 
 /// u = x: linear in x — P1 reproduces it exactly.
 fn linear_mesh() -> Mesh {
-    let domain = Domain2D::from_outer(vec![
-        [0.0, 0.0],
-        [1.0, 0.0],
-        [1.0, 1.0],
-        [0.0, 1.0],
-    ]);
+    let domain = Domain2D::from_outer(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     FrontalDelaunay2D::new()
         .mesh_2d(&domain, &MeshParams::with_size(0.2))
         .expect("linear mesh")
@@ -80,12 +73,7 @@ fn indicators_shrink_under_refinement() {
     // u = x^2: the recovered-gradient error is O(h) per element; halving h
     // roughly halves the max indicator.
     let max_indicator = |lc: f64| -> f64 {
-        let domain = Domain2D::from_outer(vec![
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
-            [0.0, 1.0],
-        ]);
+        let domain = Domain2D::from_outer(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
         let mesh = FrontalDelaunay2D::new()
             .mesh_2d(&domain, &MeshParams::with_size(lc))
             .expect("mesh");
@@ -237,16 +225,9 @@ fn adaptive_size_field_honors_the_clamps() {
     // every node size is clamped to h_min
     for node in mesh.nodes.values() {
         let h = rmsh_algo::SizeField::size_at(
-                    &field,
-                    glam::DVec3::new(
-                        node.position.x,
-                        node.position.y,
-                        node.position.z,
-                    ),
-                );
-        assert!(
-            (h - 0.05).abs() < 1e-9,
-            "size {h} must clamp to h_min 0.05"
+            &field,
+            glam::DVec3::new(node.position.x, node.position.y, node.position.z),
         );
+        assert!((h - 0.05).abs() < 1e-9, "size {h} must clamp to h_min 0.05");
     }
 }

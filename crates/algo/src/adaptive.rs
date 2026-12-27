@@ -71,8 +71,8 @@ use glam::DVec3;
 
 use rmsh_model::{Element, ElementType, Mesh};
 
-use crate::size_field::SizeField;
 use crate::frontal_delaunay_2d::FrontalDelaunay2D;
+use crate::size_field::SizeField;
 use crate::traits::{MeshParams, Mesher2D};
 
 // ─── Errors ───────────────────────────────────────────────────────────────────
@@ -87,10 +87,7 @@ pub enum AdaptiveError {
     #[error("invalid clamp range: h_min={h_min}, h_max={h_max}")]
     InvalidClamp { h_min: f64, h_max: f64 },
     #[error("meshing failed at step {step}: {detail}")]
-    MeshingFailed {
-        step: usize,
-        detail: String,
-    },
+    MeshingFailed { step: usize, detail: String },
 }
 
 // ─── The estimator trait ──────────────────────────────────────────────────────
@@ -225,10 +222,7 @@ impl ErrorEstimator for GradientRecovery {
 fn build_index(mesh: &Mesh) -> HashMap<u64, usize> {
     let mut ids: Vec<u64> = mesh.nodes.keys().copied().collect();
     ids.sort_unstable();
-    ids.into_iter()
-        .enumerate()
-        .map(|(i, k)| (k, i))
-        .collect()
+    ids.into_iter().enumerate().map(|(i, k)| (k, i)).collect()
 }
 
 // ─── The indicator → size map ─────────────────────────────────────────────────
@@ -529,10 +523,7 @@ impl<'a> AdaptiveLoop2D<'a> {
     /// Run the loop. `u_h` samples the solution at a node position —
     /// supply the analytic reference, an interpolant of the computed
     /// field, whatever nodal solution drives the adaptivity.
-    pub fn run(
-        &self,
-        u_h: impl Fn([f64; 3]) -> f64,
-    ) -> Result<AdaptiveReport, AdaptiveError> {
+    pub fn run(&self, u_h: impl Fn([f64; 3]) -> f64) -> Result<AdaptiveReport, AdaptiveError> {
         if !(self.config.error_tolerance.is_finite() && self.config.error_tolerance > 0.0) {
             return Err(AdaptiveError::InvalidTolerance {
                 value: self.config.error_tolerance,
@@ -558,10 +549,16 @@ impl<'a> AdaptiveLoop2D<'a> {
                 Some(field) => FrontalDelaunay2D::new()
                     .with_size_field(field)
                     .mesh_2d(self.domain, &params)
-                    .map_err(|e| AdaptiveError::MeshingFailed { step, detail: e.to_string() })?,
+                    .map_err(|e| AdaptiveError::MeshingFailed {
+                        step,
+                        detail: e.to_string(),
+                    })?,
                 None => FrontalDelaunay2D::new()
                     .mesh_2d(self.domain, &params)
-                    .map_err(|e| AdaptiveError::MeshingFailed { step, detail: e.to_string() })?,
+                    .map_err(|e| AdaptiveError::MeshingFailed {
+                        step,
+                        detail: e.to_string(),
+                    })?,
             };
             current = Some(meshed);
             meshes.push(current.clone().expect("mesh"));
@@ -674,15 +671,19 @@ mod tests {
         for q in &queries {
             let got = field.size_at(*q);
             let want = brute_force_size(&nodes, *q, h_min, h_max);
-            assert_eq!(got.to_bits(), want.to_bits(), "grid query diverged at {q:?}");
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "grid query diverged at {q:?}"
+            );
         }
 
         // degenerate fields
-        let single = AdaptiveSizeField::from_nodes(
-            vec![(DVec3::new(1.0, 2.0, 0.0), 0.05)],
-            h_min,
-            h_max,
+        let single =
+            AdaptiveSizeField::from_nodes(vec![(DVec3::new(1.0, 2.0, 0.0), 0.05)], h_min, h_max);
+        assert_eq!(
+            single.size_at(DVec3::new(50.0, 50.0, 0.0)).to_bits(),
+            0.05f64.to_bits()
         );
-        assert_eq!(single.size_at(DVec3::new(50.0, 50.0, 0.0)).to_bits(), 0.05f64.to_bits());
     }
 }

@@ -125,22 +125,21 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
             .max(params.min_size)
             .min(params.max_size);
         let field = self.size_field;
-        let target_size =
-            move |p: [f64; 2]| -> Result<f64, MeshAlgoError> {
-                match field {
-                    None => Ok(uniform_h),
-                    Some(field) => {
-                        let raw = field.size_at(DVec3::new(p[0], p[1], 0.0));
-                        if !raw.is_finite() || raw <= 0.0 {
-                            return Err(MeshAlgoError::InvalidInput(format!(
-                                "size field answered {raw} at ({:?}): the SizeField contract requires finite, positive sizes",
-                                p
-                            )));
-                        }
-                        Ok((raw * 0.9).max(params.min_size).min(params.max_size))
+        let target_size = move |p: [f64; 2]| -> Result<f64, MeshAlgoError> {
+            match field {
+                None => Ok(uniform_h),
+                Some(field) => {
+                    let raw = field.size_at(DVec3::new(p[0], p[1], 0.0));
+                    if !raw.is_finite() || raw <= 0.0 {
+                        return Err(MeshAlgoError::InvalidInput(format!(
+                            "size field answered {raw} at ({:?}): the SizeField contract requires finite, positive sizes",
+                            p
+                        )));
                     }
+                    Ok((raw * 0.9).max(params.min_size).min(params.max_size))
                 }
-            };
+            }
+        };
 
         let (mut nodes, rings) = prepare_boundaries(domain, &target_size)?;
         if nodes.len() < 3 {
@@ -708,7 +707,11 @@ mod tests {
         };
 
         QualityStats {
-            min_angle_deg: if min_angle.is_finite() { min_angle } else { 0.0 },
+            min_angle_deg: if min_angle.is_finite() {
+                min_angle
+            } else {
+                0.0
+            },
             p95_aspect_ratio: p95_aspect,
         }
     }
@@ -774,7 +777,9 @@ mod tests {
             .max(params.min_size)
             .min(params.max_size);
 
-        let frontal = FrontalDelaunay2D::default().mesh_2d(&domain, &params).unwrap();
+        let frontal = FrontalDelaunay2D::default()
+            .mesh_2d(&domain, &params)
+            .unwrap();
         let fallback = mesh_domain_triangles(&domain, h, h * 0.866, 0.5).unwrap();
 
         let qf = mesh_quality_stats(&frontal);
@@ -829,9 +834,7 @@ mod tests {
                 })
                 .collect();
             ps.sort_by(|a, b| cmp_f64(a[0], b[0]).then(cmp_f64(a[1], b[1])));
-            tris.push([
-                ps[0][0], ps[0][1], ps[1][0], ps[1][1], ps[2][0], ps[2][1],
-            ]);
+            tris.push([ps[0][0], ps[0][1], ps[1][0], ps[1][1], ps[2][0], ps[2][1]]);
         }
         tris.sort_by(|a, b| {
             for k in 0..6 {
@@ -976,7 +979,6 @@ mod tests {
 
     /// CCW square ring with `segs_per_side` segments per side.
 
-
     /// A regular n-gon ring (CCW) with the given circumradius: no two
     /// adjacent edges are collinear (unlike a subdivided straight-sided
     /// square, whose long collinear runs degrade the Delaunay machinery).
@@ -991,10 +993,8 @@ mod tests {
 
     /// A regular n-gon ring approximating a circle (clockwise when `cw`).
 
-
     /// Distance from a point to the nearest point of the radius-1 rim
     /// circle at the origin (the corpus scenario geometry).
-
 
     // ── feature preservation helpers (test-visible) ───────────────────────
 
@@ -1031,11 +1031,10 @@ mod tests {
         // boundary edges. This domain's boundary is already finer than the
         // target (0.5 and ~0.39 edges versus h = 1.08), so subdivision is
         // inert and the meshes must match bit-for-bit.
-        let domain = Domain2D::from_outer(square_ring(2.0, 8)).with_hole(circle_ring(1.0, 16, true));
+        let domain =
+            Domain2D::from_outer(square_ring(2.0, 8)).with_hole(circle_ring(1.0, 16, true));
         let params = MeshParams::with_size(1.2);
-        let legacy = FrontalDelaunay2D::new()
-            .mesh_2d(&domain, &params)
-            .unwrap();
+        let legacy = FrontalDelaunay2D::new().mesh_2d(&domain, &params).unwrap();
         let uniform = UniformField::new(params.element_size).unwrap();
         let via_field = FrontalDelaunay2D::new()
             .with_size_field(&uniform)
@@ -1104,7 +1103,14 @@ mod tests {
             max_size: 1.0,
             optimize_passes: 3,
         };
-        let mean_edges = |mesh: &Mesh| mean(&triangle_edges(mesh).into_iter().map(|(l, _)| l).collect::<Vec<_>>());
+        let mean_edges = |mesh: &Mesh| {
+            mean(
+                &triangle_edges(mesh)
+                    .into_iter()
+                    .map(|(l, _)| l)
+                    .collect::<Vec<_>>(),
+            )
+        };
 
         // far below min_size: clamped UP — behaves like field = min_size
         let tiny = FieldFn::new(|_p: DVec3| 0.01);
@@ -1126,7 +1132,10 @@ mod tests {
             "clamped-up mean {m_tiny} not tracking the min-size reference {m_min}"
         );
         // and decidedly NOT the raw field answer (0.01 would mesh ~25x finer)
-        assert!(m_tiny > 0.1, "field answer 0.01 was not clamped up: {m_tiny}");
+        assert!(
+            m_tiny > 0.1,
+            "field answer 0.01 was not clamped up: {m_tiny}"
+        );
 
         // far above max_size: clamped DOWN — behaves like field = max_size
         let huge = FieldFn::new(|_p: DVec3| 10.0);
@@ -1203,23 +1212,17 @@ mod tests {
         assert_eq!(corners, vec![0, 1, 2, 4]);
         // a shallow bump below the threshold is not a corner (closed ring:
         // rectangle with a 2.3-degree bump on the top edge)
-        let shallow = vec![
-            [0.0, 0.0],
-            [2.0, 0.0],
-            [2.0, 1.0],
-            [1.0, 1.02],
-            [0.0, 1.0],
-        ];
-        assert_eq!(corner_indices(&shallow, 30.0f64.to_radians()), vec![0, 1, 2, 4]);
+        let shallow = vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [1.0, 1.02], [0.0, 1.0]];
+        assert_eq!(
+            corner_indices(&shallow, 30.0f64.to_radians()),
+            vec![0, 1, 2, 4]
+        );
         // a reflex spike above the threshold IS a corner (unsigned turn)
-        let reflex = vec![
-            [0.0, 0.0],
-            [2.0, 0.0],
-            [2.0, 2.0],
-            [1.0, 1.5],
-            [0.0, 2.0],
-        ];
-        assert_eq!(corner_indices(&reflex, 30.0f64.to_radians()), vec![0, 1, 2, 3, 4]);
+        let reflex = vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [1.0, 1.5], [0.0, 2.0]];
+        assert_eq!(
+            corner_indices(&reflex, 30.0f64.to_radians()),
+            vec![0, 1, 2, 3, 4]
+        );
     }
 
     #[test]
@@ -1572,8 +1575,18 @@ Mesh.Algorithm = 6;
         );
         println!(
             "edge means: gmsh = {:.4}, rmsh = {:.4}",
-            mean(&triangle_edges(&gmsh_mesh).into_iter().map(|(l, _)| l).collect::<Vec<_>>()),
-            mean(&triangle_edges(&rmsh_mesh).into_iter().map(|(l, _)| l).collect::<Vec<_>>()),
+            mean(
+                &triangle_edges(&gmsh_mesh)
+                    .into_iter()
+                    .map(|(l, _)| l)
+                    .collect::<Vec<_>>()
+            ),
+            mean(
+                &triangle_edges(&rmsh_mesh)
+                    .into_iter()
+                    .map(|(l, _)| l)
+                    .collect::<Vec<_>>()
+            ),
         );
         // THE P3 acceptance bar (rmsh p95 radius-edge <= Gmsh p95 x 1.15,
         // ~0.81 here) — MET. The boundary-anchored flat-triangle tail the

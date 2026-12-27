@@ -264,7 +264,13 @@ fn improve_front_quality(
         return Ok(mesh);
     }
 
-    let mut next_node_id = mesh.nodes.keys().copied().max().unwrap_or(0).saturating_add(1);
+    let mut next_node_id = mesh
+        .nodes
+        .keys()
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
     let mut next_elem_id = mesh
         .elements
         .iter()
@@ -274,7 +280,8 @@ fn improve_front_quality(
         .saturating_add(1);
 
     for _ in 0..max_iters {
-        let Some((worst_idx, worst_dihedral)) = find_worst_dihedral_tet(&mesh, min_target_dihedral_deg)
+        let Some((worst_idx, worst_dihedral)) =
+            find_worst_dihedral_tet(&mesh, min_target_dihedral_deg)
         else {
             break;
         };
@@ -489,9 +496,12 @@ fn tetra_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Opt
     let ca = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     let da = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
     let rhs = [
-        0.5 * ((b[0] * b[0] + b[1] * b[1] + b[2] * b[2]) - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])),
-        0.5 * ((c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])),
-        0.5 * ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])),
+        0.5 * ((b[0] * b[0] + b[1] * b[1] + b[2] * b[2])
+            - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])),
+        0.5 * ((c[0] * c[0] + c[1] * c[1] + c[2] * c[2])
+            - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])),
+        0.5 * ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+            - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])),
     ];
     solve_3x3([(ba, rhs[0]), (ca, rhs[1]), (da, rhs[2])])
 }

@@ -53,7 +53,11 @@ pub fn refine_faces_with(mesh: &Mesh, project: impl Fn([f64; 3]) -> [f64; 3]) ->
             centre[2] += node.position.z;
         }
         let corners = ids.len() as f64;
-        let centre = project([centre[0] / corners, centre[1] / corners, centre[2] / corners]);
+        let centre = project([
+            centre[0] / corners,
+            centre[1] / corners,
+            centre[2] / corners,
+        ]);
         out.add_node(Node::new(next_node, centre[0], centre[1], centre[2]));
         let centre_id = next_node;
         next_node += 1;
@@ -118,7 +122,11 @@ mod tests {
         let fine = refine_faces(&coarse);
         assert_eq!(fine.nodes.len(), 14, "8 corners + 6 face centres");
         assert_eq!(fine.elements.len(), 24, "6 quads x 4 triangles");
-        assert!(fine.elements.iter().all(|e| e.etype == ElementType::Triangle3));
+        assert!(
+            fine.elements
+                .iter()
+                .all(|e| e.etype == ElementType::Triangle3)
+        );
         assert_closed(&fine);
     }
 
@@ -190,10 +198,9 @@ mod tests {
         });
         for (id, node) in &fine.nodes {
             if *id > 8 {
-                let r = (node.position.x.powi(2)
-                    + node.position.y.powi(2)
-                    + node.position.z.powi(2))
-                .sqrt();
+                let r =
+                    (node.position.x.powi(2) + node.position.y.powi(2) + node.position.z.powi(2))
+                        .sqrt();
                 assert!((r - 1.0).abs() < 1.0e-12, "centre off the sphere: {r}");
             }
         }

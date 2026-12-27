@@ -5,7 +5,7 @@ use std::path::Path;
 use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::state::{self, lock, Model, OccShape};
+use crate::state::{self, Model, OccShape, lock};
 
 fn load_msh(path: &Path) -> PyResult<rmsh_model::Mesh> {
     rmsh_io::load_msh_from_path(path).map_err(|e| PyIOError::new_err(e.to_string()))
@@ -18,7 +18,11 @@ fn load_step_body(path: &Path) -> PyResult<rmsh_springrep::Solid> {
 
 #[pyfunction]
 #[pyo3(signature = (argv0="", read_config_files=true, run_in_background=false))]
-pub fn initialize_impl(argv0: &str, read_config_files: bool, run_in_background: bool) -> PyResult<()> {
+pub fn initialize_impl(
+    argv0: &str,
+    read_config_files: bool,
+    run_in_background: bool,
+) -> PyResult<()> {
     let _ = (argv0, read_config_files, run_in_background);
     let mut state = lock();
     if state.initialized {
@@ -204,8 +208,8 @@ pub fn write_impl(file_name: &str) -> PyResult<()> {
     match ext.as_str() {
         "msh" => {
             apply_physicals_to_mesh(model);
-            let mut file = std::fs::File::create(path)
-                .map_err(|e| PyIOError::new_err(e.to_string()))?;
+            let mut file =
+                std::fs::File::create(path).map_err(|e| PyIOError::new_err(e.to_string()))?;
             let result = match (version, binary) {
                 (v, _) if v < 4.0 => {
                     if binary {

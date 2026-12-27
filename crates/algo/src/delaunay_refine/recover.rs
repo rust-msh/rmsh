@@ -17,7 +17,8 @@ use super::Mesher;
 use crate::intersect::{self, SegTri, Spot};
 use crate::predicates::{insphere, orient3d};
 use crate::tet_complex::{
-    cross, dist, dot, face_key, max_dihedral_cos, sub, Direction, EdgeRing, TetComplex, TetId, VertexKind,
+    Direction, EdgeRing, TetComplex, TetId, VertexKind, cross, dist, dot, face_key,
+    max_dihedral_cos, sub,
 };
 
 /// The feature a flip must stay clear of (TetGen's `flipconstraints`).
@@ -174,7 +175,10 @@ fn first_crossing(m: &Mesher, a: u32, b: u32, pa: [f64; 3], pb: [f64; 3]) -> Opt
     let plane = match m.cx.find_direction(a, b).ok()? {
         Direction::Face(t, i) => m.cx.face_points(m.cx.face(t, i)),
         Direction::Edge(t, [u, v]) => {
-            let w = m.cx.vertices_of(t).into_iter().find(|x| *x != a && *x != u && *x != v)?;
+            let w =
+                m.cx.vertices_of(t)
+                    .into_iter()
+                    .find(|x| *x != a && *x != u && *x != v)?;
             [m.cx.pos(u), m.cx.pos(v), m.cx.pos(w)]
         }
         Direction::Vert(..) => return None,
@@ -186,7 +190,10 @@ fn first_crossing(m: &Mesher, a: u32, b: u32, pa: [f64; 3], pb: [f64; 3]) -> Opt
 // ─── segments ─────────────────────────────────────────────────────────────────
 
 fn missing_segments(m: &Mesher) -> usize {
-    m.segments.iter().filter(|[a, b]| !m.cx.has_edge(*a, *b)).count()
+    m.segments
+        .iter()
+        .filter(|[a, b]| !m.cx.has_edge(*a, *b))
+        .count()
 }
 
 fn segment_round(m: &mut Mesher, seed: &mut u64) {
@@ -386,7 +393,12 @@ pub(crate) fn recover_edge_by_flips(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx
         let dir = match m.cx.find_direction(a, b) {
             Ok(d) => d,
             Err(e) => {
-                dbg_recover(|| format!("[{}] [{}] find_direction {e:?}", m.node_ids[a as usize], m.node_ids[b as usize]));
+                dbg_recover(|| {
+                    format!(
+                        "[{}] [{}] find_direction {e:?}",
+                        m.node_ids[a as usize], m.node_ids[b as usize]
+                    )
+                });
                 return false;
             }
         };
@@ -394,33 +406,69 @@ pub(crate) fn recover_edge_by_flips(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx
             // The ray hits a vertex of the star: recovered only if it is `b`
             // (another vertex on the segment is a self-intersection).
             Direction::Vert(_, v) => {
-                dbg_recover(|| format!("[{}] ray hits vertex {} ({})", m.node_ids[a as usize], m.node_ids[v as usize], v));
+                dbg_recover(|| {
+                    format!(
+                        "[{}] ray hits vertex {} ({})",
+                        m.node_ids[a as usize], m.node_ids[v as usize], v
+                    )
+                });
                 return v == b;
             }
             Direction::Face(t, i) => {
                 // a recovered facet is in the way
                 if m.cx.is_constrained(face_key(m.cx.face(t, i))) {
-                    dbg_recover(|| format!("[{}->{}] constrained face", m.node_ids[a as usize], m.node_ids[b as usize]));
+                    dbg_recover(|| {
+                        format!(
+                            "[{}->{}] constrained face",
+                            m.node_ids[a as usize], m.node_ids[b as usize]
+                        )
+                    });
                     return false;
                 }
                 if !remove_face_by_flips(m, t, i, fc) {
-                    dbg_recover(|| format!("[{}->{}] face {} of tet {} not removable", m.node_ids[a as usize], m.node_ids[b as usize], i, t));
+                    dbg_recover(|| {
+                        format!(
+                            "[{}->{}] face {} of tet {} not removable",
+                            m.node_ids[a as usize], m.node_ids[b as usize], i, t
+                        )
+                    });
                     return false;
                 }
             }
             Direction::Edge(_, [u, v]) => {
                 if m.is_segment(u, v) {
-                    dbg_recover(|| format!("[{}->{}] segment {}-{} in the way", m.node_ids[a as usize], m.node_ids[b as usize], m.node_ids[u as usize], m.node_ids[v as usize]));
+                    dbg_recover(|| {
+                        format!(
+                            "[{}->{}] segment {}-{} in the way",
+                            m.node_ids[a as usize],
+                            m.node_ids[b as usize],
+                            m.node_ids[u as usize],
+                            m.node_ids[v as usize]
+                        )
+                    });
                     return false;
                 }
                 if !remove_edge_by_flips(m, u, v, 0, fc, &HashSet::new()) {
-                    dbg_recover(|| format!("[{}->{}] edge {}-{} not removable", m.node_ids[a as usize], m.node_ids[b as usize], m.node_ids[u as usize], m.node_ids[v as usize]));
+                    dbg_recover(|| {
+                        format!(
+                            "[{}->{}] edge {}-{} not removable",
+                            m.node_ids[a as usize],
+                            m.node_ids[b as usize],
+                            m.node_ids[u as usize],
+                            m.node_ids[v as usize]
+                        )
+                    });
                     return false;
                 }
             }
         }
     }
-    dbg_recover(|| format!("[{}->{}] budget exhausted", m.node_ids[a as usize], m.node_ids[b as usize]));
+    dbg_recover(|| {
+        format!(
+            "[{}->{}] budget exhausted",
+            m.node_ids[a as usize], m.node_ids[b as usize]
+        )
+    });
     false
 }
 
@@ -561,7 +609,20 @@ pub(crate) fn remove_face_by_flips(m: &mut Mesher, t: TetId, i: usize, fc: &Flip
         orient3d(pf[1], pf[2], pd, pe),
         orient3d(pf[2], pf[0], pd, pe),
     ];
-    dbg_recover(|| format!("  face {} d={} e={} edges=({},{},{})", f.iter().map(|&x| m.node_ids[x as usize].to_string()).collect::<Vec<_>>().join(","), m.node_ids[d as usize], m.node_ids[e as usize], o[0].map_or(9, |x| x), o[1].map_or(9, |x| x), o[2].map_or(9, |x| x)));
+    dbg_recover(|| {
+        format!(
+            "  face {} d={} e={} edges=({},{},{})",
+            f.iter()
+                .map(|&x| m.node_ids[x as usize].to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            m.node_ids[d as usize],
+            m.node_ids[e as usize],
+            o[0].map_or(9, |x| x),
+            o[1].map_or(9, |x| x),
+            o[2].map_or(9, |x| x)
+        )
+    });
     // TetGen's choice: the 2-to-3 flip when the face's three edges are
     // locally convex, else remove a reflex edge. The kernel also refuses a
     // flip whose side faces are not strictly convex, so a refused flip
@@ -609,7 +670,13 @@ pub(crate) fn remove_face_by_flips(m: &mut Mesher, t: TetId, i: usize, fc: &Flip
         if !m.cx.is_alive(t) {
             return true;
         }
-        dbg_recover(|| format!("  face: removing edge ({},{})", m.node_ids[f[k] as usize], m.node_ids[f[(k + 1) % 3] as usize]));
+        dbg_recover(|| {
+            format!(
+                "  face: removing edge ({},{})",
+                m.node_ids[f[k] as usize],
+                m.node_ids[f[(k + 1) % 3] as usize]
+            )
+        });
         m.reset_flip_budget(FLIP_ATTEMPT_BUDGET);
         if remove_edge_by_flips(m, f[k], f[(k + 1) % 3], 0, fc, &HashSet::new()) {
             return true;
@@ -648,7 +715,12 @@ pub(crate) fn remove_edge_by_flips(
         if n == 3 {
             let tri = [ring.link[0], ring.link[1], ring.link[2]];
             if !eligible_32(m, fc, tri, a, b) {
-                dbg_recover(|| format!("  edge {}-{}: 3-2 not eligible", m.node_ids[a as usize], m.node_ids[b as usize]));
+                dbg_recover(|| {
+                    format!(
+                        "  edge {}-{}: 3-2 not eligible",
+                        m.node_ids[a as usize], m.node_ids[b as usize]
+                    )
+                });
                 return false;
             }
             m.flip_budget -= 1;
@@ -658,13 +730,23 @@ pub(crate) fn remove_edge_by_flips(
                     true
                 }
                 Err(e) => {
-                    dbg_recover(|| format!("  edge {}-{}: 3-2 refused {e:?}", m.node_ids[a as usize], m.node_ids[b as usize]));
+                    dbg_recover(|| {
+                        format!(
+                            "  edge {}-{}: 3-2 refused {e:?}",
+                            m.node_ids[a as usize], m.node_ids[b as usize]
+                        )
+                    });
                     false
                 }
             };
         }
         if n < 3 {
-            dbg_recover(|| format!("  edge {}-{}: ring of {n}", m.node_ids[a as usize], m.node_ids[b as usize]));
+            dbg_recover(|| {
+                format!(
+                    "  edge {}-{}: ring of {n}",
+                    m.node_ids[a as usize], m.node_ids[b as usize]
+                )
+            });
             return false;
         }
         let mut star = outer.clone();
@@ -673,14 +755,20 @@ pub(crate) fn remove_edge_by_flips(
         let mut reflex = false;
         for i in 0..n {
             let t = ring.tets[i];
-            let (c, d, e) = (ring.link[i], ring.link[(i + 1) % n], ring.link[(i + n - 1) % n]);
+            let (c, d, e) = (
+                ring.link[i],
+                ring.link[(i + 1) % n],
+                ring.link[(i + n - 1) % n],
+            );
             let (pc, pd, pe) = (m.cx.pos(c), m.cx.pos(d), m.cx.pos(e));
             let (c1, c2, c3) = (o3(pb, pc, pd, pe), o3(pc, pa, pd, pe), o3(pa, pb, pd, pe));
             if c1 > 0 && c2 > 0 && c3 == 0 && n == 4 {
                 // TetGen's flat case: a 2-to-3 flip of the flat ring face
                 // followed by the 3-to-2 flip that removes the flat
                 // tetrahedron, i.e. a 4-to-4 flip.
-                if flat_flip_eligible(m, fc, a, b, ring.link[i], d, e, ring.link[(i + 2) % n]) && m.may_flip() {
+                if flat_flip_eligible(m, fc, a, b, ring.link[i], d, e, ring.link[(i + 2) % n])
+                    && m.may_flip()
+                {
                     m.flip_budget -= 1;
                     if m.cx.flip44(a, b, i).is_ok() {
                         m.flips += 1;
@@ -721,13 +809,20 @@ pub(crate) fn remove_edge_by_flips(
                     m.node_ids[a as usize],
                     m.node_ids[b as usize],
                     m.link_level,
-                    ring.link.iter().map(|&x| m.node_ids[x as usize]).collect::<Vec<_>>()
+                    ring.link
+                        .iter()
+                        .map(|&x| m.node_ids[x as usize])
+                        .collect::<Vec<_>>()
                 )
             });
             return false;
         }
         for i in 0..n {
-            let (c, d, e) = (ring.link[i], ring.link[(i + 1) % n], ring.link[(i + n - 1) % n]);
+            let (c, d, e) = (
+                ring.link[i],
+                ring.link[(i + 1) % n],
+                ring.link[(i + n - 1) % n],
+            );
             let (pc, pd, pe) = (m.cx.pos(c), m.cx.pos(d), m.cx.pos(e));
             // the reflex link edge: [c, b], else [a, c]
             let (u, v) = if o3(pb, pc, pd, pe) <= 0 {
@@ -797,7 +892,16 @@ fn eligible_23(m: &Mesher, fc: &FlipCtx, f: [u32; 3], d: u32, e: u32) -> bool {
 /// The eligibility of the 4-to-4 (flat) flip: the 2-to-3 step's three new
 /// faces against the recovered features, the two surviving tetrahedra
 /// against the improvement bound, and the 3-to-2 step's new face.
-fn flat_flip_eligible(m: &Mesher, fc: &FlipCtx, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) -> bool {
+fn flat_flip_eligible(
+    m: &Mesher,
+    fc: &FlipCtx,
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    e: u32,
+    f: u32,
+) -> bool {
     let (pa, pb, pc, pd, pe) = (
         m.cx.pos(a),
         m.cx.pos(b),
@@ -883,7 +987,12 @@ fn new_face_hits_segment_32(tri: [[f64; 3]; 3], s0: [f64; 3], s1: [f64; 3]) -> O
 /// being recovered. `new_edge` is the edge the flip creates, if any (the
 /// only edge of the face a segment may cross or run along). `None` when an
 /// exact predicate fails (the caller treats it as a rejection).
-fn new_face_hits_segment(tri: [[f64; 3]; 3], s0: [f64; 3], s1: [f64; 3], new_edge: Option<usize>) -> Option<bool> {
+fn new_face_hits_segment(
+    tri: [[f64; 3]; 3],
+    s0: [f64; 3],
+    s1: [f64; 3],
+    new_edge: Option<usize>,
+) -> Option<bool> {
     use SegTri::*;
     Some(match intersect::segment_triangle(s0, s1, tri)? {
         Disjoint => false,
@@ -1026,7 +1135,12 @@ fn try_insert_boundary(
 /// Insert a boundary Steiner point exactly on an existing segment edge
 /// (TetGen's `splitseg` insertion): the edge ring is split in place. The
 /// recovered facets not through `[a, b]` must survive.
-fn try_split_edge_boundary(m: &mut Mesher, a: u32, b: u32, p: [f64; 3]) -> Option<(u32, Vec<[u32; 2]>)> {
+fn try_split_edge_boundary(
+    m: &mut Mesher,
+    a: u32,
+    b: u32,
+    p: [f64; 3],
+) -> Option<(u32, Vec<[u32; 2]>)> {
     let protect = m.cx.nearest_vertex_distance(p).unwrap_or(0.0);
     let mut trial = m.cx.clone();
     let out = match trial.split_edge_bw(a, b, p, VertexKind::Boundary, u64::MAX) {
@@ -1062,11 +1176,10 @@ fn try_split_edge_boundary(m: &mut Mesher, a: u32, b: u32, p: [f64; 3]) -> Optio
     // the new boundary vertex protects itself with its shortest incident
     // edge (TetGen's insertion radius), so later circumcentres are not
     // inserted right next to it
-    let shortest = m
-        .cx
-        .star(vertex)
-        .map(|t| m.cx.quality(t).shortest_edge)
-        .fold(f64::INFINITY, f64::min);
+    let shortest =
+        m.cx.star(vertex)
+            .map(|t| m.cx.quality(t).shortest_edge)
+            .fold(f64::INFINITY, f64::min);
     if shortest.is_finite() {
         m.ins_radius[vertex as usize] = shortest;
     }
@@ -1170,7 +1283,12 @@ pub(crate) fn split_segment(
     // the guard in `repairencsegs` (`encpt != NULL`), so the queue drain
     // passes `acute_guard = false`.
     if acute_guard && encpt.is_some() && segment_has_acute_endpoint(m, a, b) {
-        dbg_recover(|| format!("  split {}-{}: an endpoint is an acute corner", m.node_ids[a as usize], m.node_ids[b as usize]));
+        dbg_recover(|| {
+            format!(
+                "  split {}-{}: an endpoint is an acute corner",
+                m.node_ids[a as usize], m.node_ids[b as usize]
+            )
+        });
         return None;
     }
     let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
@@ -1194,8 +1312,7 @@ pub(crate) fn split_segment(
         }
     }
     for p in candidates {
-        if m
-            .cx
+        if m.cx
             .nearest_vertex_distance(p)
             .is_some_and(|d| d < NEAR_VERTEX * length)
         {
@@ -1376,7 +1493,12 @@ fn ensure_facet_edges(m: &mut Mesher, f: [u32; 3]) -> bool {
 }
 
 fn facet_round(m: &mut Mesher, seed: &mut u64) {
-    let mut missing: Vec<[u32; 3]> = m.singles.iter().copied().filter(|f| !m.face_exists(*f)).collect();
+    let mut missing: Vec<[u32; 3]> = m
+        .singles
+        .iter()
+        .copied()
+        .filter(|f| !m.face_exists(*f))
+        .collect();
     shuffle(&mut missing, seed);
     for &f in &missing {
         if m.skipped_facets.contains(&f) || m.face_exists(f) || !ensure_facet_edges(m, f) {
@@ -1485,20 +1607,20 @@ fn in_plane(plane: [[f64; 3]; 3], pts: &[[f64; 3]]) -> bool {
 
 #[inline]
 fn tri_area(t: &[[f64; 3]; 3]) -> f64 {
-    0.5 * cross(
-        sub(t[1], t[0]),
-        sub(t[2], t[0]),
-    )
-    .iter()
-    .map(|c| c * c)
-    .sum::<f64>()
-    .sqrt()
+    0.5 * cross(sub(t[1], t[0]), sub(t[2], t[0]))
+        .iter()
+        .map(|c| c * c)
+        .sum::<f64>()
+        .sqrt()
 }
 
 /// Constrain every face of the complex that lies in the patch's plane with
 /// its interior in the patch's region; verify that they cover the region.
 fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
-    let tris: Vec<[[f64; 3]; 3]> = patch.iter().map(|&i| m.cx.face_points(m.facets[i])).collect();
+    let tris: Vec<[[f64; 3]; 3]> = patch
+        .iter()
+        .map(|&i| m.cx.face_points(m.facets[i]))
+        .collect();
     let plane = tris[0];
     let mut covered: HashSet<[u32; 3]> = HashSet::new();
     let mut area = 0.0;
@@ -1514,7 +1636,10 @@ fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
                 continue;
             }
             let c = centroid(&fp);
-            if tris.iter().any(|tri| intersect::spot_in_plane(c, *tri).is_some()) {
+            if tris
+                .iter()
+                .any(|tri| intersect::spot_in_plane(c, *tri).is_some())
+            {
                 covered.insert(key);
                 area += tri_area(&fp);
             }
@@ -1531,7 +1656,6 @@ fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
     }
     Ok(())
 }
-
 
 /// TetGen's `recoverfacebyflips`: spin around every edge of the facet and
 /// flip away the opposite edges that cross the facet.
@@ -1571,15 +1695,20 @@ fn recover_face_by_flips(m: &mut Mesher, f: [u32; 3], fc: &FlipCtx) -> bool {
 
 /// The edges opposite to `[a, b]` in its ring whose interior crosses the
 /// interior of the triangle (TetGen's `tri_edge_test`, ACROSSFACE).
-fn crossing_edges(m: &Mesher, ring: &EdgeRing, a: u32, b: u32, tri: [[f64; 3]; 3]) -> Vec<[u32; 2]> {
+fn crossing_edges(
+    m: &Mesher,
+    ring: &EdgeRing,
+    a: u32,
+    b: u32,
+    tri: [[f64; 3]; 3],
+) -> Vec<[u32; 2]> {
     let mut out = Vec::new();
     for &t in &ring.tets {
-        let others: Vec<u32> = m
-            .cx
-            .vertices_of(t)
-            .into_iter()
-            .filter(|x| *x != a && *x != b)
-            .collect();
+        let others: Vec<u32> =
+            m.cx.vertices_of(t)
+                .into_iter()
+                .filter(|x| *x != a && *x != b)
+                .collect();
         let [d, e] = [others[0], others[1]];
         let hit = matches!(
             intersect::segment_triangle(m.cx.pos(d), m.cx.pos(e), tri),
@@ -1625,9 +1754,14 @@ pub(crate) fn split_facet(m: &mut Mesher, f: [u32; 3]) -> Option<u32> {
             dbg_recover(|| {
                 format!(
                     "  facet {} area {:.6e} tri {:?}: centroid not inside",
-                    f.iter().map(|&x| m.node_ids[x as usize].to_string()).collect::<Vec<_>>().join(","),
+                    f.iter()
+                        .map(|&x| m.node_ids[x as usize].to_string())
+                        .collect::<Vec<_>>()
+                        .join(","),
                     tri_area(&p),
-                    p.iter().map(|q| (q[0] * 1000.0).round() / 1000.0).collect::<Vec<_>>()
+                    p.iter()
+                        .map(|q| (q[0] * 1000.0).round() / 1000.0)
+                        .collect::<Vec<_>>()
                 )
             });
             return None;
@@ -1643,7 +1777,10 @@ fn insert_facet_steiner(m: &mut Mesher, f: [u32; 3], ip: [f64; 3]) -> Option<u32
         dbg_recover(|| {
             format!(
                 "  split facet {}: insertion rejected at {:?}",
-                f.iter().map(|&x| m.node_ids[x as usize].to_string()).collect::<Vec<_>>().join(","),
+                f.iter()
+                    .map(|&x| m.node_ids[x as usize].to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
                 ip
             )
         });
@@ -1697,11 +1834,10 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
     let mut exterior: HashSet<TetId> = HashSet::new();
     let mut queue = VecDeque::new();
     for t in m.cx.alive_tets() {
-        let touches_super = m
-            .cx
-            .vertices_of(t)
-            .iter()
-            .any(|&v| m.cx.vertex(v).kind == VertexKind::Super);
+        let touches_super =
+            m.cx.vertices_of(t)
+                .iter()
+                .any(|&v| m.cx.vertex(v).kind == VertexKind::Super);
         if touches_super && exterior.insert(t) {
             queue.push_back(t);
         }
@@ -1736,9 +1872,15 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
         let (a, b) = m.cx.face_tets(key);
         match (a, b) {
             (Some(_), None) => {}
-            (None, _) => return Err(format!("the boundary face {key:?} is not a face of the mesh")),
+            (None, _) => {
+                return Err(format!(
+                    "the boundary face {key:?} is not a face of the mesh"
+                ));
+            }
             (Some(_), Some(_)) => {
-                return Err(format!("the boundary does not separate the domain from its exterior at {key:?}"))
+                return Err(format!(
+                    "the boundary does not separate the domain from its exterior at {key:?}"
+                ));
             }
         }
     }

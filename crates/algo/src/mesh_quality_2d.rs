@@ -36,7 +36,9 @@ use crate::cdt_2d::TriMesh2d;
 
 /// Minimum interior angle of a triangle in degrees.
 fn min_angle_deg(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    angle_deg(a, b, c).min(angle_deg(b, c, a)).min(angle_deg(c, a, b))
+    angle_deg(a, b, c)
+        .min(angle_deg(b, c, a))
+        .min(angle_deg(c, a, b))
 }
 
 /// Angle at vertex `p` between the directions to `q` and `r` (radians).
@@ -48,7 +50,9 @@ fn angle_rad(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> f64 {
     if lu < 1e-15 || lv < 1e-15 {
         return 0.0;
     }
-    ((u[0] * v[0] + u[1] * v[1]) / (lu * lv)).clamp(-1.0, 1.0).acos()
+    ((u[0] * v[0] + u[1] * v[1]) / (lu * lv))
+        .clamp(-1.0, 1.0)
+        .acos()
 }
 
 fn angle_deg(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> f64 {
@@ -86,7 +90,10 @@ fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 ///
 /// `free` marks the vertices allowed to move (interior, non-pinned); all
 /// other vertices stay fixed. Returns the number of accepted moves.
-pub(crate) fn relocate_pass(mesh: &mut TriMesh2d, free: &std::collections::HashSet<usize>) -> usize {
+pub(crate) fn relocate_pass(
+    mesh: &mut TriMesh2d,
+    free: &std::collections::HashSet<usize>,
+) -> usize {
     let mut accepted_total = 0usize;
     // vertices in increasing index order (Gmsh accumulates in vertex-num order)
     let mut vs: Vec<usize> = mesh.live_vertices();
@@ -201,8 +208,7 @@ pub(crate) fn gamma_swap_pass(mesh: &mut TriMesh2d) -> usize {
         // interior edges of the live mesh with their adjacent triangles,
         // built once per pass (deterministic order)
         let mut edges: Vec<((usize, usize), (usize, usize), (usize, usize))> = Vec::new();
-        let mut seen: std::collections::HashSet<(usize, usize)> =
-            std::collections::HashSet::new();
+        let mut seen: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
         for t in mesh.live() {
             for k in 0..3 {
                 let (u, v) = (mesh.tri[t][k], mesh.tri[t][(k + 1) % 3]);
@@ -213,15 +219,13 @@ pub(crate) fn gamma_swap_pass(mesh: &mut TriMesh2d) -> usize {
                 {
                     continue;
                 }
-                let apex = mesh
-                    .tri[t]
+                let apex = mesh.tri[t]
                     .iter()
                     .copied()
                     .find(|&x| x != u && x != v)
                     .expect("edge endpoints are triangle vertices");
                 let n = mesh.neigh[t][k] as usize;
-                let apex1 = mesh
-                    .tri[n]
+                let apex1 = mesh.tri[n]
                     .iter()
                     .copied()
                     .find(|&x| x != u && x != v)

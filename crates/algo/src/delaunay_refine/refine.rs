@@ -25,7 +25,7 @@ use super::recover;
 use super::{Mesher, RefineParams};
 use crate::intersect;
 use crate::predicates::orient3d;
-use crate::tet_complex::{circumcenter, cross, dist, dot, face_key, sub, TetId, VertexKind};
+use crate::tet_complex::{TetId, VertexKind, circumcenter, cross, dist, dot, face_key, sub};
 
 /// Why the circumcentre of a tetrahedron cannot be inserted (TetGen's
 /// `insertpoint` `iloc`: `ENCSEGMENT`, `ENCSUBFACE`, or another rejection).
@@ -59,7 +59,9 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
         let mut queue: Vec<TetId> = m.cx.alive_tets().collect();
         let mut unsplit: Vec<TetId> = Vec::new();
         while !queue.is_empty() {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let t = queue.swap_remove(((seed >> 33) as usize) % queue.len());
             if !m.cx.is_alive(t) {
                 continue;
@@ -69,8 +71,8 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
                 continue;
             }
             let pts = m.cx.points(t);
-            let split =
-                circumcenter(pts[0], pts[1], pts[2], pts[3]).is_some_and(|c| insert_for(m, t, c, &mut queue, &mut budget));
+            let split = circumcenter(pts[0], pts[1], pts[2], pts[3])
+                .is_some_and(|c| insert_for(m, t, c, &mut queue, &mut budget));
             if !split && ratio > very_bad {
                 unsplit.push(t);
             }
@@ -109,7 +111,13 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
 /// TetGen's `split_tetrahedron`: insert `p` for the tetrahedron `t` when it
 /// is visible from `t` and passes the guards; the new tetrahedra join the
 /// queue.
-fn insert_for(m: &mut Mesher, t: TetId, p: [f64; 3], queue: &mut Vec<TetId>, budget: &mut usize) -> bool {
+fn insert_for(
+    m: &mut Mesher,
+    t: TetId,
+    p: [f64; 3],
+    queue: &mut Vec<TetId>,
+    budget: &mut usize,
+) -> bool {
     if *budget == 0 || !m.cx.is_alive(t) {
         return false;
     }
@@ -253,7 +261,11 @@ fn tri_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
         dot(u, u) * cross(v, n)[1] + dot(v, v) * cross(n, u)[1],
         dot(u, u) * cross(v, n)[2] + dot(v, v) * cross(n, u)[2],
     ];
-    Some([a[0] + w[0] / denom, a[1] + w[1] / denom, a[2] + w[2] / denom])
+    Some([
+        a[0] + w[0] / denom,
+        a[1] + w[1] / denom,
+        a[2] + w[2] / denom,
+    ])
 }
 
 /// The insertion radius of the new vertex, or the reason the insertion must
@@ -317,7 +329,8 @@ fn admissible(m: &Mesher, p: [f64; 3], cavity: &[TetId], t: TetId) -> Result<f64
             let rd = dist(c, tri[0]);
             // TetGen rounds at a relative 1e-3 and requires the projection
             // to fall inside the facet
-            let encroached = dist(c, p) < rd * (1.0 - 1.0e-3) && intersect::spot_in_plane(p, tri).is_some();
+            let encroached =
+                dist(c, p) < rd * (1.0 - 1.0e-3) && intersect::spot_in_plane(p, tri).is_some();
             if encroached {
                 // `split_facet` splits the stored facet (its orientation is
                 // the bookkeeping key); a face of a planar patch is not a

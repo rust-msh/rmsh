@@ -191,8 +191,7 @@ pub fn recombine_triangles_with(
             }
             Some(_) => continue, // second half of an already emitted pair
             None => {
-                let mut element =
-                    Element::new(next_id, ElementType::Triangle3, t.to_vec());
+                let mut element = Element::new(next_id, ElementType::Triangle3, t.to_vec());
                 element.physical_tag = mesh.elements[ti].physical_tag;
                 output.add_element(element);
             }
@@ -224,7 +223,11 @@ struct CandidatePair {
 /// `tri_a`'s rotational order. Returns `None` when the triangles are not
 /// edge-adjacent.
 fn merge_pair_order(tri_a: [u64; 3], tri_b: [u64; 3]) -> Option<[u64; 4]> {
-    let shared: Vec<u64> = tri_a.iter().filter(|a| tri_b.contains(a)).copied().collect();
+    let shared: Vec<u64> = tri_a
+        .iter()
+        .filter(|a| tri_b.contains(a))
+        .copied()
+        .collect();
     if shared.len() != 2 {
         return None;
     }
@@ -337,11 +340,7 @@ fn is_valid_connectivity(t: &[u64; 3]) -> bool {
 }
 
 fn edge_key(a: u64, b: u64) -> (u64, u64) {
-    if a <= b {
-        (a, b)
-    } else {
-        (b, a)
-    }
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 // ─── Matching ────────────────────────────────────────────────────────────────
@@ -357,8 +356,10 @@ fn select_matching(
     min_quality: f64,
 ) -> Vec<Option<usize>> {
     // Quality-threshold filter (the hard convexity gate already ran).
-    let usable: Vec<&CandidatePair> =
-        candidates.iter().filter(|c| c.score >= min_quality).collect();
+    let usable: Vec<&CandidatePair> = candidates
+        .iter()
+        .filter(|c| c.score >= min_quality)
+        .collect();
 
     // Greedy pass: decreasing score, deterministic tie-breaks.
     let mut order: Vec<usize> = (0..usable.len()).collect();
@@ -541,18 +542,12 @@ mod tests {
         input: &Mesh,
         output: &Mesh,
     ) -> Result<Vec<(usize, Option<(usize, usize)>)>, String> {
-        let in_tris: Vec<Vec<u64>> = input
-            .elements
-            .iter()
-            .map(|e| e.node_ids.clone())
-            .collect();
+        let in_tris: Vec<Vec<u64>> = input.elements.iter().map(|e| e.node_ids.clone()).collect();
         let n = in_tris.len();
         let mut used = vec![false; n];
         let mut mapping = Vec::new();
 
-        let share_edge = |a: &[u64], b: &[u64]| {
-            a.iter().filter(|x| b.contains(x)).count() == 2
-        };
+        let share_edge = |a: &[u64], b: &[u64]| a.iter().filter(|x| b.contains(x)).count() == 2;
 
         // Quads claim their source pairs FIRST. In a valid triangulation a
         // quad's source pair is unique (both diagonals triangulated at once
@@ -561,7 +556,11 @@ mod tests {
         // an early quad's index-order pair may be the exact triangle a
         // later output's reconstruction needs (observed on the L-shape
         // after the triangulate2d hardening changed the mesh shape).
-        for out in output.elements.iter().filter(|e| e.etype == ElementType::Quad4) {
+        for out in output
+            .elements
+            .iter()
+            .filter(|e| e.etype == ElementType::Quad4)
+        {
             let key: HashSet<u64> = out.node_ids.iter().copied().collect();
             let mut pair = None;
             'outer: for i in 0..n {
@@ -573,7 +572,11 @@ mod tests {
                         continue;
                     }
                     if share_edge(&in_tris[i], &in_tris[j])
-                        && in_tris[i].iter().chain(in_tris[j].iter()).copied().collect::<HashSet<u64>>()
+                        && in_tris[i]
+                            .iter()
+                            .chain(in_tris[j].iter())
+                            .copied()
+                            .collect::<HashSet<u64>>()
                             == key
                     {
                         pair = Some((i, j));
@@ -591,7 +594,11 @@ mod tests {
             }
         }
 
-        for out in output.elements.iter().filter(|e| e.etype == ElementType::Triangle3) {
+        for out in output
+            .elements
+            .iter()
+            .filter(|e| e.etype == ElementType::Triangle3)
+        {
             let key: HashSet<u64> = out.node_ids.iter().copied().collect();
             let mut found = None;
             for (i, t) in in_tris.iter().enumerate() {
@@ -622,10 +629,13 @@ mod tests {
     /// bowtie ordering).
     fn assert_perimeter_ordered(input: &Mesh, output: &Mesh) {
         let mapping = map_outputs_to_inputs(input, output).expect("coverage");
-        let in_tris: Vec<Vec<u64>> =
-            input.elements.iter().map(|e| e.node_ids.clone()).collect();
+        let in_tris: Vec<Vec<u64>> = input.elements.iter().map(|e| e.node_ids.clone()).collect();
         for (out_id, pair) in &mapping {
-            let out = output.elements.iter().find(|e| e.id == *out_id as u64).unwrap();
+            let out = output
+                .elements
+                .iter()
+                .find(|e| e.id == *out_id as u64)
+                .unwrap();
             if let ElementType::Quad4 = out.etype {
                 let (i, j) = pair.unwrap();
                 let t1 = &in_tris[i];
@@ -709,9 +719,7 @@ mod tests {
     fn structured_grid_with_high_min_quality_still_all_quads() {
         // Rectangle quads score exactly 1.0, so a strict gate keeps them all.
         let input = structured_triangle_grid(6, 4);
-        let config = RecombineConfig {
-            min_quality: 0.9,
-        };
+        let config = RecombineConfig { min_quality: 0.9 };
         let output = recombine_triangles_with(&input, &config).expect("recombination succeeds");
         assert_eq!(output.elements.len(), 24);
         assert!(
@@ -747,7 +755,10 @@ mod tests {
         // Node set identical (ids and positions).
         assert_eq!(output.node_count(), input.node_count());
         for (id, node) in &input.nodes {
-            let out = output.nodes.get(id).unwrap_or_else(|| panic!("node {id} kept"));
+            let out = output
+                .nodes
+                .get(id)
+                .unwrap_or_else(|| panic!("node {id} kept"));
             assert_eq!(out.position.x, node.position.x);
             assert_eq!(out.position.y, node.position.y);
             assert_eq!(out.position.z, node.position.z);
@@ -861,7 +872,10 @@ mod tests {
             MeshAlgoError::InvalidInput(m) => m.clone(),
             other => panic!("expected InvalidInput, got {other:?}"),
         };
-        assert!(msg.contains("Quad4"), "error must name the element type: {msg}");
+        assert!(
+            msg.contains("Quad4"),
+            "error must name the element type: {msg}"
+        );
 
         let mut line_mesh = Mesh::new();
         line_mesh.add_node(Node::new(1, 0.0, 0.0, 0.0));
@@ -872,7 +886,10 @@ mod tests {
             MeshAlgoError::InvalidInput(m) => m.clone(),
             other => panic!("expected InvalidInput, got {other:?}"),
         };
-        assert!(msg.contains("Line2"), "error must name the element type: {msg}");
+        assert!(
+            msg.contains("Line2"),
+            "error must name the element type: {msg}"
+        );
     }
 
     #[test]

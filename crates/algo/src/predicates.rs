@@ -522,7 +522,8 @@ pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Op
     if !Int::fits(bits, 3) {
         return None;
     }
-    let det = v[0].mul(v[7].mul(v[5]).sub(v[8].mul(v[4])))
+    let det = v[0]
+        .mul(v[7].mul(v[5]).sub(v[8].mul(v[4])))
         .add(v[1].mul(v[8].mul(v[3]).sub(v[6].mul(v[5]))))
         .add(v[2].mul(v[6].mul(v[4]).sub(v[7].mul(v[3]))));
     Some(det.signum())
@@ -530,8 +531,7 @@ pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Op
 
 /// The 3x3 determinant of the rows `x`, `y`, `z` over the exact integers.
 fn det3(x: [Int; 3], y: [Int; 3], z: [Int; 3]) -> Int {
-    x[0]
-        .mul(y[1].mul(z[2]).sub(y[2].mul(z[1])))
+    x[0].mul(y[1].mul(z[2]).sub(y[2].mul(z[1])))
         .sub(x[1].mul(y[0].mul(z[2]).sub(y[2].mul(z[0]))))
         .add(x[2].mul(y[0].mul(z[1]).sub(y[1].mul(z[0]))))
 }
@@ -543,7 +543,13 @@ fn det3(x: [Int; 3], y: [Int; 3], z: [Int; 3]) -> Int {
 /// `det[[a-e, |a-e|^2], [b-e, ...], [c-e, ...], [d-e, ...]]` is NEGATIVE
 /// inside for a positive tetrahedron; this returns its negated sign. Use
 /// [`in_circumsphere`] when the orientation is not known.
-pub(crate) fn insphere(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], e: [f64; 3]) -> Option<i32> {
+pub(crate) fn insphere(
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    d: [f64; 3],
+    e: [f64; 3],
+) -> Option<i32> {
     let diffs = |p: [f64; 3]| [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
     let (da, db, dc, dd) = (diffs(a), diffs(b), diffs(c), diffs(d));
     let x = da
@@ -560,8 +566,7 @@ pub(crate) fn insphere(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], e: [f
             + p[2] * (q[0] * r[1] - q[1] * r[0])
     };
     let lift = |p: [f64; 3]| p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
-    let det = -lift(da) * det3f(db, dc, dd)
-        + lift(db) * det3f(da, dc, dd)
+    let det = -lift(da) * det3f(db, dc, dd) + lift(db) * det3f(da, dc, dd)
         - lift(dc) * det3f(da, db, dd)
         + lift(dd) * det3f(da, db, dc);
     // Cofactor expansion along the lifted column: a degree-5 form in the 12
@@ -653,7 +658,12 @@ mod tests_3d {
     #[test]
     fn insphere_reports_inside_for_the_unit_tetrahedron() {
         // The raw sign follows the orientation; `in_circumsphere` does not.
-        let (a, b, c, d) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let (a, b, c, d) = (
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        );
         let inside = [0.3, 0.3, 0.3];
         let outside = [2.0, 2.0, 2.0];
         assert_eq!(orient3d(a, b, c, d), Some(1));
@@ -686,7 +696,10 @@ mod tests_3d {
             assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], e), Some(0));
         }
         // the centre is strictly inside
-        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], [0.5, 0.5, 0.5]), Some(1));
+        assert_eq!(
+            in_circumsphere(tet[0], tet[1], tet[2], tet[3], [0.5, 0.5, 0.5]),
+            Some(1)
+        );
         // a planar grid: the face centre is exactly coplanar with its corners
         assert_eq!(
             orient3d(corners[0], corners[1], corners[4], [0.5, 0.5, 0.0]),
@@ -721,7 +734,11 @@ mod tests_3d {
             let (a, b, c, d, e) = (f[0], f[1], f[2], f[3], f[4]);
 
             let sub = |p: [i64; 3], q: [i64; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
-            let (ba, ca, da) = (sub(pts[1], pts[0]), sub(pts[2], pts[0]), sub(pts[3], pts[0]));
+            let (ba, ca, da) = (
+                sub(pts[1], pts[0]),
+                sub(pts[2], pts[0]),
+                sub(pts[3], pts[0]),
+            );
             let o = ba[0] * (ca[1] * da[2] - ca[2] * da[1])
                 + ba[1] * (ca[2] * da[0] - ca[0] * da[2])
                 + ba[2] * (ca[0] * da[1] - ca[1] * da[0]);
@@ -730,13 +747,16 @@ mod tests_3d {
 
             let lift = |p: [i64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) as i128;
             let det3 = |x: [i64; 3], y: [i64; 3], z: [i64; 3]| {
-                (x[0] * (y[1] * z[2] - y[2] * z[1])
-                    - x[1] * (y[0] * z[2] - y[2] * z[0])
+                (x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0])
                     + x[2] * (y[0] * z[1] - y[1] * z[0])) as i128
             };
-            let (ae, be, ce, de) = (sub(pts[0], pts[4]), sub(pts[1], pts[4]), sub(pts[2], pts[4]), sub(pts[3], pts[4]));
-            let s = -lift(ae) * det3(be, ce, de)
-                + lift(be) * det3(ae, ce, de)
+            let (ae, be, ce, de) = (
+                sub(pts[0], pts[4]),
+                sub(pts[1], pts[4]),
+                sub(pts[2], pts[4]),
+                sub(pts[3], pts[4]),
+            );
+            let s = -lift(ae) * det3(be, ce, de) + lift(be) * det3(ae, ce, de)
                 - lift(ce) * det3(ae, be, de)
                 + lift(de) * det3(ae, be, ce);
             let expected = -sign(s) * sign(o as i128);
@@ -755,15 +775,36 @@ mod tests_3d {
         // co-sphericity.
         let o = [1.0e9, -2.0e9, 3.0e9];
         let h = 1.0e-6;
-        let p = |i: i64, j: i64, k: i64| [o[0] + i as f64 * h, o[1] + j as f64 * h, o[2] + k as f64 * h];
-        assert_eq!(orient3d(p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(1, 1, 0)), Some(0));
-        assert_eq!(orient3d(p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1)), Some(1));
+        let p = |i: i64, j: i64, k: i64| {
+            [
+                o[0] + i as f64 * h,
+                o[1] + j as f64 * h,
+                o[2] + k as f64 * h,
+            ]
+        };
+        assert_eq!(
+            orient3d(p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(1, 1, 0)),
+            Some(0)
+        );
+        assert_eq!(
+            orient3d(p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1)),
+            Some(1)
+        );
         let tet = [p(0, 0, 0), p(1, 0, 0), p(0, 1, 0), p(0, 0, 1)];
-        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(1, 1, 1)), Some(0));
-        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(5, 5, 0)), Some(-1));
+        assert_eq!(
+            in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(1, 1, 1)),
+            Some(0)
+        );
+        assert_eq!(
+            in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(5, 5, 0)),
+            Some(-1)
+        );
         // the exact path on a scale where the plain determinant is noise:
         // the centre is `h/2` from every corner
-        assert_eq!(in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(0, 0, 0)), Some(0));
+        assert_eq!(
+            in_circumsphere(tet[0], tet[1], tet[2], tet[3], p(0, 0, 0)),
+            Some(0)
+        );
     }
 
     #[test]

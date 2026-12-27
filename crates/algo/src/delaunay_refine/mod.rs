@@ -34,7 +34,7 @@ use std::collections::HashSet;
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
-use crate::tet_complex::{face_key, TetComplex, VertexKind};
+use crate::tet_complex::{TetComplex, VertexKind, face_key};
 
 /// Parameters of the candidate mesher.
 #[derive(Clone, Debug, PartialEq)]
@@ -196,7 +196,13 @@ impl Mesher {
 
     fn new(b: boundary::Boundary) -> Result<Self, String> {
         // the first id a generated vertex may take
-        let next_node_id = b.node_ids.iter().copied().max().unwrap_or(0).saturating_add(1);
+        let next_node_id = b
+            .node_ids
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         let mut m = Mesher {
             cx: TetComplex::new(),
             node_ids: Vec::new(),
@@ -231,16 +237,24 @@ impl Mesher {
                 hi[k] = hi[k].max(p[k]);
             }
         }
-        let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
-        let r = 0.5 * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
+        let c = [
+            (lo[0] + hi[0]) * 0.5,
+            (lo[1] + hi[1]) * 0.5,
+            (lo[2] + hi[2]) * 0.5,
+        ];
+        let r = 0.5
+            * ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt();
         if !(r.is_finite() && r > 0.0) {
             return Err("degenerate bounding box".to_string());
         }
         m.scale = 2.0 * r;
         let s = 3.5 * r / 3f64.sqrt();
         let mut sup = |v: [f64; 3]| {
-            m.cx
-                .add_vertex([c[0] + s * v[0], c[1] + s * v[1], c[2] + s * v[2]], VertexKind::Super, u64::MAX)
+            m.cx.add_vertex(
+                [c[0] + s * v[0], c[1] + s * v[1], c[2] + s * v[2]],
+                VertexKind::Super,
+                u64::MAX,
+            )
         };
         let t = [
             sup([1.0, 1.0, 1.0]),
@@ -248,20 +262,18 @@ impl Mesher {
             sup([1.0, -1.0, -1.0]),
             sup([-1.0, -1.0, 1.0]),
         ];
-        let mut hint = m
-            .cx
-            .create_tet(t)
-            .map_err(|_| "super tetrahedron is degenerate".to_string())?;
+        let mut hint =
+            m.cx.create_tet(t)
+                .map_err(|_| "super tetrahedron is degenerate".to_string())?;
         // Insert the boundary vertices in random order (expected O(n log n)).
         let order = shuffle(b.points.len(), 0x0de1a0);
         for i in order {
             let node = b.node_ids[i];
             let p = b.points[i];
             let before = m.cx.verts.len();
-            let out = m
-                .cx
-                .insert(p, VertexKind::Boundary, node, Some(hint))
-                .map_err(|e| format!("boundary vertex {} could not be inserted: {e:?}", i))?;
+            let out =
+                m.cx.insert(p, VertexKind::Boundary, node, Some(hint))
+                    .map_err(|e| format!("boundary vertex {} could not be inserted: {e:?}", i))?;
             while m.node_ids.len() < m.cx.verts.len() {
                 let idx = m.node_ids.len();
                 m.node_ids.push(if idx == before { node } else { u64::MAX });
@@ -272,13 +284,16 @@ impl Mesher {
         // segments and facets in kernel ids
         let mut id_of = vec![u32::MAX; b.points.len()];
         for (i, p) in b.points.iter().enumerate() {
-            id_of[i] = m
-                .cx
-                .vertex_at(*p)
-                .ok_or_else(|| format!("boundary vertex {i} vanished after insertion"))?;
+            id_of[i] =
+                m.cx.vertex_at(*p)
+                    .ok_or_else(|| format!("boundary vertex {i} vanished after insertion"))?;
         }
         for tri in &b.tris {
-            let f = [id_of[tri[0] as usize], id_of[tri[1] as usize], id_of[tri[2] as usize]];
+            let f = [
+                id_of[tri[0] as usize],
+                id_of[tri[1] as usize],
+                id_of[tri[2] as usize],
+            ];
             if f[0] == f[1] || f[1] == f[2] || f[2] == f[0] {
                 return Err("boundary facets need three distinct positions".to_string());
             }
@@ -376,7 +391,11 @@ impl Mesher {
         for (k, t) in self.cx.alive_tets().enumerate() {
             let v = self.cx.vertices_of(t);
             let nodes: Vec<u64> = v.iter().map(|&x| self.node_ids[x as usize]).collect();
-            mesh.add_element(Element::new((k + 1) as u64, ElementType::Tetrahedron4, nodes));
+            mesh.add_element(Element::new(
+                (k + 1) as u64,
+                ElementType::Tetrahedron4,
+                nodes,
+            ));
         }
         Ok(mesh)
     }
@@ -384,11 +403,7 @@ impl Mesher {
 
 #[inline]
 pub(crate) fn key2(a: u32, b: u32) -> [u32; 2] {
-    if a < b {
-        [a, b]
-    } else {
-        [b, a]
-    }
+    if a < b { [a, b] } else { [b, a] }
 }
 
 /// Deterministic Fisher–Yates shuffle of `0..n`.
@@ -396,7 +411,9 @@ pub(crate) fn shuffle(n: usize, seed: u64) -> Vec<usize> {
     let mut order: Vec<usize> = (0..n).collect();
     let mut state = seed | 1;
     for k in (1..n).rev() {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let j = ((state >> 33) as usize) % (k + 1);
         order.swap(k, j);
     }

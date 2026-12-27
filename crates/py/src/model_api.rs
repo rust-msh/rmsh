@@ -3,9 +3,7 @@
 use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::state::{
-    self, lock, with_current_model, with_current_model_ref, OptionValue,
-};
+use crate::state::{self, OptionValue, lock, with_current_model, with_current_model_ref};
 
 // ── model lifecycle ──────────────────────────────────────────────────
 
@@ -18,7 +16,9 @@ pub fn model_add(name: &str) -> PyResult<()> {
             "model {name:?} already exists"
         )));
     }
-    state.models.insert(name.to_string(), state::Model::new(name.to_string()));
+    state
+        .models
+        .insert(name.to_string(), state::Model::new(name.to_string()));
     state.current = Some(name.to_string());
     Ok(())
 }
@@ -84,7 +84,13 @@ pub fn model_get_entities(dim: i32) -> PyResult<Vec<(i32, i32)>> {
 #[pyfunction]
 #[pyo3(signature = (xmin, ymin, zmin, xmax, ymax, zmax, dim=-1))]
 pub fn model_get_entities_in_bounding_box(
-    xmin: f64, ymin: f64, zmin: f64, xmax: f64, ymax: f64, zmax: f64, dim: i32,
+    xmin: f64,
+    ymin: f64,
+    zmin: f64,
+    xmax: f64,
+    ymax: f64,
+    zmax: f64,
+    dim: i32,
 ) -> PyResult<Vec<(i32, i32)>> {
     let _ = (xmin, ymin, zmin, xmax, ymax, zmax, dim);
     Err(PyNotImplementedError::new_err(
@@ -112,7 +118,7 @@ pub fn model_get_bounding_box(dim: i32, tag: i32) -> PyResult<(f64, f64, f64, f6
                     _ => {
                         return Err(PyValueError::new_err(
                             "bounding box of wire-frame entities is not available",
-                        ))
+                        ));
                     }
                 };
                 Ok((min[0], min[1], min[2], max[0], max[1], max[2]))
@@ -169,7 +175,11 @@ pub fn model_add_physical_group(dim: i32, tags: Vec<i32>, tag: i32, name: &str) 
             dim,
             tag,
             entities: tags,
-            name: if name.is_empty() { None } else { Some(name.to_string()) },
+            name: if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
+            },
         });
         Ok(tag)
     })
@@ -200,10 +210,10 @@ pub fn model_set_physical_name(dim: i32, tag: i32, name: &str) -> PyResult<()> {
                 PyValueError::new_err(format!("physical group ({dim}, {tag}) not found"))
             })?;
         group.name = Some(name.to_string());
-        model.mesh.physical_names.insert(
-            (dim, tag),
-            name.to_string(),
-        );
+        model
+            .mesh
+            .physical_names
+            .insert((dim, tag), name.to_string());
         Ok(())
     })
 }
@@ -237,9 +247,8 @@ pub fn option_set_number(name: &str, value: f64) -> PyResult<()> {
 pub fn option_get_number(name: &str) -> PyResult<f64> {
     state::check_option_name(name)?;
     let state = lock();
-    state::option_number(&state.options, name).ok_or_else(|| {
-        PyValueError::new_err(format!("option {name:?} is not a number option"))
-    })
+    state::option_number(&state.options, name)
+        .ok_or_else(|| PyValueError::new_err(format!("option {name:?} is not a number option")))
 }
 
 #[pyfunction]

@@ -202,7 +202,10 @@ fn lattice_degeneracies_stay_valid_and_delaunay() {
         assert!(cx.quality(t).min_dihedral_deg > 1.0e-6);
     }
     let volume = total_volume(&cx);
-    assert!((volume - 3.375).abs() < 1.0e-9, "lattice hull volume {volume}");
+    assert!(
+        (volume - 3.375).abs() < 1.0e-9,
+        "lattice hull volume {volume}"
+    );
 }
 
 #[test]
@@ -212,16 +215,19 @@ fn duplicate_outside_and_degenerate_inserts_are_refused() {
     cx.insert(p, VertexKind::Interior, NO_NODE, Some(s))
         .expect("first insert");
     assert_eq!(
-        cx.insert(p, VertexKind::Interior, NO_NODE, Some(s)).unwrap_err(),
+        cx.insert(p, VertexKind::Interior, NO_NODE, Some(s))
+            .unwrap_err(),
         TetError::Duplicate
     );
     assert_eq!(
-        cx.insert([7.0, 0.0, 0.0], VertexKind::Interior, NO_NODE, Some(s)).unwrap_err(),
+        cx.insert([7.0, 0.0, 0.0], VertexKind::Interior, NO_NODE, Some(s))
+            .unwrap_err(),
         TetError::Outside
     );
     // a vertex position that already exists is refused too
     assert_eq!(
-        cx.insert([-1.0, -1.0, -1.0], VertexKind::Interior, NO_NODE, Some(s)).unwrap_err(),
+        cx.insert([-1.0, -1.0, -1.0], VertexKind::Interior, NO_NODE, Some(s))
+            .unwrap_err(),
         TetError::Duplicate
     );
     cx.verify().expect("still valid");
@@ -286,8 +292,14 @@ fn explicit_cavity_over_a_constrained_facet_builds_the_tent() {
     for (x, y) in [(0usize, 1usize), (1, 2), (2, 0)] {
         let key = face_key([f[x], f[y], out.vertex]);
         let (a, b) = cx.face_tets(key);
-        assert!(a.is_some() && b.is_some(), "sub-face {key:?} is not interior");
-        assert!(cx.is_constrained(key), "sub-face {key:?} lost the constraint");
+        assert!(
+            a.is_some() && b.is_some(),
+            "sub-face {key:?} is not interior"
+        );
+        assert!(
+            cx.is_constrained(key),
+            "sub-face {key:?} lost the constraint"
+        );
     }
     // an explicit cavity cannot straddle a constrained facet it does not split
     let other = face_keys(&cx)
@@ -312,10 +324,15 @@ fn constrained_faces_survive_insertion_and_flips() {
     // would flood the cube through the other faces
     let c = centroid(&cx.face_points(f));
     let p = [c[0], c[1], -0.5 - 0.05];
-    let out = cx.insert(p, VertexKind::Interior, NO_NODE, None).expect("inserts");
+    let out = cx
+        .insert(p, VertexKind::Interior, NO_NODE, None)
+        .expect("inserts");
     cx.verify().expect("valid after the insertion");
     let (a, b) = cx.face_tets(f);
-    assert!(a.is_some() && b.is_some(), "the constrained face lost a side");
+    assert!(
+        a.is_some() && b.is_some(),
+        "the constrained face lost a side"
+    );
     assert!(cx.is_constrained(f));
     for t in out.new_tets {
         assert!(
@@ -384,9 +401,7 @@ fn relocation_refuses_to_invert_the_star() {
         .find(|&v| {
             let star: Vec<TetId> = cx.star(v).collect();
             star.iter().all(|&t| {
-                (0..4).all(|i| {
-                    !cx.face(t, i).contains(&v) || cx.face_neighbor(t, i).is_some()
-                })
+                (0..4).all(|i| !cx.face(t, i).contains(&v) || cx.face_neighbor(t, i).is_some())
             })
         })
         .expect("an interior vertex");
@@ -406,7 +421,10 @@ fn relocation_refuses_to_invert_the_star() {
         }
     }
     assert!(moved > 0, "no relocation ever accepted");
-    assert!(moved < 200, "every relocation accepted: the guard never fired");
+    assert!(
+        moved < 200,
+        "every relocation accepted: the guard never fired"
+    );
     assert!((total_volume(&cx) - volume).abs() < 1.0e-9 * volume);
     // a move onto a neighbour is refused
     let t = cx.star(v).next().unwrap();

@@ -62,8 +62,7 @@ pub(super) fn jacobi_f(n: usize, alpha: f64, beta: f64, u: f64) -> Vec<f64> {
     for i in 1..n {
         let ii = i as f64;
         let two_i = 2.0 * ii;
-        let a1i =
-            2.0 * (ii + 1.0) * (ii + alpha_plus_beta + 1.0) * (two_i + alpha_plus_beta);
+        let a1i = 2.0 * (ii + 1.0) * (ii + alpha_plus_beta + 1.0) * (two_i + alpha_plus_beta);
         let a2i = (two_i + alpha_plus_beta + 1.0) * a2_minus_b2;
         let a3i = {
             let x = two_i + alpha_plus_beta;
@@ -243,10 +242,8 @@ impl BergotBasis {
                         out.push([
                             ug[i] * vf[j] * wf[k] * pow_m1,
                             uf[i] * vg[j] * wf[k] * pow_m1,
-                            wf[k] * pow_m2
-                                * (u * ug[i] * vf[j] + v * uf[i] * vg[j])
-                                + uf[i] * vf[j] * pow_m1
-                                    * (2.0 * o_m_w * wg[k] - m as f64 * wf[k]),
+                            wf[k] * pow_m2 * (u * ug[i] * vf[j] + v * uf[i] * vg[j])
+                                + uf[i] * vf[j] * pow_m1 * (2.0 * o_m_w * wg[k] - m as f64 * wf[k]),
                         ]);
                     }
                 }
@@ -255,4 +252,3 @@ impl BergotBasis {
         out
     }
 }
-

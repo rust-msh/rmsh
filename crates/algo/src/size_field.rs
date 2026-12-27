@@ -384,7 +384,9 @@ impl<'a> DistanceField<'a> {
             return Err(SizeFieldError::InvalidSize { value: h_far });
         }
         if !ramp_distance.is_finite() || ramp_distance <= 0.0 {
-            return Err(SizeFieldError::InvalidRampDistance { value: ramp_distance });
+            return Err(SizeFieldError::InvalidRampDistance {
+                value: ramp_distance,
+            });
         }
         Ok(Self {
             source,
@@ -465,7 +467,9 @@ impl SizeField for ComposedField<'_> {
     fn size_at(&self, p: DVec3) -> f64 {
         // non-empty by construction (ctor refuses the empty list)
         let mut iter = self.fields.iter().map(|f| f.size_at(p));
-        let first = iter.next().expect("composition is non-empty by construction");
+        let first = iter
+            .next()
+            .expect("composition is non-empty by construction");
         match self.composition {
             Composition::Min => iter.fold(first, f64::min),
             Composition::Max => iter.fold(first, f64::max),
@@ -560,9 +564,7 @@ fn build_lattice(
     for k in 0..=PROBE_DIVISIONS {
         for j in 0..=PROBE_DIVISIONS {
             for i in 0..=PROBE_DIVISIONS {
-                let p = min
-                    + extent
-                        * DVec3::new(i as f64 / n, j as f64 / n, k as f64 / n);
+                let p = min + extent * DVec3::new(i as f64 / n, j as f64 / n, k as f64 / n);
                 let h = inner.size_at(p);
                 if !h.is_finite() || h <= 0.0 {
                     return Err(SizeFieldError::InvalidInnerSample {
@@ -593,8 +595,7 @@ fn build_lattice(
             // saturating float->usize cast, then the per-axis floor
             (divisions as usize).max(1) + 1
         });
-        let total =
-            candidate[0] as f64 * candidate[1] as f64 * candidate[2] as f64;
+        let total = candidate[0] as f64 * candidate[1] as f64 * candidate[2] as f64;
         if total <= NODE_BUDGET as f64 {
             break candidate;
         }
@@ -612,11 +613,12 @@ fn build_lattice(
     for k in 0..dims[2] {
         for j in 0..dims[1] {
             for i in 0..dims[0] {
-                let p = min + DVec3::new(
-                    i as f64 * spacing.x,
-                    j as f64 * spacing.y,
-                    k as f64 * spacing.z,
-                );
+                let p = min
+                    + DVec3::new(
+                        i as f64 * spacing.x,
+                        j as f64 * spacing.y,
+                        k as f64 * spacing.z,
+                    );
                 let h = inner.size_at(p);
                 if !h.is_finite() || h <= 0.0 {
                     return Err(SizeFieldError::InvalidInnerSample {
@@ -740,7 +742,11 @@ impl<'a> GradientLimitedField<'a> {
         }
         let (min, max) = bbox;
         let extent = max - min;
-        if !min.is_finite() || !max.is_finite() || extent.x <= 0.0 || extent.y <= 0.0 || extent.z <= 0.0
+        if !min.is_finite()
+            || !max.is_finite()
+            || extent.x <= 0.0
+            || extent.y <= 0.0
+            || extent.z <= 0.0
         {
             return Err(SizeFieldError::DegenerateBounds { min, max });
         }
@@ -1014,13 +1020,23 @@ mod tests {
         for bad_factor in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             // Display comparison: NaN payloads break derived PartialEq
             assert_eq!(
-                CurvatureField::new(&src, bad_factor, 0.1, 1.0).unwrap_err().to_string(),
+                CurvatureField::new(&src, bad_factor, 0.1, 1.0)
+                    .unwrap_err()
+                    .to_string(),
                 SizeFieldError::InvalidCurvatureFactor { value: bad_factor }.to_string()
             );
         }
-        for (h_min, h_max) in [(0.0, 1.0), (-1.0, 1.0), (2.0, 1.0), (f64::NAN, 1.0), (0.1, f64::NAN)] {
+        for (h_min, h_max) in [
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (2.0, 1.0),
+            (f64::NAN, 1.0),
+            (0.1, f64::NAN),
+        ] {
             assert_eq!(
-                CurvatureField::new(&src, 1.0, h_min, h_max).unwrap_err().to_string(),
+                CurvatureField::new(&src, 1.0, h_min, h_max)
+                    .unwrap_err()
+                    .to_string(),
                 SizeFieldError::InvalidClampRange { h_min, h_max }.to_string()
             );
         }
@@ -1072,15 +1088,21 @@ mod tests {
         let src = PointSource { at: DVec3::ZERO };
         // Display comparison: NaN payloads break derived PartialEq
         assert_eq!(
-            DistanceField::new(&src, 0.0, 1.0, 1.0).unwrap_err().to_string(),
+            DistanceField::new(&src, 0.0, 1.0, 1.0)
+                .unwrap_err()
+                .to_string(),
             SizeFieldError::InvalidSize { value: 0.0 }.to_string()
         );
         assert_eq!(
-            DistanceField::new(&src, 1.0, -1.0, 1.0).unwrap_err().to_string(),
+            DistanceField::new(&src, 1.0, -1.0, 1.0)
+                .unwrap_err()
+                .to_string(),
             SizeFieldError::InvalidSize { value: -1.0 }.to_string()
         );
         assert_eq!(
-            DistanceField::new(&src, 1.0, 1.0, f64::NAN).unwrap_err().to_string(),
+            DistanceField::new(&src, 1.0, 1.0, f64::NAN)
+                .unwrap_err()
+                .to_string(),
             SizeFieldError::InvalidRampDistance { value: f64::NAN }.to_string()
         );
     }
@@ -1105,11 +1127,7 @@ mod tests {
     fn composed_field_min_takes_the_finest_answer() {
         let a = UniformField::new(0.5).unwrap();
         let b = FieldFn::new(|p: DVec3| if p.x > 0.0 { 0.2 } else { 2.0 });
-        let f = ComposedField::new(
-            vec![Box::new(a), Box::new(b)],
-            Composition::Min,
-        )
-        .unwrap();
+        let f = ComposedField::new(vec![Box::new(a), Box::new(b)], Composition::Min).unwrap();
         assert_eq!(f.composition(), Composition::Min);
         assert_eq!(f.size_at(DVec3::new(1.0, 0.0, 0.0)), 0.2);
         assert_eq!(f.size_at(DVec3::new(-1.0, 0.0, 0.0)), 0.5);
@@ -1119,11 +1137,7 @@ mod tests {
     fn composed_field_max_takes_the_coarsest_answer() {
         let a = UniformField::new(0.5).unwrap();
         let b = FieldFn::new(|p: DVec3| if p.x > 0.0 { 0.2 } else { 2.0 });
-        let f = ComposedField::new(
-            vec![Box::new(a), Box::new(b)],
-            Composition::Max,
-        )
-        .unwrap();
+        let f = ComposedField::new(vec![Box::new(a), Box::new(b)], Composition::Max).unwrap();
         assert_eq!(f.size_at(DVec3::new(1.0, 0.0, 0.0)), 0.5);
         assert_eq!(f.size_at(DVec3::new(-1.0, 0.0, 0.0)), 2.0);
     }
@@ -1181,8 +1195,8 @@ mod tests {
             (DVec3::ZERO, DVec3::new(f64::INFINITY, 1.0, 1.0)),
         ];
         for (min, max) in cases {
-            let err = GradientLimitedField::new(Box::new(inner.clone()), 1.0, (min, max))
-                .unwrap_err();
+            let err =
+                GradientLimitedField::new(Box::new(inner.clone()), 1.0, (min, max)).unwrap_err();
             assert!(
                 matches!(err, SizeFieldError::DegenerateBounds { .. }),
                 "expected DegenerateBounds for min={min:?}, max={max:?}, got {err:?}"
@@ -1200,12 +1214,9 @@ mod tests {
             bad_value: f64::NAN,
             good: 1.0,
         };
-        let err = GradientLimitedField::new(
-            Box::new(bad),
-            1.0,
-            (DVec3::ZERO, DVec3::new(2.0, 2.0, 2.0)),
-        )
-        .unwrap_err();
+        let err =
+            GradientLimitedField::new(Box::new(bad), 1.0, (DVec3::ZERO, DVec3::new(2.0, 2.0, 2.0)))
+                .unwrap_err();
         match &err {
             SizeFieldError::InvalidInnerSample { x, y, z, value } => {
                 assert_eq!((*x, *y, *z), (1.0, 1.0, 1.0));
@@ -1226,12 +1237,9 @@ mod tests {
             bad_value: -3.0,
             good: 0.1,
         };
-        let err = GradientLimitedField::new(
-            Box::new(bad),
-            1.0,
-            (DVec3::ZERO, DVec3::new(2.0, 2.0, 2.0)),
-        )
-        .unwrap_err();
+        let err =
+            GradientLimitedField::new(Box::new(bad), 1.0, (DVec3::ZERO, DVec3::new(2.0, 2.0, 2.0)))
+                .unwrap_err();
         match &err {
             SizeFieldError::InvalidInnerSample { x, y, z, value } => {
                 assert!((*x - 0.15).abs() < 1e-9);
@@ -1291,12 +1299,8 @@ mod tests {
     #[test]
     fn limited_field_clamps_queries_outside_the_bbox() {
         let inner = UniformField::new(1.0).unwrap();
-        let limited = GradientLimitedField::new(
-            Box::new(inner),
-            1.0,
-            (DVec3::ZERO, DVec3::ONE),
-        )
-        .unwrap();
+        let limited =
+            GradientLimitedField::new(Box::new(inner), 1.0, (DVec3::ZERO, DVec3::ONE)).unwrap();
         for out in [
             DVec3::new(-1.0, 0.5, 0.5),
             DVec3::new(0.5, 2.0, 0.5),
@@ -1395,7 +1399,11 @@ mod tests {
             DVec3::new(R, 0.0, 0.0),
             DVec3::new(-R, 0.0, 0.0),
             DVec3::new(0.0, R, 0.0),
-            DVec3::new(std::f64::consts::FRAC_1_SQRT_2 * R, std::f64::consts::FRAC_1_SQRT_2 * R, 0.0),
+            DVec3::new(
+                std::f64::consts::FRAC_1_SQRT_2 * R,
+                std::f64::consts::FRAC_1_SQRT_2 * R,
+                0.0,
+            ),
         ] {
             let h = f.size_at(rim_point);
             assert!(
@@ -1527,7 +1535,10 @@ mod tests {
         let step = 0.005;
         let n = (((3.5 - R) / step) as usize) + 1;
         let xs: Vec<f64> = (0..=n).map(|s| R + s as f64 * step).collect();
-        let hs: Vec<f64> = xs.iter().map(|x| f.size_at(DVec3::new(*x, 0.0, 0.0))).collect();
+        let hs: Vec<f64> = xs
+            .iter()
+            .map(|x| f.size_at(DVec3::new(*x, 0.0, 0.0)))
+            .collect();
         let lo_level = FACTOR * R + 0.1 * (H_MAX - FACTOR * R);
         let hi_level = FACTOR * R + 0.9 * (H_MAX - FACTOR * R);
         let crossing = |level: f64| -> f64 {

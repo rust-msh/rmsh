@@ -90,12 +90,12 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     // Translate + scale into the unit box (indices unchanged)
     let (min_x, min_y) = (f64::MAX, f64::MAX);
     let (max_x, max_y) = (f64::MIN, f64::MIN);
-    let (min_x, min_y) = pts.iter().fold((min_x, min_y), |(a, b), p| {
-        (a.min(p[0]), b.min(p[1]))
-    });
-    let (max_x, max_y) = pts.iter().fold((max_x, max_y), |(a, b), p| {
-        (a.max(p[0]), b.max(p[1]))
-    });
+    let (min_x, min_y) = pts
+        .iter()
+        .fold((min_x, min_y), |(a, b), p| (a.min(p[0]), b.min(p[1])));
+    let (max_x, max_y) = pts
+        .iter()
+        .fold((max_x, max_y), |(a, b), p| (a.max(p[0]), b.max(p[1])));
     let scale = (max_x - min_x).max(max_y - min_y).max(1e-12);
     let scaled: Vec<[f64; 2]> = pts
         .iter()
@@ -160,7 +160,8 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     // link in O(1) (full-scan fallbacks preserve the old behaviour on any
     // stale hint). Both were full O(T) scans and dominated the build time
     // (measured 94% at n = 5000).
-    let mut triangles: Vec<[usize; 3]> = vec![tri_ccw([st_start, st_start + 1, st_start + 2], &all)];
+    let mut triangles: Vec<[usize; 3]> =
+        vec![tri_ccw([st_start, st_start + 1, st_start + 2], &all)];
     let mut nbr: Vec<[i32; 3]> = vec![[-1; 3]];
     // vertex -> incident live triangles (Gmsh's adjv): the legalize
     // carrier lookup scans one endpoint's star instead of the whole
@@ -341,8 +342,7 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
                 if o >= 0 && tri_has_edge(triangles[o as usize], u, v) {
                     Some(o as usize)
                 } else {
-                    (0..triangles.len())
-                        .find(|&oj| oj != ti && tri_has_edge(triangles[oj], u, v))
+                    (0..triangles.len()).find(|&oj| oj != ti && tri_has_edge(triangles[oj], u, v))
                 }
             };
             triangles[ti] = t0;
@@ -367,10 +367,7 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
                 patch_neighbours(
                     &mut nbr,
                     &mut adjv,
-                    &[
-                        (ti, tri, dn0),
-                        (oj, ntri, dead_nbr),
-                    ],
+                    &[(ti, tri, dn0), (oj, ntri, dead_nbr)],
                     &new_tris,
                 );
             } else {
@@ -486,9 +483,7 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
             let o2 = crate::predicates::orient2d_sign(all[w], all[db], all[x]);
             let o3 = crate::predicates::orient2d_sign(all[db], all[x], all[da]);
             let o4 = crate::predicates::orient2d_sign(all[x], all[da], all[w]);
-            if !((o1 > 0 && o2 > 0 && o3 > 0 && o4 > 0)
-                || (o1 < 0 && o2 < 0 && o3 < 0 && o4 < 0))
-            {
+            if !((o1 > 0 && o2 > 0 && o3 > 0 && o4 > 0) || (o1 < 0 && o2 < 0 && o3 < 0 && o4 < 0)) {
                 continue;
             }
             let n0 = tri_ccw([da, w, x], &all);
@@ -833,8 +828,14 @@ mod tests {
         let tris = triangulate_points(&pts);
         // trace: replicate scaled set + st to see the pre-discard mesh
         eprintln!("n={}", pts.len());
-        let mut sorted_tris: Vec<[usize; 3]> =
-            tris.iter().map(|t| { let mut s = *t; s.sort(); s }).collect();
+        let mut sorted_tris: Vec<[usize; 3]> = tris
+            .iter()
+            .map(|t| {
+                let mut s = *t;
+                s.sort();
+                s
+            })
+            .collect();
         sorted_tris.sort();
         let orig_len = sorted_tris.len();
         sorted_tris.dedup();
@@ -907,11 +908,7 @@ mod tests {
         let poly = Polygon2D::new(vec![[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]]);
         let mesh = mesh_polygon(&poly, 0.3).expect("meshing should succeed");
         for elem in &mesh.elements {
-            let pts: Vec<_> = elem
-                .node_ids
-                .iter()
-                .map(|id| &mesh.nodes[id])
-                .collect();
+            let pts: Vec<_> = elem.node_ids.iter().map(|id| &mesh.nodes[id]).collect();
             let cx = pts.iter().map(|n| n.position.x).sum::<f64>() / pts.len() as f64;
             let cy = pts.iter().map(|n| n.position.y).sum::<f64>() / pts.len() as f64;
             assert!(

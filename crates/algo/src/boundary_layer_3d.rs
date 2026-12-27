@@ -147,10 +147,7 @@ impl BoundaryLayer3D {
                 self.first_height
             )));
         }
-        if !self.clamp_safety.is_finite()
-            || self.clamp_safety <= 0.0
-            || self.clamp_safety > 0.5
-        {
+        if !self.clamp_safety.is_finite() || self.clamp_safety <= 0.0 || self.clamp_safety > 0.5 {
             return Err(BoundaryLayer3DError::InvalidSpec(format!(
                 "clamp_safety must be finite in (0, 0.5], got {}",
                 self.clamp_safety
@@ -249,11 +246,7 @@ fn ray_triangle_hit(orig: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
         return f64::INFINITY;
     }
     let t = vdot(e2, q) * inv;
-    if t > 1e-12 {
-        t
-    } else {
-        f64::INFINITY
-    }
+    if t > 1e-12 { t } else { f64::INFINITY }
 }
 
 // ─── Input surface plumbing ──────────────────────────────────────────────────
@@ -418,12 +411,7 @@ pub fn insert_boundary_layers_3d(
     // ── Ring 0: the closed surface, canonicalized to outward orientation ──
     let sd = collect_surface(surface)?;
     let n = sd.verts.len();
-    let vidx: HashMap<u64, usize> = sd
-        .verts
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| (v, i))
-        .collect();
+    let vidx: HashMap<u64, usize> = sd.verts.iter().enumerate().map(|(i, &v)| (v, i)).collect();
 
     // ── Preventive collision caps: per-vertex ray-cast along the inward ray ──
     // Clearance of vertex v = distance along its inward ray (-normal) to the
@@ -573,7 +561,11 @@ pub fn insert_boundary_layers_3d(
         core.add_node(Node::new(*id, p[0], p[1], p[2]));
     }
     for (i, ids) in core_tris.iter().enumerate() {
-        core.add_element(Element::new(i as u64 + 1, ElementType::Triangle3, ids.to_vec()));
+        core.add_element(Element::new(
+            i as u64 + 1,
+            ElementType::Triangle3,
+            ids.to_vec(),
+        ));
     }
     let tets = tetrahedralize_closed_surface(&core).map_err(|e| {
         BoundaryLayer3DError::Generation(format!("interior tetrahedralization failed: {e}"))
@@ -582,10 +574,7 @@ pub fn insert_boundary_layers_3d(
     let mut tets_volume = 0.0;
     for node in tets.nodes.values() {
         if !all_pos.contains_key(&node.id) {
-            all_pos.insert(
-                node.id,
-                [node.position.x, node.position.y, node.position.z],
-            );
+            all_pos.insert(node.id, [node.position.x, node.position.y, node.position.z]);
             out.add_node(node.clone());
         }
     }
@@ -602,7 +591,11 @@ pub fn insert_boundary_layers_3d(
             })
             .collect::<Result<Vec<_>, _>>()?;
         tets_volume += tet_volume6(p[0], p[1], p[2], p[3]).abs() / 6.0;
-        out.add_element(Element::new(eid, ElementType::Tetrahedron4, e.node_ids.clone()));
+        out.add_element(Element::new(
+            eid,
+            ElementType::Tetrahedron4,
+            e.node_ids.clone(),
+        ));
         eid += 1;
     }
 
@@ -641,10 +634,7 @@ mod tests {
     }
     impl AssertF64 for f64 {
         fn assert_close(self, other: f64) {
-            assert!(
-                (self - other).abs() < 1e-12,
-                "{self} != {other}"
-            );
+            assert!((self - other).abs() < 1e-12, "{self} != {other}");
         }
     }
 
@@ -686,7 +676,11 @@ mod tests {
             [1, 5, 8], // left x=0, diagonal (1,8)
         ];
         for (i, t) in tris.iter().enumerate() {
-            m.add_element(Element::new(i as u64 + 1, ElementType::Triangle3, t.to_vec()));
+            m.add_element(Element::new(
+                i as u64 + 1,
+                ElementType::Triangle3,
+                t.to_vec(),
+            ));
         }
         m
     }
@@ -844,7 +838,11 @@ mod tests {
                 );
             }
         }
-        assert_eq!(count_type(&out, ElementType::Prism6), 36, "12 tris x 3 layers");
+        assert_eq!(
+            count_type(&out, ElementType::Prism6),
+            36,
+            "12 tris x 3 layers"
+        );
     }
 
     // ── Pin: counts, positivity, volume conservation (unit cube) ─────────────
@@ -863,7 +861,11 @@ mod tests {
         assert_eq!(count_type(&out, ElementType::Prism6), 36);
         assert_eq!(count_type(&out, ElementType::Triangle3), 12);
         assert_eq!(count_type(&out, ElementType::Tetrahedron4), 12);
-        assert_eq!(out.node_count(), 8 + 8 * 3 + 1, "surface + 3 rings + centroid");
+        assert_eq!(
+            out.node_count(),
+            8 + 8 * 3 + 1,
+            "surface + 3 rings + centroid"
+        );
 
         assert_all_positive(&out);
 
@@ -896,14 +898,23 @@ mod tests {
     #[test]
     fn area_weighted_normal_pinned_on_irregular_tet() {
         let mut m = Mesh::new();
-        let pts: [[f64; 3]; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]];
+        let pts: [[f64; 3]; 4] = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 2.0],
+        ];
         for (i, p) in pts.iter().enumerate() {
             m.add_node(Node::new(i as u64 + 1, p[0], p[1], p[2]));
         }
         // outward windings (see the derivation in the test body comment)
         let tris: [[u64; 3]; 4] = [[1, 3, 2], [1, 2, 4], [1, 4, 3], [2, 3, 4]];
         for (i, t) in tris.iter().enumerate() {
-            m.add_element(Element::new(i as u64 + 1, ElementType::Triangle3, t.to_vec()));
+            m.add_element(Element::new(
+                i as u64 + 1,
+                ElementType::Triangle3,
+                t.to_vec(),
+            ));
         }
         let spec = BoundaryLayer3D::new(1, 0.01, 1.0);
         let out = insert_boundary_layers_3d(&m, &spec).expect("layers insert");
@@ -975,7 +986,11 @@ mod tests {
         // (advance equals ring 2's): 12 tris x 2 moving transitions = 24
         assert_eq!(count_type(&out, ElementType::Prism6), 24);
         assert_eq!(count_type(&out, ElementType::Triangle3), 12);
-        assert_eq!(out.node_count(), 8 + 8 + 8 + 1, "surface + 2 rings + centroid");
+        assert_eq!(
+            out.node_count(),
+            8 + 8 + 8 + 1,
+            "surface + 2 rings + centroid"
+        );
 
         assert_all_positive(&out);
         let (prisms, tets) = volume_split(&out);
@@ -1006,7 +1021,11 @@ mod tests {
 
         assert_eq!(count_type(&out, ElementType::Prism6), 12);
         assert_eq!(count_type(&out, ElementType::Triangle3), 12);
-        assert_eq!(out.node_count(), 8 + 8 + 1, "surface + ring 1 (3 stalled) + centroid");
+        assert_eq!(
+            out.node_count(),
+            8 + 8 + 1,
+            "surface + ring 1 (3 stalled) + centroid"
+        );
 
         // the clamped position exists EXACTLY ONCE per corner (node reuse):
         // corner (0,0,0) clamps to (0.0045, 0.0045, 0.045)

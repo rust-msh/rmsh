@@ -123,7 +123,11 @@ impl Boundary {
                 for &k in &incident[v as usize] {
                     tris.push(k);
                     let t = self.tris[k];
-                    let p = [self.points[t[0] as usize], self.points[t[1] as usize], self.points[t[2] as usize]];
+                    let p = [
+                        self.points[t[0] as usize],
+                        self.points[t[1] as usize],
+                        self.points[t[2] as usize],
+                    ];
                     volume6 += dot(p[0], cross(sub(p[1], p[0]), sub(p[2], p[0])));
                     for &w in &t {
                         if !done[w as usize] {
@@ -154,7 +158,10 @@ fn boundary_polygons(mesh: &Mesh) -> Vec<Vec<u64>> {
         }
         has_volume = true;
         for face in elem.etype.faces() {
-            let nodes: Vec<u64> = face.iter().filter_map(|&li| elem.node_ids.get(li).copied()).collect();
+            let nodes: Vec<u64> = face
+                .iter()
+                .filter_map(|&li| elem.node_ids.get(li).copied())
+                .collect();
             if nodes.len() != face.len() {
                 continue;
             }
@@ -207,7 +214,8 @@ fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
         }
         let (t0, t1) = (b.tris[ts[0]], b.tris[ts[1]]);
         // the apex of each triangle w.r.t. the shared edge
-        let apex = |t: [u32; 3]| -> u32 { *t.iter().find(|v| **v != key[0] && **v != key[1]).unwrap() };
+        let apex =
+            |t: [u32; 3]| -> u32 { *t.iter().find(|v| **v != key[0] && **v != key[1]).unwrap() };
         let (y, x) = (b.points[apex(t1) as usize], b.points[apex(t0) as usize]);
         let x0 = b.points[t0[0] as usize];
         let x1 = b.points[t0[1] as usize];
@@ -251,7 +259,10 @@ fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), Strin
     if let Some(([a, b], users)) = edge_tris.iter().find(|(_, u)| u.len() != 2) {
         return Err(match users.len() {
             0..=1 => format!("the boundary is not closed (edge {a}-{b} has one triangle)"),
-            _ => format!("the boundary is not manifold (edge {a}-{b} has {} triangles)", users.len()),
+            _ => format!(
+                "the boundary is not manifold (edge {a}-{b} has {} triangles)",
+                users.len()
+            ),
         });
     }
     // Breadth-first: neighbours traverse the shared edge the other way.
@@ -287,7 +298,9 @@ fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), Strin
                 let opposite = (0..3).any(|i| u[i] == b && u[(i + 1) % 3] == a);
                 if visited[j] {
                     if !opposite {
-                        return Err(format!("the boundary is inconsistently oriented at edge {a}-{b}"));
+                        return Err(format!(
+                            "the boundary is inconsistently oriented at edge {a}-{b}"
+                        ));
                     }
                     continue;
                 }

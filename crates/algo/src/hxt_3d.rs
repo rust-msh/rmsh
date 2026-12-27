@@ -149,11 +149,10 @@ use rmsh_model::{ElementType, Mesh};
 
 use crate::delaunay_3d::Delaunay3D;
 use crate::mesh_optimize::{
-    edge_collapse_pass, edge_removal_pass_3_2, edge_swap_pass, free_nodes, is_sliver_tet,
-    mean_edge_length, mesh_worst_quality_tuple, min_dihedral_deg_tet,
-    normalize_orientations, radius_edge_ratio_tet, relocate_candidate_for_node,
-    signed_volume_tet, star_tets, tetmesh_to_mesh_referenced, OptimizeConfig, QualityMetric,
-    TetMeshQualityStats, VOL_EPS,
+    OptimizeConfig, QualityMetric, TetMeshQualityStats, VOL_EPS, edge_collapse_pass,
+    edge_removal_pass_3_2, edge_swap_pass, free_nodes, is_sliver_tet, mean_edge_length,
+    mesh_worst_quality_tuple, min_dihedral_deg_tet, normalize_orientations, radius_edge_ratio_tet,
+    relocate_candidate_for_node, signed_volume_tet, star_tets, tetmesh_to_mesh_referenced,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -440,8 +439,7 @@ impl Mesher3D for Hxt3D {
             params,
         )?;
         if self.quality_gate
-            && crate::delaunay_3d::quality_score(&mesh)
-                < crate::delaunay_3d::quality_score(&base)
+            && crate::delaunay_3d::quality_score(&mesh) < crate::delaunay_3d::quality_score(&base)
         {
             return Ok(base);
         }
@@ -729,7 +727,7 @@ impl TetOwnership {
 mod tests {
     use super::*;
     use crate::delaunay_3d::Delaunay3D;
-    use crate::mesh_optimize::{mesh_quality_stats, signed_volume_tet, MeshQualityOptimizer};
+    use crate::mesh_optimize::{MeshQualityOptimizer, mesh_quality_stats, signed_volume_tet};
     use crate::traits::Mesher3D;
     use rmsh_model::{Element, ElementType, Mesh, Node};
 
@@ -867,11 +865,9 @@ mod tests {
             for i in 0..4 {
                 for j in (i + 1)..4 {
                     assert_ne!(
-                        colors[tet.nodes[i] as usize],
-                        colors[tet.nodes[j] as usize],
+                        colors[tet.nodes[i] as usize], colors[tet.nodes[j] as usize],
                         "edge ({}, {}) is monochromatic",
-                        tet.nodes[i],
-                        tet.nodes[j]
+                        tet.nodes[i], tet.nodes[j]
                     );
                 }
             }
@@ -950,9 +946,16 @@ mod tests {
         let (q_in, q_ser, q_par, stats) = serial_vs_parallel(1.0, 1.0, 1.0, 0.4);
         eprintln!(
             "box parity: input(min={:.3}, p95={:.3}) serial(min={:.3}, p95={:.3}, sliver={:.4}, n={}) parallel(min={:.3}, p95={:.3}, sliver={:.4}, n={}) stats={stats:?}",
-            q_in.min_dihedral_deg, q_in.p95_radius_edge,
-            q_ser.min_dihedral_deg, q_ser.p95_radius_edge, q_ser.sliver_fraction, q_ser.tet_count,
-            q_par.min_dihedral_deg, q_par.p95_radius_edge, q_par.sliver_fraction, q_par.tet_count
+            q_in.min_dihedral_deg,
+            q_in.p95_radius_edge,
+            q_ser.min_dihedral_deg,
+            q_ser.p95_radius_edge,
+            q_ser.sliver_fraction,
+            q_ser.tet_count,
+            q_par.min_dihedral_deg,
+            q_par.p95_radius_edge,
+            q_par.sliver_fraction,
+            q_par.tet_count
         );
         // Non-degradation vs the un-optimized input (the serial optimizer's
         // own pinning style), on both axes.
@@ -991,9 +994,16 @@ mod tests {
         let (q_in, q_ser, q_par, stats) = serial_vs_parallel(1.8, 1.1, 0.9, 0.38);
         eprintln!(
             "stretched parity: input(min={:.3}, p95={:.3}) serial(min={:.3}, p95={:.3}, sliver={:.4}, n={}) parallel(min={:.3}, p95={:.3}, sliver={:.4}, n={}) stats={stats:?}",
-            q_in.min_dihedral_deg, q_in.p95_radius_edge,
-            q_ser.min_dihedral_deg, q_ser.p95_radius_edge, q_ser.sliver_fraction, q_ser.tet_count,
-            q_par.min_dihedral_deg, q_par.p95_radius_edge, q_par.sliver_fraction, q_par.tet_count
+            q_in.min_dihedral_deg,
+            q_in.p95_radius_edge,
+            q_ser.min_dihedral_deg,
+            q_ser.p95_radius_edge,
+            q_ser.sliver_fraction,
+            q_ser.tet_count,
+            q_par.min_dihedral_deg,
+            q_par.p95_radius_edge,
+            q_par.sliver_fraction,
+            q_par.tet_count
         );
         // Bit-equal to serial on all three axes (measured).
         assert!(q_par.min_dihedral_deg >= q_ser.min_dihedral_deg);
@@ -1013,9 +1023,16 @@ mod tests {
         let (q_in, q_ser, q_par, stats) = serial_vs_parallel(3.2, 0.55, 0.45, 0.26);
         eprintln!(
             "slender parity: input(min={:.3}, p95={:.3}) serial(min={:.3}, p95={:.3}, sliver={:.4}, n={}) parallel(min={:.3}, p95={:.3}, sliver={:.4}, n={}) stats={stats:?}",
-            q_in.min_dihedral_deg, q_in.p95_radius_edge,
-            q_ser.min_dihedral_deg, q_ser.p95_radius_edge, q_ser.sliver_fraction, q_ser.tet_count,
-            q_par.min_dihedral_deg, q_par.p95_radius_edge, q_par.sliver_fraction, q_par.tet_count
+            q_in.min_dihedral_deg,
+            q_in.p95_radius_edge,
+            q_ser.min_dihedral_deg,
+            q_ser.p95_radius_edge,
+            q_ser.sliver_fraction,
+            q_ser.tet_count,
+            q_par.min_dihedral_deg,
+            q_par.p95_radius_edge,
+            q_par.sliver_fraction,
+            q_par.tet_count
         );
         // Min and radius-edge bit-equal to serial (measured).
         assert!(q_par.min_dihedral_deg >= q_ser.min_dihedral_deg - 1e-9);
@@ -1072,7 +1089,10 @@ mod tests {
             )
             .unwrap();
 
-        assert!(meshes_bit_identical(&run_a, &run_b), "two all-core runs differ");
+        assert!(
+            meshes_bit_identical(&run_a, &run_b),
+            "two all-core runs differ"
+        );
         assert!(
             meshes_bit_identical(&run_a, &run_c),
             "single-thread run differs from all-core run"

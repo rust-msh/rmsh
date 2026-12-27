@@ -6,8 +6,7 @@ use crate::{Result, Solid, SpringrepError};
 
 /// Import a STEP document as a single solid.
 pub fn read_step(text: &[u8]) -> Result<Solid> {
-    springrep::step::read_part(text, "part")
-        .map_err(|e| SpringrepError::StepImport(e.to_string()))
+    springrep::step::read_part(text, "part").map_err(|e| SpringrepError::StepImport(e.to_string()))
 }
 
 /// Export `shape` as a STEP document.

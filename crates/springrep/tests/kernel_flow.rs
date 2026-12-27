@@ -5,10 +5,7 @@
 use rmsh_springrep::{boolean, measure, primitives, step, transform};
 
 fn approx(a: f64, b: f64, tol: f64) {
-    assert!(
-        (a - b).abs() <= tol,
-        "{a} vs {b} (tol {tol})"
-    );
+    assert!((a - b).abs() <= tol, "{a} vs {b} (tol {tol})");
 }
 
 /// A box with a half-sphere notch on its x = 2 face: the removed volume is
@@ -29,7 +26,11 @@ fn union_and_intersection_have_expected_volumes() {
     let b = primitives::box_solid([0.5, 0.0, 0.0], [1.0, 1.0, 1.0]).expect("box builds");
 
     // Two unit boxes overlapping by a 0.5 x 1 x 1 slab.
-    approx(measure::volume(&boolean::union(&a, &b).unwrap()), 1.5, 1.0e-6);
+    approx(
+        measure::volume(&boolean::union(&a, &b).unwrap()),
+        1.5,
+        1.0e-6,
+    );
     approx(
         measure::volume(&boolean::intersection(&a, &b).unwrap()),
         0.5,
@@ -51,9 +52,13 @@ fn translate_moves_the_bbox_and_preserves_volume() {
 #[test]
 fn rotate_about_z_quarter_turn_swaps_the_xy_extent() {
     let box_ = primitives::box_solid([0.0, 0.0, 0.0], [1.0, 2.0, 3.0]).expect("box builds");
-    let turned =
-        transform::rotate(&box_, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2)
-            .expect("rotate succeeds");
+    let turned = transform::rotate(
+        &box_,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        std::f64::consts::FRAC_PI_2,
+    )
+    .expect("rotate succeeds");
     let (lo, hi) = measure::bounding_box(&turned).expect("a bbox");
     approx(hi[0] - lo[0], 2.0, 1.0e-9);
     approx(hi[1] - lo[1], 1.0, 1.0e-9);

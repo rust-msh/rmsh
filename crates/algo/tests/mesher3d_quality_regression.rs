@@ -9,8 +9,8 @@
 // a distance in the corpus tests; the quality card owns the gap).
 
 use rmsh_algo::{
-    box_surface, format_tet_stats, tet_quality_stats, Delaunay3D, Frontal3D, Hxt3D, MeshParams,
-    Mesher3D, TetQualityStats,
+    Delaunay3D, Frontal3D, Hxt3D, MeshParams, Mesher3D, TetQualityStats, box_surface,
+    format_tet_stats, tet_quality_stats,
 };
 
 fn assert_quality_baseline(name: &str, stats: TetQualityStats) {
@@ -20,7 +20,11 @@ fn assert_quality_baseline(name: &str, stats: TetQualityStats) {
     // the 3-D quality card: the wired flip-convergence arm moved the
     // cube from p95 20.6 / sliver 3.3% to p95 8.9 / sliver 2.6%).
     assert!(stats.tet_count > 0, "{} produced no tets", name);
-    assert!(stats.min_dihedral_deg > 5.0, "{} min dihedral too low", name);
+    assert!(
+        stats.min_dihedral_deg > 5.0,
+        "{} min dihedral too low",
+        name
+    );
     assert!(
         stats.p95_radius_edge <= 10.0,
         "{} radius-edge above the measured bound",
@@ -61,8 +65,16 @@ fn mesher3d_quality_baseline_stretched_box() {
     eprintln!("{}", format_tet_stats("hxt3d_stretched", &qh));
 
     assert!(qd.tet_count > 0 && qf.tet_count > 0 && qh.tet_count > 0);
-    assert!(qd.min_dihedral_deg.is_finite() && qf.min_dihedral_deg.is_finite() && qh.min_dihedral_deg.is_finite());
-    assert!(qd.p95_radius_edge.is_finite() && qf.p95_radius_edge.is_finite() && qh.p95_radius_edge.is_finite());
+    assert!(
+        qd.min_dihedral_deg.is_finite()
+            && qf.min_dihedral_deg.is_finite()
+            && qh.min_dihedral_deg.is_finite()
+    );
+    assert!(
+        qd.p95_radius_edge.is_finite()
+            && qf.p95_radius_edge.is_finite()
+            && qh.p95_radius_edge.is_finite()
+    );
     assert!((0.0..=1.0).contains(&qd.sliver_fraction));
     assert!((0.0..=1.0).contains(&qf.sliver_fraction));
     assert!((0.0..=1.0).contains(&qh.sliver_fraction));
@@ -96,7 +108,15 @@ fn mesher3d_quality_slender_box_edge_pressure() {
 
     assert!(qd.tet_count > 0 && qf.tet_count > 0 && qh.tet_count > 0);
     assert!(qd.min_dihedral_deg > 0.05 && qf.min_dihedral_deg > 0.05 && qh.min_dihedral_deg > 0.05);
-    assert!(qd.p95_radius_edge.is_finite() && qf.p95_radius_edge.is_finite() && qh.p95_radius_edge.is_finite());
-    assert!(qd.p95_radius_edge < 80000.0 && qf.p95_radius_edge < 80000.0 && qh.p95_radius_edge < 80000.0);
+    assert!(
+        qd.p95_radius_edge.is_finite()
+            && qf.p95_radius_edge.is_finite()
+            && qh.p95_radius_edge.is_finite()
+    );
+    assert!(
+        qd.p95_radius_edge < 80000.0
+            && qf.p95_radius_edge < 80000.0
+            && qh.p95_radius_edge < 80000.0
+    );
     assert!(qd.sliver_fraction < 0.60 && qf.sliver_fraction < 0.60 && qh.sliver_fraction < 0.60);
 }

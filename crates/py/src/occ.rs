@@ -11,7 +11,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rmsh_springrep::{Solid, boolean, measure, primitives, step, transform};
 
-use crate::state::{with_current_model, OccShape};
+use crate::state::{OccShape, with_current_model};
 
 fn insert_body(model: &mut crate::state::Model, dim: i32, body: Solid) -> i32 {
     let tag = model.alloc_tag();
@@ -36,7 +36,13 @@ fn polygon_face(points: &[DVec3]) -> rmsh_springrep::Result<Solid> {
 #[pyfunction]
 #[pyo3(signature = (x, y, z, dx, dy, dz, tag=-1))]
 pub fn model_occ_add_box(
-    x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, tag: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let body = primitives::box_solid([x, y, z], [dx, dy, dz]).map_err(build_err)?;
@@ -70,7 +76,14 @@ pub fn model_occ_add_sphere(x: f64, y: f64, z: f64, r: f64, tag: i32) -> PyResul
 #[pyfunction]
 #[pyo3(signature = (x, y, z, dx, dy, dz, r, tag=-1))]
 pub fn model_occ_add_cylinder(
-    x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, r: f64, tag: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    r: f64,
+    tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let axis = DVec3::new(dx, dy, dz);
@@ -91,7 +104,15 @@ pub fn model_occ_add_cylinder(
 #[pyfunction]
 #[pyo3(signature = (x, y, z, dx, dy, dz, r1, r2, tag=-1))]
 pub fn model_occ_add_cone(
-    x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, r1: f64, r2: f64, tag: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    r1: f64,
+    r2: f64,
+    tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let axis = DVec3::new(dx, dy, dz);
@@ -114,7 +135,15 @@ pub fn model_occ_add_cone(
 #[pyfunction]
 #[pyo3(signature = (x, y, z, dx, dy, dz, r1, r2, tag=-1))]
 pub fn model_occ_add_torus(
-    x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, r1: f64, r2: f64, tag: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    r1: f64,
+    r2: f64,
+    tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let axis = DVec3::new(dx, dy, dz);
@@ -135,7 +164,12 @@ pub fn model_occ_add_torus(
 #[pyfunction]
 #[pyo3(signature = (x, y, z, dx, dy, tag=-1))]
 pub fn model_occ_add_rectangle(
-    x: f64, y: f64, z: f64, dx: f64, dy: f64, tag: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dy: f64,
+    tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let body = primitives::planar_rect(
@@ -209,7 +243,7 @@ pub fn model_occ_add_line(start_tag: i32, end_tag: i32, tag: i32) -> PyResult<i3
             _ => {
                 return Err(PyValueError::new_err(
                     "addLine endpoints must be point entities",
-                ))
+                ));
             }
         };
         let t = match tag {
@@ -224,7 +258,10 @@ pub fn model_occ_add_line(start_tag: i32, end_tag: i32, tag: i32) -> PyResult<i3
 #[pyfunction]
 #[pyo3(signature = (start_tag, center_tag, end_tag, tag=-1))]
 pub fn model_occ_add_circle_arc(
-    start_tag: i32, center_tag: i32, end_tag: i32, tag: i32,
+    start_tag: i32,
+    center_tag: i32,
+    end_tag: i32,
+    tag: i32,
 ) -> PyResult<i32> {
     with_current_model(|model| {
         let pts = match (
@@ -232,12 +269,14 @@ pub fn model_occ_add_circle_arc(
             model.shapes.get(&center_tag),
             model.shapes.get(&end_tag),
         ) {
-            (
-                Some(OccShape::Point(a)),
-                Some(OccShape::Point(c)),
-                Some(OccShape::Point(b)),
-            ) => (*a, *c, *b),
-            _ => return Err(PyValueError::new_err("addCircleArc requires point entities")),
+            (Some(OccShape::Point(a)), Some(OccShape::Point(c)), Some(OccShape::Point(b))) => {
+                (*a, *c, *b)
+            }
+            _ => {
+                return Err(PyValueError::new_err(
+                    "addCircleArc requires point entities",
+                ));
+            }
         };
         let t = match tag {
             -1 => model.alloc_tag(),
@@ -276,9 +315,13 @@ pub fn model_occ_add_curve_loop(curve_tags: Vec<i32>, tag: i32) -> PyResult<i32>
             -1 => model.alloc_tag(),
             t => t,
         };
-        model
-            .shapes
-            .insert(t, OccShape::Loop { dim: 1, members: curve_tags });
+        model.shapes.insert(
+            t,
+            OccShape::Loop {
+                dim: 1,
+                members: curve_tags,
+            },
+        );
         Ok(t)
     })
 }
@@ -331,9 +374,13 @@ pub fn model_occ_add_surface_loop(surface_tags: Vec<i32>, tag: i32) -> PyResult<
             -1 => model.alloc_tag(),
             t => t,
         };
-        model
-            .shapes
-            .insert(t, OccShape::Loop { dim: 2, members: surface_tags });
+        model.shapes.insert(
+            t,
+            OccShape::Loop {
+                dim: 2,
+                members: surface_tags,
+            },
+        );
         Ok(t)
     })
 }
@@ -376,7 +423,7 @@ fn fold_boolean(
             _ => {
                 return Err(PyValueError::new_err(format!(
                     "boolean object entity {first_tag} is not a CAD shape"
-                )))
+                )));
             }
         };
         for (_, t) in objects_iter {
@@ -385,7 +432,7 @@ fn fold_boolean(
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "boolean object entity {t} is not a CAD shape"
-                    )))
+                    )));
                 }
             };
             current = match flavor {
@@ -401,7 +448,7 @@ fn fold_boolean(
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "boolean tool entity {t} is not a CAD shape"
-                    )))
+                    )));
                 }
             };
             current = match flavor {
@@ -521,7 +568,13 @@ pub fn model_occ_fragment(
     remove_object: bool,
     remove_tool: bool,
 ) -> PyResult<(Vec<(i32, i32)>, Vec<Vec<(i32, i32)>>)> {
-    let _ = (object_dim_tags, tool_dim_tags, tag, remove_object, remove_tool);
+    let _ = (
+        object_dim_tags,
+        tool_dim_tags,
+        tag,
+        remove_object,
+        remove_tool,
+    );
     Err(PyNotImplementedError::new_err(
         "occ.fragment needs the general n-ary boolean with output splitting - not wired in v1",
     ))
@@ -548,7 +601,14 @@ pub fn model_occ_translate(dim_tags: Vec<(i32, i32)>, dx: f64, dy: f64, dz: f64)
 #[pyfunction]
 #[pyo3(signature = (dim_tags, x, y, z, ax, ay, az, angle))]
 pub fn model_occ_rotate(
-    dim_tags: Vec<(i32, i32)>, x: f64, y: f64, z: f64, ax: f64, ay: f64, az: f64, angle: f64,
+    dim_tags: Vec<(i32, i32)>,
+    x: f64,
+    y: f64,
+    z: f64,
+    ax: f64,
+    ay: f64,
+    az: f64,
+    angle: f64,
 ) -> PyResult<()> {
     with_current_model(|model| {
         let axis = DVec3::new(ax, ay, az);
@@ -572,7 +632,13 @@ pub fn model_occ_rotate(
 #[pyfunction]
 #[pyo3(signature = (dim_tags, x, y, z, a, b, c))]
 pub fn model_occ_dilate(
-    dim_tags: Vec<(i32, i32)>, x: f64, y: f64, z: f64, a: f64, b: f64, c: f64,
+    dim_tags: Vec<(i32, i32)>,
+    x: f64,
+    y: f64,
+    z: f64,
+    a: f64,
+    b: f64,
+    c: f64,
 ) -> PyResult<()> {
     with_current_model(|model| {
         for (_, t) in &dim_tags {
@@ -713,7 +779,12 @@ pub fn model_occ_chamfer(tag: i32, curve_tags: Vec<i32>, distances: Vec<f64>) ->
 #[pyfunction]
 #[pyo3(signature = (tag, face_idx, dx, dy, dz, distance))]
 pub fn model_occ_extrude(
-    tag: i32, face_idx: i32, dx: f64, dy: f64, dz: f64, distance: f64,
+    tag: i32,
+    face_idx: i32,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    distance: f64,
 ) -> PyResult<i32> {
     let _ = (tag, face_idx, dx, dy, dz, distance);
     Err(PyNotImplementedError::new_err(
@@ -724,7 +795,17 @@ pub fn model_occ_extrude(
 
 #[pyfunction]
 #[pyo3(signature = (tag, face_idx, ax, ay, az, dx, dy, dz, angle))]
-pub fn model_occ_revolve(tag: i32, face_idx: i32, ax: f64, ay: f64, az: f64, dx: f64, dy: f64, dz: f64, angle: f64) -> PyResult<i32> {
+pub fn model_occ_revolve(
+    tag: i32,
+    face_idx: i32,
+    ax: f64,
+    ay: f64,
+    az: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    angle: f64,
+) -> PyResult<i32> {
     let _ = (tag, face_idx, ax, ay, az, dx, dy, dz, angle);
     Err(PyNotImplementedError::new_err(
         "occ.revolve from a solid's face is not wired in v1",

@@ -8,20 +8,18 @@
 // `corpus_benchmark` harness times the same families explicitly.
 
 use rmsh_algo::{
-    box_surface, format_tet_stats, format_tri_stats, l_shape_polygon, mesh_polygon,
-    nested_cubes_surfaces, plate_with_hole_domain, rim_distance, tet_quality_stats,
-    tri_quality_stats, AdaptiveConfig, AdaptiveLoop2D, CurvatureField, Delaunay3D, Frontal3D,
-    FrontalDelaunay2D, Hxt3D, MATERIAL_TAG_CAVITY_BASE, MATERIAL_TAG_OUTER, MeshParams, Mesher2D,
-    Mesher3D, Polygon2D, QualityGate, RimGeometrySource, TetQualityStats,
+    AdaptiveConfig, AdaptiveLoop2D, CurvatureField, Delaunay3D, Frontal3D, FrontalDelaunay2D,
+    Hxt3D, MATERIAL_TAG_CAVITY_BASE, MATERIAL_TAG_OUTER, MeshParams, Mesher2D, Mesher3D, Polygon2D,
+    QualityGate, RimGeometrySource, TetQualityStats, box_surface, format_tet_stats,
+    format_tri_stats, l_shape_polygon, mesh_polygon, nested_cubes_surfaces, plate_with_hole_domain,
+    rim_distance, tet_quality_stats, tri_quality_stats,
 };
 use rmsh_model::ElementType;
 
 #[allow(unused_imports)]
 use rmsh_algo::tetrahedralize_multi_material;
 
-fn interior_edge_stats(
-    mesh: &rmsh_model::Mesh,
-) -> (Vec<f64>, Vec<f64>) {
+fn interior_edge_stats(mesh: &rmsh_model::Mesh) -> (Vec<f64>, Vec<f64>) {
     // (rim-band edge lengths |x| within 0.3 of the unit rim, far-field
     // interior edge lengths) — the graded family's locality evidence
     let pos = |id: u64| {
@@ -103,10 +101,7 @@ fn corpus_plate_with_hole_uniform() {
     );
     // golden count (deterministic mesher) — a drift owes the review an
     // explanation
-    assert_eq!(
-        stats.triangle_count, 1155,
-        "golden triangle count drifted"
-    );
+    assert_eq!(stats.triangle_count, 1155, "golden triangle count drifted");
     // 2-D quality band (the P3a Gmsh x1.15 oracle pins the p95 at the
     // acceptance level for the acceptance mesh; this corpus pin guards
     // the corpus mesh's own band)
@@ -395,6 +390,9 @@ fn corpus_sharp_front_adaptive() {
             band += 1;
         }
     }
-    println!("sharp_front_adaptive: steps={}, {total} tris, {band} in band", report.steps.len());
+    println!(
+        "sharp_front_adaptive: steps={}, {total} tris, {band} in band",
+        report.steps.len()
+    );
     assert!(band * 4 > total, "the band must concentrate elements");
 }

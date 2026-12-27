@@ -256,11 +256,7 @@ mod tests {
         surface.add_node(Node::new(20, 1.0, 0.0, 0.0));
         surface.add_node(Node::new(30, 0.0, 1.0, 0.0));
         surface.add_node(Node::new(40, 0.0, 0.0, 1.0));
-        surface.add_element(Element::new(
-            1,
-            ElementType::Triangle3,
-            vec![10, 20, 30],
-        ));
+        surface.add_element(Element::new(1, ElementType::Triangle3, vec![10, 20, 30]));
         let stem = temp_stem("roundtrip");
         let path = write_poly(&stem, &surface).unwrap();
         assert_eq!(path.extension().and_then(|e| e.to_str()), Some("poly"));
@@ -268,7 +264,10 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "4 3 0 0");
-        assert_eq!(lines[1], "1 0.00000000000000000 0.00000000000000000 0.00000000000000000");
+        assert_eq!(
+            lines[1],
+            "1 0.00000000000000000 0.00000000000000000 0.00000000000000000"
+        );
         // One facet: header, then the single polygon, then the empty hole list.
         assert_eq!(lines[5], "1 1");
         assert_eq!(lines[6], "1 0 0");

@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
-use super::{
-    AdapterError, AdapterOutput, ToolAdapter, ToolBinary, discover, run_command,
-};
+use super::{AdapterError, AdapterOutput, ToolAdapter, ToolBinary, discover, run_command};
 use crate::bench::case::Case;
 
 /// The Triangle adapter.
@@ -31,11 +29,7 @@ impl ToolAdapter for Triangle {
     }
 
     fn discover(&self) -> Option<ToolBinary> {
-        let path = discover(
-            "TRIANGLE_EXE",
-            &["triangle", "triangle.exe"],
-            &["triangle"],
-        )?;
+        let path = discover("TRIANGLE_EXE", &["triangle", "triangle.exe"], &["triangle"])?;
         Some(ToolBinary {
             id: "triangle",
             path,
@@ -60,9 +54,7 @@ impl ToolAdapter for Triangle {
         // Maximum triangle area of an equilateral triangle with edge `size`.
         let max_area = 3.0_f64.sqrt() / 4.0 * case.size * case.size;
         let mut cmd = Command::new(&bin.path);
-        cmd.arg("-pq30")
-            .arg(format!("-a{max_area:.17}"))
-            .arg(&poly);
+        cmd.arg("-pq30").arg(format!("-a{max_area:.17}")).arg(&poly);
         let output = run_command(cmd, timeout)?;
         if !output.status.success() {
             return Err(AdapterError::new(format!(
@@ -241,11 +233,7 @@ pub fn load_triangle(node_path: &Path, ele_path: &Path) -> Result<Mesh, AdapterE
         let a = parse_u64(parts[1], "triangle a")?;
         let b = parse_u64(parts[2], "triangle b")?;
         let c = parse_u64(parts[3], "triangle c")?;
-        mesh.add_element(Element::new(
-            id,
-            ElementType::Triangle3,
-            vec![a, b, c],
-        ));
+        mesh.add_element(Element::new(id, ElementType::Triangle3, vec![a, b, c]));
     }
     Ok(mesh)
 }

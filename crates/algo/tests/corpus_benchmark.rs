@@ -40,10 +40,10 @@
 // grid index, same session — the Fix-C A/B).
 
 use rmsh_algo::{
-    box_surface, format_tet_stats, format_tri_stats, l_shape_polygon, mesh_polygon,
-    plate_with_hole_domain, rim_distance, tet_quality_stats, tri_quality_stats, AdaptiveConfig,
-    AdaptiveLoop2D, CurvatureField, Delaunay3D, Frontal3D, FrontalDelaunay2D, Hxt3D, MeshParams,
-    Mesher2D, Mesher3D, Polygon2D, RimGeometrySource,
+    AdaptiveConfig, AdaptiveLoop2D, CurvatureField, Delaunay3D, Frontal3D, FrontalDelaunay2D,
+    Hxt3D, MeshParams, Mesher2D, Mesher3D, Polygon2D, RimGeometrySource, box_surface,
+    format_tet_stats, format_tri_stats, l_shape_polygon, mesh_polygon, plate_with_hole_domain,
+    rim_distance, tet_quality_stats, tri_quality_stats,
 };
 use rmsh_model::ElementType;
 use std::time::{Duration, Instant};
@@ -159,11 +159,7 @@ fn corpus_benchmark_run() {
         let report = AdaptiveLoop2D::new(&domain, &config)
             .run(|p| ((p[0] - 0.5) * 20.0).tanh())
             .expect("adaptive loop");
-        report
-            .steps
-            .last()
-            .map(|s| s.elements)
-            .unwrap_or(0)
+        report.steps.last().map(|s| s.elements).unwrap_or(0)
     });
 
     // locality appendix for the graded family (edge-length evidence)
@@ -197,11 +193,7 @@ fn corpus_benchmark_run() {
             if e.etype != ElementType::Triangle3 {
                 continue;
             }
-            let ps = [
-                pos(e.node_ids[0]),
-                pos(e.node_ids[1]),
-                pos(e.node_ids[2]),
-            ];
+            let ps = [pos(e.node_ids[0]), pos(e.node_ids[1]), pos(e.node_ids[2])];
             for k in 0..3 {
                 let (a, b) = (ps[k], ps[(k + 1) % 3]);
                 let ka = [a[0].to_bits(), a[1].to_bits()];

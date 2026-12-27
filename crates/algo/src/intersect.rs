@@ -35,11 +35,7 @@ pub(crate) enum SegTri {
     Disjoint,
     /// Exactly one common point: it coincides with `p` when `at_p`, with `q`
     /// when `at_q` (both for a zero-length segment).
-    Point {
-        spot: Spot,
-        at_p: bool,
-        at_q: bool,
-    },
+    Point { spot: Spot, at_p: bool, at_q: bool },
     /// The segment lies in the triangle's plane. `p_in` / `q_in` tell where
     /// the endpoints are (`None` outside the triangle); `events` are the
     /// boundary contacts strictly inside the segment, ordered from `p` to
@@ -76,8 +72,16 @@ fn o3(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<i32> {
 /// where the normal is largest, so the projection keeps it non-degenerate),
 /// or `None` for a degenerate triangle.
 fn plane_axis(tri: &[[f64; 3]; 3]) -> Option<usize> {
-    let e0 = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2]];
-    let e1 = [tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2]];
+    let e0 = [
+        tri[1][0] - tri[0][0],
+        tri[1][1] - tri[0][1],
+        tri[1][2] - tri[0][2],
+    ];
+    let e1 = [
+        tri[2][0] - tri[0][0],
+        tri[2][1] - tri[0][1],
+        tri[2][2] - tri[0][2],
+    ];
     let n = [
         e0[1] * e1[2] - e0[2] * e1[1],
         e0[2] * e1[0] - e0[0] * e1[2],
@@ -136,15 +140,31 @@ pub(crate) fn spot_in_plane(x: [f64; 3], tri: [[f64; 3]; 3]) -> Option<Spot> {
 /// Whether collinear point `x` lies strictly between `p` and `q` (exact
 /// coordinate comparison along the widest axis).
 fn strictly_between(p: [f64; 2], q: [f64; 2], x: [f64; 2]) -> bool {
-    let c = if (q[0] - p[0]).abs() >= (q[1] - p[1]).abs() { 0 } else { 1 };
-    let (lo, hi) = if p[c] <= q[c] { (p[c], q[c]) } else { (q[c], p[c]) };
+    let c = if (q[0] - p[0]).abs() >= (q[1] - p[1]).abs() {
+        0
+    } else {
+        1
+    };
+    let (lo, hi) = if p[c] <= q[c] {
+        (p[c], q[c])
+    } else {
+        (q[c], p[c])
+    };
     x[c] > lo && x[c] < hi
 }
 
 /// Whether point `x` lies between `p` and `q` (endpoints included).
 fn between(p: [f64; 2], q: [f64; 2], x: [f64; 2]) -> bool {
-    let c = if (q[0] - p[0]).abs() >= (q[1] - p[1]).abs() { 0 } else { 1 };
-    let (lo, hi) = if p[c] <= q[c] { (p[c], q[c]) } else { (q[c], p[c]) };
+    let c = if (q[0] - p[0]).abs() >= (q[1] - p[1]).abs() {
+        0
+    } else {
+        1
+    };
+    let (lo, hi) = if p[c] <= q[c] {
+        (p[c], q[c])
+    } else {
+        (q[c], p[c])
+    };
     x[c] >= lo && x[c] <= hi
 }
 
@@ -182,7 +202,14 @@ fn coplanar(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> Option<SegTri> {
             // the crossing point, by the segment parameter along the edge line
             let (cv, dv) = (orient2d_value(u, v, pp), orient2d_value(u, v, qq));
             let t = if cv == dv { 0.5 } else { cv / (cv - dv) };
-            events.push((if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.5 }, Spot::Edge(j)));
+            events.push((
+                if t.is_finite() {
+                    t.clamp(0.0, 1.0)
+                } else {
+                    0.5
+                },
+                Spot::Edge(j),
+            ));
         }
     }
     events.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -318,9 +345,21 @@ pub(crate) fn segment_segment(
     let on_pq = |x: [f64; 2]| orient2d_sign(pp, qq, x) == 0;
     if on_pq(dd) && on_pq(ee) {
         // collinear: compare the 1-D extents along the widest coordinate
-        let c = if (qq[0] - pp[0]).abs() >= (qq[1] - pp[1]).abs() { 0 } else { 1 };
-        let (a0, a1) = if pp[c] <= qq[c] { (pp[c], qq[c]) } else { (qq[c], pp[c]) };
-        let (b0, b1) = if dd[c] <= ee[c] { (dd[c], ee[c]) } else { (ee[c], dd[c]) };
+        let c = if (qq[0] - pp[0]).abs() >= (qq[1] - pp[1]).abs() {
+            0
+        } else {
+            1
+        };
+        let (a0, a1) = if pp[c] <= qq[c] {
+            (pp[c], qq[c])
+        } else {
+            (qq[c], pp[c])
+        };
+        let (b0, b1) = if dd[c] <= ee[c] {
+            (dd[c], ee[c])
+        } else {
+            (ee[c], dd[c])
+        };
         let (lo, hi) = (a0.max(b0), a1.min(b1));
         if lo > hi {
             return Some(Disjoint);
@@ -352,9 +391,8 @@ pub(crate) fn segment_segment(
         });
     }
     // touching: an endpoint of one segment on the other one
-    let touch = |x: [f64; 2], a: [f64; 2], b: [f64; 2]| {
-        orient2d_sign(a, b, x) == 0 && between(a, b, x)
-    };
+    let touch =
+        |x: [f64; 2], a: [f64; 2], b: [f64; 2]| orient2d_sign(a, b, x) == 0 && between(a, b, x);
     Some(Point {
         at_p: touch(pp, dd, ee),
         at_q: touch(qq, dd, ee),
@@ -365,7 +403,11 @@ pub(crate) fn segment_segment(
 
 /// For a segment coplanar with the triangle: the edge whose line contains
 /// the segment, if any (`None` for a degenerate triangle).
-pub(crate) fn coplanar_edge_line(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> Option<Option<usize>> {
+pub(crate) fn coplanar_edge_line(
+    p: [f64; 3],
+    q: [f64; 3],
+    tri: [[f64; 3]; 3],
+) -> Option<Option<usize>> {
     let axis = plane_axis(&tri)?;
     let (pp, qq) = (proj(p, axis), proj(q, axis));
     let t = [proj(tri[0], axis), proj(tri[1], axis), proj(tri[2], axis)];
@@ -400,7 +442,11 @@ pub(crate) fn plane_crossing(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> ([
     let hp = orient3d_value(tri[0], tri[1], tri[2], p);
     let hq = orient3d_value(tri[0], tri[1], tri[2], q);
     let t = if hp == hq { 0.5 } else { hp / (hp - hq) };
-    let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.5 };
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
     (
         [
             p[0] + t * (q[0] - p[0]),
@@ -445,11 +491,20 @@ mod tests {
             Some(Spot::Edge(1))
         );
         // exactly through the origin (vertex 0)
-        assert_eq!(point([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], TRI).spot(), Some(Spot::Vertex(0)));
+        assert_eq!(
+            point([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], TRI).spot(),
+            Some(Spot::Vertex(0))
+        );
         // outside the triangle, same plane crossing
-        assert_eq!(point([2.0, 2.0, -1.0], [2.0, 2.0, 1.0], TRI), SegTri::Disjoint);
+        assert_eq!(
+            point([2.0, 2.0, -1.0], [2.0, 2.0, 1.0], TRI),
+            SegTri::Disjoint
+        );
         // both endpoints on the same side
-        assert_eq!(point([0.25, 0.25, 0.1], [0.25, 0.25, 1.0], TRI), SegTri::Disjoint);
+        assert_eq!(
+            point([0.25, 0.25, 0.1], [0.25, 0.25, 1.0], TRI),
+            SegTri::Disjoint
+        );
     }
 
     impl SegTri {
@@ -482,7 +537,10 @@ mod tests {
             }
         );
         // an endpoint in the plane but outside the triangle
-        assert_eq!(segment_triangle([2.0, 2.0, 0.0], [2.0, 2.0, 1.0], TRI).unwrap(), SegTri::Disjoint);
+        assert_eq!(
+            segment_triangle([2.0, 2.0, 0.0], [2.0, 2.0, 1.0], TRI).unwrap(),
+            SegTri::Disjoint
+        );
     }
 
     fn cop(p: [f64; 3], q: [f64; 3]) -> SegTri {
@@ -574,30 +632,43 @@ mod tests {
     #[test]
     fn segment_pairs() {
         use SegSeg::{Disjoint, Overlap, Point};
-        let touch = |at_p: bool, at_q: bool, at_d: bool, at_e: bool| {
-            Point {
-                at_p,
-                at_q,
-                at_d,
-                at_e,
-            }
+        let touch = |at_p: bool, at_q: bool, at_d: bool, at_e: bool| Point {
+            at_p,
+            at_q,
+            at_d,
+            at_e,
         };
         // crossing diagonals of the unit square (coplanar)
         assert_eq!(
-            segment_segment([0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
-                .unwrap(),
+            segment_segment(
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0]
+            )
+            .unwrap(),
             touch(false, false, false, false)
         );
         // sharing an endpoint
         assert_eq!(
-            segment_segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
-                .unwrap(),
+            segment_segment(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0]
+            )
+            .unwrap(),
             touch(true, false, true, false)
         );
         // the endpoint of one on the other
         assert_eq!(
-            segment_segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 1.0, 0.0])
-                .unwrap(),
+            segment_segment(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.5, 1.0, 0.0]
+            )
+            .unwrap(),
             Point {
                 at_p: false,
                 at_q: false,
@@ -607,14 +678,24 @@ mod tests {
         );
         // collinear overlap
         assert_eq!(
-            segment_segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0], [2.0, 0.0, 0.0])
-                .unwrap(),
+            segment_segment(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [2.0, 0.0, 0.0]
+            )
+            .unwrap(),
             Overlap
         );
         // skew segments in 3-D
         assert_eq!(
-            segment_segment([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, -1.0, 1.0], [0.5, 1.0, 1.0])
-                .unwrap(),
+            segment_segment(
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.5, -1.0, 1.0],
+                [0.5, 1.0, 1.0]
+            )
+            .unwrap(),
             Disjoint
         );
     }

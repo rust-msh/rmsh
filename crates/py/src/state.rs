@@ -11,13 +11,16 @@ use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
 
 use glam::DVec3;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::PyResult;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 
 /// One CAD entity of a model.
 pub enum OccShape {
     /// A solid or sheet from the kernel integration.
-    Body { dim: i32, body: rmsh_springrep::Solid },
+    Body {
+        dim: i32,
+        body: rmsh_springrep::Solid,
+    },
     /// A point entity (construction geometry; meshing ignores it).
     Point(DVec3),
     /// A line segment entity (construction geometry).
@@ -163,7 +166,9 @@ impl Default for RuntimeState {
 static STATE: LazyLock<Mutex<RuntimeState>> = LazyLock::new(|| Mutex::new(RuntimeState::default()));
 
 pub fn lock() -> std::sync::MutexGuard<'static, RuntimeState> {
-    STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub fn require_initialized(state: &RuntimeState) -> PyResult<()> {
@@ -177,9 +182,7 @@ pub fn require_initialized(state: &RuntimeState) -> PyResult<()> {
 }
 
 /// Run `f` with the current model mutable.
-pub fn with_current_model<T>(
-    f: impl FnOnce(&mut Model) -> PyResult<T>,
-) -> PyResult<T> {
+pub fn with_current_model<T>(f: impl FnOnce(&mut Model) -> PyResult<T>) -> PyResult<T> {
     let mut state = lock();
     require_initialized(&state)?;
     let name = state
@@ -194,9 +197,7 @@ pub fn with_current_model<T>(
 }
 
 /// Run `f` with the current model shared.
-pub fn with_current_model_ref<T>(
-    f: impl FnOnce(&Model) -> PyResult<T>,
-) -> PyResult<T> {
+pub fn with_current_model_ref<T>(f: impl FnOnce(&Model) -> PyResult<T>) -> PyResult<T> {
     let state = lock();
     require_initialized(&state)?;
     let name = state

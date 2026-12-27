@@ -267,7 +267,11 @@ pub fn tri_quality_stats(mesh: &Mesh) -> TriQualityStats {
     }
     TriQualityStats {
         triangle_count: count,
-        min_angle_deg: if min_angle.is_finite() { min_angle } else { 0.0 },
+        min_angle_deg: if min_angle.is_finite() {
+            min_angle
+        } else {
+            0.0
+        },
         p95_radius_edge: p95(ratios),
         total_area,
     }
@@ -324,7 +328,10 @@ fn min_dihedral_angle_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) ->
             if l1 < 1e-15 || l2 < 1e-15 {
                 return 0.0;
             }
-            (dot3(n1, n2) / (l1 * l2)).clamp(-1.0, 1.0).acos().to_degrees()
+            (dot3(n1, n2) / (l1 * l2))
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees()
         })
         .fold(f64::MAX, f64::min)
 }
@@ -419,7 +426,11 @@ pub fn tet_quality_stats(mesh: &Mesh) -> TetQualityStats {
         }
     }
     TetQualityStats {
-        min_dihedral_deg: if min_dihedral.is_finite() { min_dihedral } else { 0.0 },
+        min_dihedral_deg: if min_dihedral.is_finite() {
+            min_dihedral
+        } else {
+            0.0
+        },
         p95_radius_edge: p95(ratios),
         sliver_fraction: if total == 0 {
             1.0
@@ -481,10 +492,7 @@ impl QualityGate {
 pub fn format_tet_stats(name: &str, stats: &TetQualityStats) -> String {
     format!(
         "{name}: tets={}, min_dihedral={:.3} deg, p95_radius_edge={:.3}, sliver_frac={:.5}",
-        stats.tet_count,
-        stats.min_dihedral_deg,
-        stats.p95_radius_edge,
-        stats.sliver_fraction
+        stats.tet_count, stats.min_dihedral_deg, stats.p95_radius_edge, stats.sliver_fraction
     )
 }
 
@@ -492,9 +500,6 @@ pub fn format_tet_stats(name: &str, stats: &TetQualityStats) -> String {
 pub fn format_tri_stats(name: &str, stats: &TriQualityStats) -> String {
     format!(
         "{name}: tris={}, min_angle={:.3} deg, p95_radius_edge={:.3}, area={:.6}",
-        stats.triangle_count,
-        stats.min_angle_deg,
-        stats.p95_radius_edge,
-        stats.total_area
+        stats.triangle_count, stats.min_angle_deg, stats.p95_radius_edge, stats.total_area
     )
 }

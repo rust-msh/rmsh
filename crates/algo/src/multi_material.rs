@@ -126,8 +126,8 @@ use std::collections::HashMap;
 use rmsh_model::{Element, Mesh, Point3};
 use thiserror::Error;
 
-use crate::traits::MeshAlgoError;
 use crate::tetrahedralize3d::{Mesh3DError, tetrahedralize_closed_surface};
+use crate::traits::MeshAlgoError;
 
 /// Physical tag carried by every surviving tet of
 /// [`tetrahedralize_multi_material`]: the outer material.
@@ -218,10 +218,12 @@ pub fn tetrahedralize_multi_material(
         check_oriented_closed(&polys)
             .map_err(|reason| MultiMaterialError::InnerSurface { index: k, reason })?;
 
-        let bbox = inner.bounding_box().ok_or_else(|| MultiMaterialError::InnerSurface {
-            index: k,
-            reason: "inner surface has no nodes".to_string(),
-        })?;
+        let bbox = inner
+            .bounding_box()
+            .ok_or_else(|| MultiMaterialError::InnerSurface {
+                index: k,
+                reason: "inner surface has no nodes".to_string(),
+            })?;
         for (j, &other) in inner_boxes.iter().enumerate() {
             if aabb_overlap_strict(bbox, other, tol) {
                 return Err(MultiMaterialError::Disjointness {
@@ -334,16 +336,16 @@ pub fn tetrahedralize_multi_material(
             let _ = reason;
             break;
         }
-        plans.push(crate::multi_material_v2::build_plan(&sigmas, tol * tol.max(1.0)));
+        plans.push(crate::multi_material_v2::build_plan(
+            &sigmas,
+            tol * tol.max(1.0),
+        ));
     }
     if all_convex && !plans.is_empty() {
         let scale = (outer_box.1 - outer_box.0).norm();
-        let carved = crate::multi_material_v2::carve_conforming(
-            &tet_mesh,
-            &plans,
-            scale,
-            |k| MATERIAL_TAG_CAVITY_BASE + k as i32,
-        )
+        let carved = crate::multi_material_v2::carve_conforming(&tet_mesh, &plans, scale, |k| {
+            MATERIAL_TAG_CAVITY_BASE + k as i32
+        })
         .map_err(|e| MultiMaterialError::Generation(e.to_string()))?;
         // measured-coverage gate: the carve's interface tiling degrades in
         // the knife-edge degeneracy band (cavity planes grazing the kernel
@@ -361,7 +363,10 @@ pub fn tetrahedralize_multi_material(
                 for k in 0..4 {
                     let mut f = [n[k], n[(k + 1) % 4], n[(k + 2) % 4]];
                     f.sort_unstable();
-                    faces.entry(f).or_default().push(e.physical_tag.unwrap_or(-1));
+                    faces
+                        .entry(f)
+                        .or_default()
+                        .push(e.physical_tag.unwrap_or(-1));
                 }
             }
             let get = |id: u64| carved.mesh.nodes[&id].position;
@@ -479,8 +484,7 @@ pub fn tetrahedralize_region(surface: &Mesh) -> Result<Mesh, Mesh3DError> {
 pub fn region_volumes(outer: &Mesh, inners: &[Mesh]) -> Result<Vec<f64>, MultiMaterialError> {
     let outer_polys = collect_surface_polygons(outer, None)?;
     check_oriented_closed(&outer_polys).map_err(MultiMaterialError::OuterSurface)?;
-    let outer_vol =
-        enclosed_signed_volume(&resolve_points(outer, &fan_triangulate(&outer_polys)));
+    let outer_vol = enclosed_signed_volume(&resolve_points(outer, &fan_triangulate(&outer_polys)));
 
     let mut vols = Vec::with_capacity(inners.len() + 1);
     let mut cavity_sum = 0.0;
@@ -508,7 +512,10 @@ fn surface_error(index: Option<usize>, reason: String) -> MultiMaterialError {
 /// Extract the 2-D boundary polygons (node ids, fan order) of a surface
 /// mesh. Refuses volume elements (v1 requires pure surface input for every
 /// multi-material participant) and missing nodes.
-fn collect_surface_polygons(mesh: &Mesh, index: Option<usize>) -> Result<Vec<Vec<u64>>, MultiMaterialError> {
+fn collect_surface_polygons(
+    mesh: &Mesh,
+    index: Option<usize>,
+) -> Result<Vec<Vec<u64>>, MultiMaterialError> {
     for elem in &mesh.elements {
         if elem.dimension() == 3 {
             return Err(surface_error(
@@ -557,7 +564,11 @@ fn check_oriented_closed(polys: &[Vec<u64>]) -> Result<(), String> {
     let mut edges: HashMap<(u64, u64), (usize, usize)> = HashMap::new();
     for poly in polys {
         for i in 1..(poly.len() - 1) {
-            for (a, b) in [(poly[0], poly[i]), (poly[i], poly[i + 1]), (poly[i + 1], poly[0])] {
+            for (a, b) in [
+                (poly[0], poly[i]),
+                (poly[i], poly[i + 1]),
+                (poly[i + 1], poly[0]),
+            ] {
                 let key = if a < b { (a, b) } else { (b, a) };
                 let entry = edges.entry(key).or_insert((0, 0));
                 if a < b {
@@ -581,8 +592,7 @@ fn check_oriented_closed(polys: &[Vec<u64>]) -> Result<(), String> {
         if forward != 1 {
             return Err(format!(
                 "edge ({}, {}) is traversed twice in the same direction (surface orientation is inconsistent)",
-                a,
-                b
+                a, b
             ));
         }
     }
@@ -794,11 +804,7 @@ fn point_on_tris(p: Point3, tris: &[[Point3; 3]], tol: f64) -> bool {
 /// Transversal piercing between two surface triangulations: some edge of
 /// one strictly pierces a triangle of the other. Returns a short reason
 /// naming the offending primitive, or `None`.
-fn surfaces_pierce(
-    a: &[[Point3; 3]],
-    b: &[[Point3; 3]],
-    _tol: f64,
-) -> Option<String> {
+fn surfaces_pierce(a: &[[Point3; 3]], b: &[[Point3; 3]], _tol: f64) -> Option<String> {
     use crate::mesh_optimize::segment_pierces_triangle;
     let f3 = |p: &Point3| [p.x, p.y, p.z];
     for (ia, ta) in a.iter().enumerate() {
@@ -808,9 +814,7 @@ fn surfaces_pierce(
             for (ib, tb) in b.iter().enumerate() {
                 let tb3 = [f3(&tb[0]), f3(&tb[1]), f3(&tb[2])];
                 if segment_pierces_triangle(p, q, tb3) {
-                    return Some(format!(
-                        "triangle {ia} edge {e} pierces triangle {ib}"
-                    ));
+                    return Some(format!("triangle {ia} edge {e} pierces triangle {ib}"));
                 }
             }
         }
@@ -917,16 +921,12 @@ fn surfaces_contact(a: &[[Point3; 3]], b: &[[Point3; 3]], tol: f64) -> Option<St
         for (ib, tb) in b.iter().enumerate() {
             for p in ta {
                 if point_on_tri(*p, tb, tol) {
-                    return Some(format!(
-                        "triangle {ia} vertex touches triangle {ib}"
-                    ));
+                    return Some(format!("triangle {ia} vertex touches triangle {ib}"));
                 }
             }
             for p in tb {
                 if point_on_tri(*p, ta, tol) {
-                    return Some(format!(
-                        "triangle {ib} vertex touches triangle {ia}"
-                    ));
+                    return Some(format!("triangle {ib} vertex touches triangle {ia}"));
                 }
             }
             // coplanar overlap: shared plane orientation and offset
@@ -955,9 +955,7 @@ fn surfaces_contact(a: &[[Point3; 3]], b: &[[Point3; 3]], tol: f64) -> Option<St
             }
             let n_point = Point3::from(n);
             if coplanar_tris_overlap(ta, tb, n_point) {
-                return Some(format!(
-                    "triangles {ia} and {ib} overlap in the plane"
-                ));
+                return Some(format!("triangles {ia} and {ib} overlap in the plane"));
             }
         }
     }
@@ -967,11 +965,7 @@ fn surfaces_contact(a: &[[Point3; 3]], b: &[[Point3; 3]], tol: f64) -> Option<St
 // ─── Bounding-box predicates (scene-relative tolerances) ──────────────────────
 
 /// Strict containment of `inner` in `outer` with a tolerance margin.
-fn aabb_strictly_inside(
-    inner: (Point3, Point3),
-    outer: (Point3, Point3),
-    tol: f64,
-) -> bool {
+fn aabb_strictly_inside(inner: (Point3, Point3), outer: (Point3, Point3), tol: f64) -> bool {
     inner.0.x > outer.0.x + tol
         && inner.0.y > outer.0.y + tol
         && inner.0.z > outer.0.z + tol
@@ -1091,7 +1085,10 @@ mod tests {
         let mut areas: HashMap<i32, f64> = HashMap::new();
         for (f, tags) in &map {
             if tags.len() > 2 {
-                panic!("a face is shared by {} tets tags={tags:?}: {f:?}", tags.len());
+                panic!(
+                    "a face is shared by {} tets tags={tags:?}: {f:?}",
+                    tags.len()
+                );
             }
             if tags.len() == 2 && tags[0] != tags[1] {
                 let (i, j, k) = (f[0], f[1], f[2]);
@@ -1174,7 +1171,12 @@ mod tests {
         // every face hit lands on an edge/vertex, so the cast must report
         // Grazing rather than a (bogus) parity count.
         assert_eq!(
-            cast_ray(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0), &tris, 1e-12),
+            cast_ray(
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                &tris,
+                1e-12
+            ),
             RayCast::Grazing
         );
     }
@@ -1228,10 +1230,11 @@ mod tests {
         mesh.add_node(Node::new(1, 0.0, 0.0, 0.0));
         mesh.add_node(Node::new(2, 1.0, 0.0, 0.0));
         mesh.add_element(Element::new(1, ElementType::Triangle3, vec![1, 2, 99]));
-        let err = collect_surface_polygons(&mesh, None)
-            .expect_err("missing nodes must be refused");
+        let err = collect_surface_polygons(&mesh, None).expect_err("missing nodes must be refused");
         match err {
-            MultiMaterialError::OuterSurface(reason) => assert!(reason.contains("Node") || reason.contains("node 99") || reason.contains("99")),
+            MultiMaterialError::OuterSurface(reason) => assert!(
+                reason.contains("Node") || reason.contains("node 99") || reason.contains("99")
+            ),
             other => panic!("unexpected error: {other:?}"),
         }
     }
@@ -1247,7 +1250,10 @@ mod tests {
             pts
         };
         let vol = enclosed_signed_volume(&tris);
-        assert!((vol - 1.0).abs() < 1e-9, "unit cube volume should be 1, got {vol}");
+        assert!(
+            (vol - 1.0).abs() < 1e-9,
+            "unit cube volume should be 1, got {vol}"
+        );
 
         let inner = cube_surface([0.3, 0.3, 0.3], [0.7, 0.7, 0.7]);
         let polys = collect_surface_polygons(&inner, None).expect("pure surface");
@@ -1258,12 +1264,12 @@ mod tests {
         );
 
         // Reversed orientation flips the sign (documented semantics).
-        let reversed: Vec<[Point3; 3]> = tris
-            .iter()
-            .map(|t| [t[0], t[2], t[1]])
-            .collect();
+        let reversed: Vec<[Point3; 3]> = tris.iter().map(|t| [t[0], t[2], t[1]]).collect();
         let vol = enclosed_signed_volume(&reversed);
-        assert!((vol + 1.0).abs() < 1e-9, "reversed cube should be -1, got {vol}");
+        assert!(
+            (vol + 1.0).abs() < 1e-9,
+            "reversed cube should be -1, got {vol}"
+        );
     }
 
     #[test]
@@ -1466,10 +1472,7 @@ mod tests {
         match &err {
             MultiMaterialError::Disjointness { index, reason } => {
                 assert_eq!(*index, 1);
-                assert!(
-                    reason.contains("touches inner surface 0"),
-                    "got: {reason}"
-                );
+                assert!(reason.contains("touches inner surface 0"), "got: {reason}");
             }
             other => panic!("unexpected error: {other:?}"),
         }
@@ -1483,8 +1486,7 @@ mod tests {
         let outer = cube_surface([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
 
         let plain = tetrahedralize_region(&outer).expect("single-surface call must succeed");
-        let multi = tetrahedralize_multi_material(&outer, &[])
-            .expect("empty inners must succeed");
+        let multi = tetrahedralize_multi_material(&outer, &[]).expect("empty inners must succeed");
 
         let plain_tets = plain.elements_by_dimension(3);
         let multi_tets = multi.elements_by_dimension(3);
@@ -1517,10 +1519,9 @@ mod tests {
         let outer = cube_surface([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
         let inner = cube_surface([0.1, 0.1, 0.1], [0.85, 0.85, 0.85]);
 
-        let a = tetrahedralize_multi_material(&outer, &[inner.clone()])
-            .expect("call A must succeed");
-        let b = tetrahedralize_multi_material(&outer, &[inner])
-            .expect("call B must succeed");
+        let a =
+            tetrahedralize_multi_material(&outer, &[inner.clone()]).expect("call A must succeed");
+        let b = tetrahedralize_multi_material(&outer, &[inner]).expect("call B must succeed");
 
         assert_eq!(a.elements.len(), b.elements.len());
         for (ea, eb) in a.elements.iter().zip(b.elements.iter()) {
@@ -1547,7 +1548,10 @@ mod tests {
             .expect("a nearly-filling cavity is legal");
         let vol_outer = tet_volume_sum_tagged(&out, MATERIAL_TAG_OUTER);
         let vol_inner = tet_volume_sum_tagged(&out, MATERIAL_TAG_CAVITY_BASE);
-        assert!((vol_inner - 0.512).abs() < 1e-9, "cavity = 0.512, got {vol_inner}");
+        assert!(
+            (vol_inner - 0.512).abs() < 1e-9,
+            "cavity = 0.512, got {vol_inner}"
+        );
         assert!(
             (vol_outer - 0.488).abs() < 1e-9,
             "outer shell = 0.488, got {vol_outer}"
@@ -1589,8 +1593,16 @@ mod tests {
 
         let vols = region_volumes(&outer, &[inner]).expect("bookkeeping must succeed");
         assert_eq!(vols.len(), 2, "one material volume + one cavity volume");
-        assert!((vols[0] - 0.936).abs() < 1e-9, "material = 1 - 0.064, got {}", vols[0]);
-        assert!((vols[1] - 0.064).abs() < 1e-9, "cavity = 0.064, got {}", vols[1]);
+        assert!(
+            (vols[0] - 0.936).abs() < 1e-9,
+            "material = 1 - 0.064, got {}",
+            vols[0]
+        );
+        assert!(
+            (vols[1] - 0.064).abs() < 1e-9,
+            "cavity = 0.064, got {}",
+            vols[1]
+        );
         let total: f64 = vols.iter().sum();
         assert!(
             (total - 1.0).abs() < 1e-9,
@@ -1650,13 +1662,7 @@ mod tests {
         for ring in [&a_cw[..], &bar_cw[..], &c_cw[..]] {
             let k = ring.len();
             for s in 1..(k - 1) {
-                tri(
-                    &mut m,
-                    &mut eid,
-                    lo(ring[0]),
-                    lo(ring[s]),
-                    lo(ring[s + 1]),
-                );
+                tri(&mut m, &mut eid, lo(ring[0]), lo(ring[s]), lo(ring[s + 1]));
             }
         }
         // back z=1 (outward +z: CCW from above)
@@ -1666,13 +1672,7 @@ mod tests {
         for ring in [&a_ccw[..], &bar_ccw[..], &c_ccw[..]] {
             let k = ring.len();
             for s in 1..(k - 1) {
-                tri(
-                    &mut m,
-                    &mut eid,
-                    hi(ring[0]),
-                    hi(ring[s]),
-                    hi(ring[s + 1]),
-                );
+                tri(&mut m, &mut eid, hi(ring[0]), hi(ring[s]), hi(ring[s + 1]));
             }
         }
         // side quads along the CCW outline (outward = (dir x +z)): quad
@@ -1701,12 +1701,7 @@ mod tests {
             m.add_node(Node::new(id, p[0], p[1], p[2]));
         }
         // outward-wound (verified by hand against the 4th-vertex side)
-        for tri_nodes in [
-            vec![1, 3, 2],
-            vec![1, 2, 4],
-            vec![2, 3, 4],
-            vec![1, 4, 3],
-        ] {
+        for tri_nodes in [vec![1, 3, 2], vec![1, 2, 4], vec![2, 3, 4], vec![1, 4, 3]] {
             m.add_element(Element::new(
                 m.elements.len() as u64 + 1,
                 ElementType::Triangle3,
@@ -1747,12 +1742,7 @@ mod tests {
         ] {
             inner.add_node(Node::new(id, p[0], p[1], p[2]));
         }
-        for tri_nodes in [
-            vec![1, 3, 2],
-            vec![1, 2, 4],
-            vec![2, 3, 4],
-            vec![1, 4, 3],
-        ] {
+        for tri_nodes in [vec![1, 3, 2], vec![1, 2, 4], vec![2, 3, 4], vec![1, 4, 3]] {
             inner.add_element(Element::new(
                 inner.elements.len() as u64 + 1,
                 ElementType::Triangle3,
@@ -1760,8 +1750,7 @@ mod tests {
             ));
         }
         // validation passes (the carve itself may route to either path)
-        let _ = tetrahedralize_multi_material(&outer, &[inner]).expect(
-            "an arm-contained inner tet passes the enclosure layers",
-        );
+        let _ = tetrahedralize_multi_material(&outer, &[inner])
+            .expect("an arm-contained inner tet passes the enclosure layers");
     }
 }

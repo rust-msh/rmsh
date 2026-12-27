@@ -120,11 +120,7 @@ impl ToolAdapter for GmshHxt {
 fn discover_gmsh(id: &'static str) -> Option<ToolBinary> {
     let path = discover("GMSH_EXE", &["gmsh", "gmsh.exe"], &["gmsh-", "gmsh"])?;
     let version = version_of(&path, "--version");
-    Some(ToolBinary {
-        id,
-        path,
-        version,
-    })
+    Some(ToolBinary { id, path, version })
 }
 
 fn run_gmsh(
@@ -144,7 +140,10 @@ fn run_gmsh(
             let domain = case
                 .domain()
                 .ok_or_else(|| AdapterError::new("case has no 2-D domain"))?;
-            (write_geo_2d(&domain.boundaries, case.size), "2-D boundary".to_string())
+            (
+                write_geo_2d(&domain.boundaries, case.size),
+                "2-D boundary".to_string(),
+            )
         }
         3 => {
             let cad = case
@@ -158,7 +157,7 @@ fn run_gmsh(
         other => {
             return Err(AdapterError::new(format!(
                 "the gmsh adapter does not support dimension {other}"
-            )))
+            )));
         }
     };
     std::fs::write(&geo, geo_text)
@@ -305,9 +304,7 @@ pub fn write_geo_3d(cad: &CadPrimitive, size: f64, algo_3d: u32) -> String {
                 "Cylinder(2) = {{ {:.17}, {:.17}, {:.17}, 0.0, 0.0, {:.17}, {:.17} }};\n",
                 hole_center[0], hole_center[1], z0, dz, hole_radius
             ));
-            out.push_str(
-                "BooleanDifference(3) = { Volume{1}; Delete; }{ Volume{2}; Delete; };\n",
-            );
+            out.push_str("BooleanDifference(3) = { Volume{1}; Delete; }{ Volume{2}; Delete; };\n");
         }
     }
     out.push_str(&format!("Mesh.CharacteristicLengthMin = {size:.17};\n"));

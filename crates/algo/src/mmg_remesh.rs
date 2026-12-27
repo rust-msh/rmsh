@@ -151,8 +151,16 @@ impl Metric3 {
         // Anisotropy ratio |lambda_min / lambda_max| (eigenvalues ascending):
         // the smaller ratio is the MORE anisotropic metric.  Non-SPD
         // degenerate input (lambda_max == 0) is treated as maximally coarse.
-        let ratio1 = if s1[2].abs() > 0.0 { (s1[0] / s1[2]).abs() } else { 1.0 };
-        let ratio2 = if s2[2].abs() > 0.0 { (s2[0] / s2[2]).abs() } else { 1.0 };
+        let ratio1 = if s1[2].abs() > 0.0 {
+            (s1[0] / s1[2]).abs()
+        } else {
+            1.0
+        };
+        let ratio2 = if s2[2].abs() > 0.0 {
+            (s2[0] / s2[2]).abs()
+        } else {
+            1.0
+        };
         // Carrier = the more anisotropic metric, whose eigenbasis becomes the
         // common reduction basis (Gmsh `intersection_conserve_mostaniso`).
         let (carrier, partner) = if ratio1 < ratio2 { (m1, m2) } else { (m2, m1) };
@@ -188,7 +196,12 @@ impl Metric3 {
             [self.m13, self.m23, self.m33],
         ];
         let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-        let norm = a.iter().flat_map(|r| r.iter()).map(|x| x * x).sum::<f64>().sqrt();
+        let norm = a
+            .iter()
+            .flat_map(|r| r.iter())
+            .map(|x| x * x)
+            .sum::<f64>()
+            .sqrt();
         if norm > 0.0 {
             // Convergence: off-diagonal Frobenius^2 below (1e-15 * ||A||_F)^2.
             let tol = 1e-30 * norm * norm;
@@ -203,8 +216,7 @@ impl Metric3 {
                         continue;
                     }
                     let theta = (a[q][q] - a[p][p]) / (2.0 * apq);
-                    let t =
-                        theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                    let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
                     let c = 1.0 / (1.0 + t * t).sqrt();
                     let s = t * c;
                     // Rotate rows/columns p, q of `a` (symmetric update).
@@ -238,11 +250,7 @@ impl Metric3 {
         let mut pairs = [(a[0][0], 0usize), (a[1][1], 1usize), (a[2][2], 2usize)];
         pairs.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
         let s = [pairs[0].0, pairs[1].0, pairs[2].0];
-        let basis = [
-            v[pairs[0].1],
-            v[pairs[1].1],
-            v[pairs[2].1],
-        ];
+        let basis = [v[pairs[0].1], v[pairs[1].1], v[pairs[2].1]];
         (s, basis)
     }
 }
@@ -721,18 +729,16 @@ pub(crate) fn coarsen_pass(
         }
     }
     for (eid, t) in tets.iter().enumerate() {
-        out.add_element(
-            Element::new(
-                eid as u64 + 1,
-                ElementType::Tetrahedron4,
-                vec![
-                    node_ids[t[0]],
-                    node_ids[t[1]],
-                    node_ids[t[2]],
-                    node_ids[t[3]],
-                ],
-            ),
-        );
+        out.add_element(Element::new(
+            eid as u64 + 1,
+            ElementType::Tetrahedron4,
+            vec![
+                node_ids[t[0]],
+                node_ids[t[1]],
+                node_ids[t[2]],
+                node_ids[t[3]],
+            ],
+        ));
     }
     *mesh = out;
     Ok(collapses)
@@ -829,7 +835,10 @@ mod tests {
         // every direction (coefficient 1.5625).  The intersection keeps A's
         // thin direction (100 > 1.5625) and B caps the stretch directions
         // (1.5625 > 1): closed form diag(100, 1.5625, 1.5625).
-        let a = Metric3::from_eigen_basis([100.0, 1.0, 1.0], &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let a = Metric3::from_eigen_basis(
+            [100.0, 1.0, 1.0],
+            &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        );
         let b = Metric3::isotropic(0.8);
         let r = Metric3::intersect(a, b);
         assert_metrics_close(
@@ -866,7 +875,11 @@ mod tests {
         let r = Metric3::intersect(a, b);
         // Expected eigenvalues (100, 9, 1) in the shared basis; metric
         // length = sqrt(lambda), so the target sizes are (0.1, 1/3, 1).
-        assert!((r.length(v0) - 10.0).abs() < 1e-9, "v0 len {}", r.length(v0));
+        assert!(
+            (r.length(v0) - 10.0).abs() < 1e-9,
+            "v0 len {}",
+            r.length(v0)
+        );
         assert!((r.length(v1) - 3.0).abs() < 1e-9, "v1 len {}", r.length(v1));
         assert!((1.0 / r.length(v1) - 1.0 / 3.0).abs() < 1e-9, "v1 size");
         assert!((r.length(v2) - 1.0).abs() < 1e-9, "v2 len {}", r.length(v2));
@@ -926,12 +939,8 @@ mod tests {
             [x_ap, -1.0, 1.0],
             [x_ap, 0.0, -1.0],
         ];
-        let mut tets: Vec<[usize; 4]> = vec![
-            [0, 1, 2, 3],
-            [0, 1, 2, 4],
-            [0, 1, 3, 4],
-            [0, 2, 3, 4],
-        ];
+        let mut tets: Vec<[usize; 4]> =
+            vec![[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 3, 4], [0, 2, 3, 4]];
         for t in &mut tets {
             let (a, b, c, d) = (nodes[t[0]], nodes[t[1]], nodes[t[2]], nodes[t[3]]);
             if signed_volume_tet(a, b, c, d) < 0.0 {
@@ -983,8 +992,14 @@ mod tests {
             .expect_err("inverting collapse must be refused");
         match &err {
             MeshAlgoError::InvalidInput(msg) => {
-                assert!(msg.contains("invert"), "refusal must name the inversion: {msg}");
-                assert!(msg.contains("tetrahedron"), "refusal must name the tet: {msg}");
+                assert!(
+                    msg.contains("invert"),
+                    "refusal must name the inversion: {msg}"
+                );
+                assert!(
+                    msg.contains("tetrahedron"),
+                    "refusal must name the tet: {msg}"
+                );
             }
             other => panic!("expected InvalidInput refusal, got {other:?}"),
         }
@@ -1019,7 +1034,10 @@ mod tests {
         assert_eq!(mesh.node_count(), 4, "orphaned node dropped on write-back");
         assert_eq!(mesh.elements_by_dimension(3).len(), 1);
         let ids: Vec<u64> = mesh.nodes.keys().copied().collect();
-        assert!(ids.contains(&2) && !ids.contains(&1), "removed node id 1 gone: {ids:?}");
+        assert!(
+            ids.contains(&2) && !ids.contains(&1),
+            "removed node id 1 gone: {ids:?}"
+        );
         let elem = &mesh.elements[0];
         assert_eq!(elem.node_ids, vec![2, 3, 5, 4]);
     }

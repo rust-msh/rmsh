@@ -57,13 +57,20 @@ pub(crate) fn parse_partitioned_v4_ascii(
             .ok_or_else(|| err("unexpected end of $PartitionedEntities".into()))
     };
 
-    let num_partitions: u64 = next()?.parse().map_err(|_| err("invalid numPartitions".into()))?;
-    let ghost_size: u64 = next()?.parse().map_err(|_| err("invalid ghostSize".into()))?;
+    let num_partitions: u64 = next()?
+        .parse()
+        .map_err(|_| err("invalid numPartitions".into()))?;
+    let ghost_size: u64 = next()?
+        .parse()
+        .map_err(|_| err("invalid ghostSize".into()))?;
     let mut ghosts = Vec::new();
     for _ in 0..ghost_size {
-        let tag: i32 = next()?.parse().map_err(|_| err("invalid ghost tag".into()))?;
-        let partition: i32 =
-            next()?.parse().map_err(|_| err("invalid ghost partition".into()))?;
+        let tag: i32 = next()?
+            .parse()
+            .map_err(|_| err("invalid ghost tag".into()))?;
+        let partition: i32 = next()?
+            .parse()
+            .map_err(|_| err("invalid ghost partition".into()))?;
         // ghost entities in the header are volumes (the partition's volume
         // placeholder); the dim is not stored in the section — retained as
         // 3, the only form Gmsh 4.14 writes after -part_ghosts.
@@ -75,43 +82,71 @@ pub(crate) fn parse_partitioned_v4_ascii(
     }
     let mut counts = [0u64; 4];
     for c in &mut counts {
-        *c = next()?.parse().map_err(|_| err("invalid entity count".into()))?;
+        *c = next()?
+            .parse()
+            .map_err(|_| err("invalid entity count".into()))?;
     }
 
     let mut entities = Vec::new();
     for (dim, n) in counts.iter().enumerate() {
         let dim = dim as i32;
         for _ in 0..*n {
-            let tag: i32 = next()?.parse().map_err(|_| err("invalid entity tag".into()))?;
-            let parent_dim: i32 = next()?.parse().map_err(|_| err("invalid parent dim".into()))?;
-            let parent_tag: i32 = next()?.parse().map_err(|_| err("invalid parent tag".into()))?;
-            let num_parts: u64 = next()?.parse().map_err(|_| err("invalid partition count".into()))?;
+            let tag: i32 = next()?
+                .parse()
+                .map_err(|_| err("invalid entity tag".into()))?;
+            let parent_dim: i32 = next()?
+                .parse()
+                .map_err(|_| err("invalid parent dim".into()))?;
+            let parent_tag: i32 = next()?
+                .parse()
+                .map_err(|_| err("invalid parent tag".into()))?;
+            let num_parts: u64 = next()?
+                .parse()
+                .map_err(|_| err("invalid partition count".into()))?;
             let mut partitions = Vec::new();
             for _ in 0..num_parts {
-                partitions.push(next()?.parse().map_err(|_| err("invalid partition id".into()))?);
+                partitions.push(
+                    next()?
+                        .parse()
+                        .map_err(|_| err("invalid partition id".into()))?,
+                );
             }
             let nb = if dim == 0 { 3 } else { 6 };
             let mut bbox_vals = [0.0f64; 6];
             for v in bbox_vals.iter_mut().take(nb) {
-                *v = next()?.parse().map_err(|_| err("invalid bounding box".into()))?;
+                *v = next()?
+                    .parse()
+                    .map_err(|_| err("invalid bounding box".into()))?;
             }
             let bbox = (
                 [bbox_vals[0], bbox_vals[1], bbox_vals[2]],
                 [bbox_vals[3], bbox_vals[4], bbox_vals[5]],
             );
-            let num_phys: u64 = next()?.parse().map_err(|_| err("invalid physical count".into()))?;
+            let num_phys: u64 = next()?
+                .parse()
+                .map_err(|_| err("invalid physical count".into()))?;
             let mut physical_tags = Vec::new();
             for _ in 0..num_phys {
-                physical_tags.push(next()?.parse().map_err(|_| err("invalid physical tag".into()))?);
+                physical_tags.push(
+                    next()?
+                        .parse()
+                        .map_err(|_| err("invalid physical tag".into()))?,
+                );
             }
             let mut bounding = Vec::new();
             if dim > 0 {
-                let num_bound: u64 =
-                    next()?.parse().map_err(|_| err("invalid bounding count".into()))?;
+                let num_bound: u64 = next()?
+                    .parse()
+                    .map_err(|_| err("invalid bounding count".into()))?;
                 for _ in 0..num_bound {
-                    let signed: i32 =
-                        next()?.parse().map_err(|_| err("invalid bounding tag".into()))?;
-                    let (bound_tag, sign) = if signed < 0 { (-signed, -1) } else { (signed, 1) };
+                    let signed: i32 = next()?
+                        .parse()
+                        .map_err(|_| err("invalid bounding tag".into()))?;
+                    let (bound_tag, sign) = if signed < 0 {
+                        (-signed, -1)
+                    } else {
+                        (signed, 1)
+                    };
                     bounding.push((bound_tag, sign));
                 }
             }
@@ -151,18 +186,27 @@ pub(crate) fn parse_ghost_elements_v4_ascii(
             .next()
             .ok_or_else(|| err("unexpected end of $GhostElements".into()))
     };
-    let num_cells: u64 = next()?.parse().map_err(|_| err("invalid ghost cell count".into()))?;
+    let num_cells: u64 = next()?
+        .parse()
+        .map_err(|_| err("invalid ghost cell count".into()))?;
     let mut cells = Vec::new();
     for _ in 0..num_cells {
-        let element_tag: u64 =
-            next()?.parse().map_err(|_| err("invalid ghost element tag".into()))?;
-        let partition: i32 = next()?.parse().map_err(|_| err("invalid ghost partition".into()))?;
-        let num_ghosts: u64 =
-            next()?.parse().map_err(|_| err("invalid ghost partition count".into()))?;
+        let element_tag: u64 = next()?
+            .parse()
+            .map_err(|_| err("invalid ghost element tag".into()))?;
+        let partition: i32 = next()?
+            .parse()
+            .map_err(|_| err("invalid ghost partition".into()))?;
+        let num_ghosts: u64 = next()?
+            .parse()
+            .map_err(|_| err("invalid ghost partition count".into()))?;
         let mut ghost_partitions = Vec::new();
         for _ in 0..num_ghosts {
-            ghost_partitions
-                .push(next()?.parse().map_err(|_| err("invalid ghost partition".into()))?);
+            ghost_partitions.push(
+                next()?
+                    .parse()
+                    .map_err(|_| err("invalid ghost partition".into()))?,
+            );
         }
         cells.push(GhostElement {
             element_tag,
@@ -184,7 +228,14 @@ pub(crate) fn write_partitioned_v4(
         writeln!(writer, "{} {}", ghost.tag, ghost.partition)?;
     }
     let count = |d: i32| info.entities.iter().filter(|e| e.dim == d).count();
-    writeln!(writer, "{} {} {} {}", count(0), count(1), count(2), count(3))?;
+    writeln!(
+        writer,
+        "{} {} {} {}",
+        count(0),
+        count(1),
+        count(2),
+        count(3)
+    )?;
     for e in &info.entities {
         let mut line = String::new();
         line.push_str(&format!("{} {} {} ", e.tag, e.parent_dim, e.parent_tag));
@@ -227,7 +278,12 @@ pub(crate) fn write_ghost_elements_v4(
     writeln!(writer, "$GhostElements")?;
     writeln!(writer, "{}", cells.len())?;
     for cell in cells {
-        let mut line = format!("{} {} {}", cell.element_tag, cell.partition, cell.ghost_partitions.len());
+        let mut line = format!(
+            "{} {} {}",
+            cell.element_tag,
+            cell.partition,
+            cell.ghost_partitions.len()
+        );
         for gp in &cell.ghost_partitions {
             line.push_str(&format!(" {gp}"));
         }
@@ -247,10 +303,7 @@ pub(crate) fn parse_partitioned_v4_binary(
     bytes: &[u8],
     pos: &mut usize,
 ) -> Result<PartitionInfo, MshError> {
-    let err = |message: String| MshError::Parse {
-        line: 0,
-        message,
-    };
+    let err = |message: String| MshError::Parse { line: 0, message };
     let u64_at = |pos: &mut usize| -> Result<u64, MshError> {
         if *pos + 8 > bytes.len() {
             return Err(err("truncated $PartitionedEntities".into()));
@@ -386,7 +439,10 @@ pub(crate) fn write_partitioned_v4_binary(
         }
         let nb = if e.dim == 0 { 3 } else { 6 };
         let (min, max) = e.bbox.unwrap_or(([0.0; 3], [0.0; 3]));
-        for v in [min[0], min[1], min[2], max[0], max[1], max[2]].into_iter().take(nb) {
+        for v in [min[0], min[1], min[2], max[0], max[1], max[2]]
+            .into_iter()
+            .take(nb)
+        {
             put_f64(&mut w, v)?;
         }
         put_u64(&mut w, e.physical_tags.len() as u64)?;
@@ -409,10 +465,7 @@ pub(crate) fn parse_ghost_elements_v4_binary(
     bytes: &[u8],
     pos: &mut usize,
 ) -> Result<Vec<GhostElement>, MshError> {
-    let err = |message: String| MshError::Parse {
-        line: 0,
-        message,
-    };
+    let err = |message: String| MshError::Parse { line: 0, message };
     let u64_at = |pos: &mut usize| -> Result<u64, MshError> {
         if *pos + 8 > bytes.len() {
             return Err(err("truncated $GhostElements".into()));

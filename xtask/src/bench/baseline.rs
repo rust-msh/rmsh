@@ -164,14 +164,24 @@ mod tests {
     #[test]
     fn gate_passes_within_tolerance() {
         let base = Baseline::from_metrics(&[(key("cube", "rmsh"), metrics(10.0, 10.0, 1.4))]);
-        let gate = base.compare(&[(key("cube", "rmsh"), metrics(12.0, 9.5, 1.45))], 1.25, 1.1, false);
+        let gate = base.compare(
+            &[(key("cube", "rmsh"), metrics(12.0, 9.5, 1.45))],
+            1.25,
+            1.1,
+            false,
+        );
         assert!(gate.passed, "{:?}", gate.regressions);
     }
 
     #[test]
     fn gate_flags_time_and_quality_regressions() {
         let base = Baseline::from_metrics(&[(key("cube", "rmsh"), metrics(10.0, 10.0, 1.4))]);
-        let gate = base.compare(&[(key("cube", "rmsh"), metrics(20.0, 5.0, 2.0))], 1.25, 1.1, false);
+        let gate = base.compare(
+            &[(key("cube", "rmsh"), metrics(20.0, 5.0, 2.0))],
+            1.25,
+            1.1,
+            false,
+        );
         assert!(!gate.passed);
         assert_eq!(gate.regressions.len(), 3);
     }
@@ -179,7 +189,12 @@ mod tests {
     #[test]
     fn strict_gate_flags_missing_runs() {
         let base = Baseline::default();
-        let gate = base.compare(&[(key("cube", "rmsh"), metrics(1.0, 1.0, 1.0))], 1.25, 1.1, true);
+        let gate = base.compare(
+            &[(key("cube", "rmsh"), metrics(1.0, 1.0, 1.0))],
+            1.25,
+            1.1,
+            true,
+        );
         assert!(!gate.passed);
         assert_eq!(gate.missing, vec![key("cube", "rmsh")]);
     }

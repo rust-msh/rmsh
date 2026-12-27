@@ -125,26 +125,166 @@ struct TypeInfo {
 /// serendip set (pointsGenerators.cpp): corners + edge exponents only, no
 /// interior terms (the P3 lattice centroid bubble is absent).
 const TYPE_INFOS: &[TypeInfo] = &[
-    TypeInfo { etype: ElementType::Line3, family: ShapeFamily::Line, order: 2, dim: 1, layout: &LINE3_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Line4, family: ShapeFamily::Line, order: 3, dim: 1, layout: &LINE4_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Triangle6, family: ShapeFamily::Simplex, order: 2, dim: 2, layout: &TRI6_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Triangle9, family: ShapeFamily::Serendipity, order: 3, dim: 2, layout: &TRI9_LAYOUT, monomials: TRI9_MONOMIALS },
-    TypeInfo { etype: ElementType::Triangle10, family: ShapeFamily::Simplex, order: 3, dim: 2, layout: &TRI10_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Quad8, family: ShapeFamily::Serendipity, order: 2, dim: 2, layout: &QUAD8_LAYOUT, monomials: QUAD8_MONOMIALS },
-    TypeInfo { etype: ElementType::Quad9, family: ShapeFamily::Tensor, order: 2, dim: 2, layout: &QUAD9_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Quad12, family: ShapeFamily::Serendipity, order: 3, dim: 2, layout: &QUAD12_LAYOUT, monomials: QUAD12_MONOMIALS },
-    TypeInfo { etype: ElementType::Quad16, family: ShapeFamily::Tensor, order: 3, dim: 2, layout: &QUAD16_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Tetrahedron10, family: ShapeFamily::Simplex, order: 2, dim: 3, layout: &TET10_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Tetrahedron20, family: ShapeFamily::Simplex, order: 3, dim: 3, layout: &TET20_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Hexahedron20, family: ShapeFamily::Serendipity, order: 2, dim: 3, layout: &HEX20_LAYOUT, monomials: HEX20_MONOMIALS },
-    TypeInfo { etype: ElementType::Hexahedron27, family: ShapeFamily::Tensor, order: 2, dim: 3, layout: &HEX27_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Hexahedron64, family: ShapeFamily::Tensor, order: 3, dim: 3, layout: &HEX64_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Prism15, family: ShapeFamily::Serendipity, order: 2, dim: 3, layout: &PRISM15_LAYOUT, monomials: PRISM15_MONOMIALS },
-    TypeInfo { etype: ElementType::Prism18, family: ShapeFamily::Prism, order: 2, dim: 3, layout: &PRISM18_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Prism40, family: ShapeFamily::Prism, order: 3, dim: 3, layout: &PRISM40_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Pyramid13, family: ShapeFamily::Pyramid, order: 2, dim: 3, layout: &PYRAMID13_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Pyramid14, family: ShapeFamily::Pyramid, order: 2, dim: 3, layout: &PYRAMID14_LAYOUT, monomials: &[] },
-    TypeInfo { etype: ElementType::Pyramid30, family: ShapeFamily::Pyramid, order: 3, dim: 3, layout: &PYRAMID30_LAYOUT, monomials: &[] },
+    TypeInfo {
+        etype: ElementType::Line3,
+        family: ShapeFamily::Line,
+        order: 2,
+        dim: 1,
+        layout: &LINE3_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Line4,
+        family: ShapeFamily::Line,
+        order: 3,
+        dim: 1,
+        layout: &LINE4_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Triangle6,
+        family: ShapeFamily::Simplex,
+        order: 2,
+        dim: 2,
+        layout: &TRI6_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Triangle9,
+        family: ShapeFamily::Serendipity,
+        order: 3,
+        dim: 2,
+        layout: &TRI9_LAYOUT,
+        monomials: TRI9_MONOMIALS,
+    },
+    TypeInfo {
+        etype: ElementType::Triangle10,
+        family: ShapeFamily::Simplex,
+        order: 3,
+        dim: 2,
+        layout: &TRI10_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Quad8,
+        family: ShapeFamily::Serendipity,
+        order: 2,
+        dim: 2,
+        layout: &QUAD8_LAYOUT,
+        monomials: QUAD8_MONOMIALS,
+    },
+    TypeInfo {
+        etype: ElementType::Quad9,
+        family: ShapeFamily::Tensor,
+        order: 2,
+        dim: 2,
+        layout: &QUAD9_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Quad12,
+        family: ShapeFamily::Serendipity,
+        order: 3,
+        dim: 2,
+        layout: &QUAD12_LAYOUT,
+        monomials: QUAD12_MONOMIALS,
+    },
+    TypeInfo {
+        etype: ElementType::Quad16,
+        family: ShapeFamily::Tensor,
+        order: 3,
+        dim: 2,
+        layout: &QUAD16_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Tetrahedron10,
+        family: ShapeFamily::Simplex,
+        order: 2,
+        dim: 3,
+        layout: &TET10_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Tetrahedron20,
+        family: ShapeFamily::Simplex,
+        order: 3,
+        dim: 3,
+        layout: &TET20_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Hexahedron20,
+        family: ShapeFamily::Serendipity,
+        order: 2,
+        dim: 3,
+        layout: &HEX20_LAYOUT,
+        monomials: HEX20_MONOMIALS,
+    },
+    TypeInfo {
+        etype: ElementType::Hexahedron27,
+        family: ShapeFamily::Tensor,
+        order: 2,
+        dim: 3,
+        layout: &HEX27_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Hexahedron64,
+        family: ShapeFamily::Tensor,
+        order: 3,
+        dim: 3,
+        layout: &HEX64_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Prism15,
+        family: ShapeFamily::Serendipity,
+        order: 2,
+        dim: 3,
+        layout: &PRISM15_LAYOUT,
+        monomials: PRISM15_MONOMIALS,
+    },
+    TypeInfo {
+        etype: ElementType::Prism18,
+        family: ShapeFamily::Prism,
+        order: 2,
+        dim: 3,
+        layout: &PRISM18_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Prism40,
+        family: ShapeFamily::Prism,
+        order: 3,
+        dim: 3,
+        layout: &PRISM40_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Pyramid13,
+        family: ShapeFamily::Pyramid,
+        order: 2,
+        dim: 3,
+        layout: &PYRAMID13_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Pyramid14,
+        family: ShapeFamily::Pyramid,
+        order: 2,
+        dim: 3,
+        layout: &PYRAMID14_LAYOUT,
+        monomials: &[],
+    },
+    TypeInfo {
+        etype: ElementType::Pyramid30,
+        family: ShapeFamily::Pyramid,
+        order: 3,
+        dim: 3,
+        layout: &PYRAMID30_LAYOUT,
+        monomials: &[],
+    },
 ];
 
 fn type_info(etype: ElementType) -> Option<&'static TypeInfo> {
@@ -360,9 +500,8 @@ impl Basis {
                     .map(|i| {
                         let mut e = vec![0.0; n];
                         e[i] = 1.0;
-                        solve_linear(&a, &e).unwrap_or_else(|| {
-                            panic!("interpolation space singular for {info:?}")
-                        })
+                        solve_linear(&a, &e)
+                            .unwrap_or_else(|| panic!("interpolation space singular for {info:?}"))
                     })
                     .collect()
             })
@@ -692,9 +831,11 @@ impl<'a> CurvedElement<'a> {
                 2 => {
                     for j in 0..p + 1 {
                         for k in 0..p + 1 {
-                            samples.push([(
-                                (j as f64 + 0.5) / (p + 1) as f64
-                            ), ((k as f64 + 0.5) / (p + 1) as f64), 0.0]);
+                            samples.push([
+                                ((j as f64 + 0.5) / (p + 1) as f64),
+                                ((k as f64 + 0.5) / (p + 1) as f64),
+                                0.0,
+                            ]);
                         }
                     }
                 }
@@ -1256,14 +1397,13 @@ mod tests {
         ),
     ];
 
-
     #[test]
     fn probe_elements_are_reproduced_by_the_map() {
         for (name, etype, coords) in PROBE_FIXTURES {
             let el = CurvedElement::new(*etype, coords)
                 .unwrap_or_else(|| panic!("{name}: must construct"));
-            let layout = reference_layout(*etype)
-                .unwrap_or_else(|| panic!("{name}: must have a layout"));
+            let layout =
+                reference_layout(*etype).unwrap_or_else(|| panic!("{name}: must have a layout"));
             assert_eq!(layout.len(), coords.len(), "{name}: layout/fixture size");
             for (j, r) in layout.iter().enumerate() {
                 let x = el.eval(*r);
@@ -1573,10 +1713,7 @@ mod tests {
 
     #[test]
     fn curved_validity_holds_for_the_arc_elements() {
-        for (etype, order) in [
-            (ElementType::Line3, 2usize),
-            (ElementType::Line4, 3usize),
-        ] {
+        for (etype, order) in [(ElementType::Line3, 2usize), (ElementType::Line4, 3usize)] {
             let p = order as f64;
             let mut coords: Vec<[f64; 3]> = Vec::new();
             coords.push([1.0, 0.0, 0.0]);
@@ -1685,17 +1822,21 @@ mod tests {
             [x / r, y / r, z]
         };
         let s = std::f64::consts::FRAC_1_SQRT_2;
-        let c = [
-            [s, s, 0.0],
-            [-s, s, 0.0],
-            [-s, -s, 0.0],
-            [s, -s, 0.0],
-        ];
+        let c = [[s, s, 0.0], [-s, s, 0.0], [-s, -s, 0.0], [s, -s, 0.0]];
         let apex = [1.0, 0.0, 1.0];
         // Node order = the Pyramid14 layout: 4 base corners, apex, edges
         // [(0,1),(0,3),(0,4),(1,2),(1,4),(2,3),(2,4),(3,4)], base centroid.
         let mut coords: Vec<[f64; 3]> = vec![c[0], c[1], c[2], c[3], apex];
-        for (a, b) in [(0usize, 1usize), (0, 3), (0, 4), (1, 2), (1, 4), (2, 3), (2, 4), (3, 4)] {
+        for (a, b) in [
+            (0usize, 1usize),
+            (0, 3),
+            (0, 4),
+            (1, 2),
+            (1, 4),
+            (2, 3),
+            (2, 4),
+            (3, 4),
+        ] {
             let (pa, pb) = if b == 4 { (c[a], apex) } else { (c[a], c[b]) };
             coords.push(radial(
                 (pa[0] + pb[0]) * 0.5,
@@ -1774,5 +1915,3 @@ mod tests {
         }
     }
 }
-
-

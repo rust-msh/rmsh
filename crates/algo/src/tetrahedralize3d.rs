@@ -530,7 +530,10 @@ mod tests {
             .collect();
 
         for id in vol_mesh.nodes.keys() {
-            assert!(used.contains(id), "node {id} is unreferenced in any element");
+            assert!(
+                used.contains(id),
+                "node {id} is unreferenced in any element"
+            );
         }
     }
 
@@ -635,7 +638,10 @@ mod tests {
         let c = Point3::new(0.0, 1.0, 0.0);
         let d = Point3::new(0.0, 0.0, 1.0);
         let v = tetra_signed_volume6(a, b, c, d);
-        assert!((v.abs() - 1.0).abs() < 1e-12, "unit tet vol6 should be 1.0, got {v}");
+        assert!(
+            (v.abs() - 1.0).abs() < 1e-12,
+            "unit tet vol6 should be 1.0, got {v}"
+        );
     }
 
     #[test]

@@ -185,9 +185,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
                     "-h" | "--help" => return Ok(Command::BenchHelp),
                     "--case" => args.cases.push(take(&mut rest, "--case")?),
                     "--tool" => args.tools.push(take(&mut rest, "--tool")?),
-                    "--size" => {
-                        args.size = Some(parse_f64(&take(&mut rest, "--size")?, "--size")?)
-                    }
+                    "--size" => args.size = Some(parse_f64(&take(&mut rest, "--size")?, "--size")?),
                     "--reps" => args.reps = parse_usize(&take(&mut rest, "--reps")?, "--reps")?,
                     "--out" => args.out_dir = PathBuf::from(take(&mut rest, "--out")?),
                     "--format" => args.formats = parse_formats(&take(&mut rest, "--format")?)?,
@@ -287,22 +285,10 @@ mod tests {
     #[test]
     fn bench_defaults_and_overrides() {
         let Command::Bench(args) = parse(&argv(&[
-            "xtask",
-            "bench",
-            "--case",
-            "cube",
-            "--tool",
-            "rmsh",
-            "--size",
-            "0.2",
-            "--reps",
-            "5",
-            "--format",
-            "json,md",
-            "--gate",
+            "xtask", "bench", "--case", "cube", "--tool", "rmsh", "--size", "0.2", "--reps", "5",
+            "--format", "json,md", "--gate",
         ]))
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected bench");
         };
         assert_eq!(args.cases, vec!["cube"]);

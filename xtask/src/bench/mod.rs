@@ -130,8 +130,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
         }
         for adapter in tools::all() {
             if !discovered.iter().any(|(d, _)| d.id() == adapter.id()) {
-                writeln!(out, "  {:<14} (not found)", adapter.id())
-                    .map_err(|e| e.to_string())?;
+                writeln!(out, "  {:<14} (not found)", adapter.id()).map_err(|e| e.to_string())?;
             }
         }
         return Ok(EXIT_OK);
@@ -179,9 +178,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
                     tool: adapter.id().to_string(),
                     dim: case.dim,
                     status: "skipped".to_string(),
-                    detail: Some(
-                        "case has no CAD description for external tools".to_string(),
-                    ),
+                    detail: Some("case has no CAD description for external tools".to_string()),
                     metrics: None,
                     startup_ms: None,
                     notes: Vec::new(),
@@ -191,7 +188,11 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
             let key = baseline::key(case.id.as_str(), adapter.id());
             let workdir = workdir_for(&key);
             if let Err(e) = std::fs::create_dir_all(&workdir) {
-                rows.push(error_row(case, adapter.id(), format!("create workdir: {e}")));
+                rows.push(error_row(
+                    case,
+                    adapter.id(),
+                    format!("create workdir: {e}"),
+                ));
                 continue;
             }
             if args.verbose {
@@ -332,21 +333,12 @@ fn run_external(
     }
     let (min, median) = metrics::min_median(&times);
     let output = last.ok_or("the tool produced no output")?;
-    let measured = metrics::measure(
-        &output.mesh,
-        case.dim,
-        case.expected_value(),
-        min,
-        median,
-    );
+    let measured = metrics::measure(&output.mesh, case.dim, case.expected_value(), min, median);
     Ok((measured, output.notes))
 }
 
 fn case_selected(case: &Case, filters: &[String]) -> bool {
-    filters.is_empty()
-        || filters
-            .iter()
-            .any(|f| f == "all" || f == case.id.as_str())
+    filters.is_empty() || filters.iter().any(|f| f == "all" || f == case.id.as_str())
 }
 
 fn tool_selected(id: &str, filters: &[String]) -> bool {
@@ -376,11 +368,7 @@ fn measure_startup(
         let value = match probed.get(&bin.path) {
             Some(value) => Some(*value),
             None => {
-                let value = adapter.startup(
-                    bin,
-                    Duration::from_secs(timeout_secs.max(1)),
-                    &dir,
-                );
+                let value = adapter.startup(bin, Duration::from_secs(timeout_secs.max(1)), &dir);
                 if let Some(value) = value {
                     probed.insert(bin.path.clone(), value);
                 }

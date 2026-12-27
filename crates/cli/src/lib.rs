@@ -277,14 +277,10 @@ fn parse_verb_flags(
     }
 
     if let (Some(a), Some(b)) = (seen_v2, seen_v4) {
-        return Err(UsageError(format!(
-            "conflicting options '{a}' and '{b}'"
-        )));
+        return Err(UsageError(format!("conflicting options '{a}' and '{b}'")));
     }
     if let (Some(a), Some(b)) = (seen_ascii, seen_binary) {
-        return Err(UsageError(format!(
-            "conflicting options '{a}' and '{b}'"
-        )));
+        return Err(UsageError(format!("conflicting options '{a}' and '{b}'")));
     }
     flavor.version = if seen_v2.is_some() {
         MshVersion::V2
@@ -642,10 +638,17 @@ fn save_mesh(path: &str, flavor: &MshFlavor, mesh: &Mesh) -> Result<(), rmsh_io:
 
 fn execute(command: &Command, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match command {
-        Command::Convert { input, output, flavor } => run_convert(input, output, *flavor, out, err),
-        Command::Refine { input, output, params, flavor } => {
-            run_refine(input, output, params, *flavor, out, err)
-        }
+        Command::Convert {
+            input,
+            output,
+            flavor,
+        } => run_convert(input, output, *flavor, out, err),
+        Command::Refine {
+            input,
+            output,
+            params,
+            flavor,
+        } => run_refine(input, output, params, *flavor, out, err),
         Command::Quality { input } => run_quality(input, out, err),
     }
 }
@@ -701,7 +704,8 @@ fn run_refine(
 
     let mut mesh = mesh;
     let optimizer = MeshQualityOptimizer::new();
-    if let Err(e) = optimizer.optimize_with_params(&mut mesh, &OptimizeParams::default(), &mesh_params)
+    if let Err(e) =
+        optimizer.optimize_with_params(&mut mesh, &OptimizeParams::default(), &mesh_params)
     {
         let _ = writeln!(err, "error: optimization failed: {e}");
         return EXIT_RUNTIME;
@@ -815,7 +819,11 @@ Quality stats
 
         let mut err = Vec::new();
         assert_eq!(run(&argv(&["wat"]), &mut out, &mut err), EXIT_USAGE);
-        assert!(String::from_utf8(err).unwrap().contains("unknown command 'wat'"));
+        assert!(
+            String::from_utf8(err)
+                .unwrap()
+                .contains("unknown command 'wat'")
+        );
     }
 
     #[test]
@@ -838,17 +846,17 @@ Quality stats
 
     #[test]
     fn flavor_flags_parse_and_conflict() {
-        let parsed = parse_args(&args(&[
-            "convert",
-            "a.msh",
-            "b.msh",
-            "--v2",
-            "--binary",
-        ]))
-        .expect("parses");
+        let parsed =
+            parse_args(&args(&["convert", "a.msh", "b.msh", "--v2", "--binary"])).expect("parses");
         match parsed {
             Parsed::Run(Command::Convert { flavor, .. }) => {
-                assert_eq!(flavor, MshFlavor { version: MshVersion::V2, encoding: Encoding::Binary });
+                assert_eq!(
+                    flavor,
+                    MshFlavor {
+                        version: MshVersion::V2,
+                        encoding: Encoding::Binary
+                    }
+                );
                 assert_eq!(flavor.label(), "msh v2.2 binary");
             }
             other => panic!("unexpected parse: {other:?}"),

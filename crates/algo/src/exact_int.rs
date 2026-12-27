@@ -111,8 +111,16 @@ impl Int {
     /// callers respected [`Int::fits`].
     pub(crate) fn mul(self, other: Self) -> Self {
         let negative = self.is_negative() != other.is_negative();
-        let a = if self.is_negative() { self.neg().0 } else { self.0 };
-        let b = if other.is_negative() { other.neg().0 } else { other.0 };
+        let a = if self.is_negative() {
+            self.neg().0
+        } else {
+            self.0
+        };
+        let b = if other.is_negative() {
+            other.neg().0
+        } else {
+            other.0
+        };
         let la = significant(&a);
         let lb = significant(&b);
         let mut out = [0u64; LIMBS];
@@ -134,17 +142,17 @@ impl Int {
             }
         }
         let magnitude = Int(out);
-        if negative {
-            magnitude.neg()
-        } else {
-            magnitude
-        }
+        if negative { magnitude.neg() } else { magnitude }
     }
 
     /// The value as `i128` when it fits (tests and debug assertions).
     #[cfg(test)]
     pub(crate) fn to_i128(&self) -> Option<i128> {
-        let magnitude = if self.is_negative() { self.neg() } else { *self };
+        let magnitude = if self.is_negative() {
+            self.neg()
+        } else {
+            *self
+        };
         if significant(&magnitude.0[2..]) != 0 {
             return None;
         }
@@ -226,7 +234,10 @@ mod tests {
     fn from_shifted_places_the_mantissa_across_limbs() {
         // 3 * 2^70 = 3 << 70 crosses the first limb boundary.
         assert_eq!(Int::from_shifted(3, 70).to_i128(), Some(3 << 70));
-        assert_eq!(Int::from_shifted((1 << 53) - 1, 0).to_i128(), Some((1i128 << 53) - 1));
+        assert_eq!(
+            Int::from_shifted((1 << 53) - 1, 0).to_i128(),
+            Some((1i128 << 53) - 1)
+        );
         assert_eq!(Int::from_shifted(5, 63).to_i128(), Some(5 << 63));
         assert!(Int::from_shifted(1, 1000).is_negative() == false);
         assert!(Int::ZERO.is_zero());

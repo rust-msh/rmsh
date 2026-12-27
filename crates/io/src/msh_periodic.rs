@@ -131,7 +131,9 @@ fn read_pairs(src: &mut impl LineSource, num_pairs: usize) -> Result<Vec<(u64, u
         let line = src.next_line()?;
         for token in line.split_whitespace() {
             let value: u64 = token.parse().map_err(|_| {
-                src.parse_error(format!("Invalid node tag in periodic correspondence: {token}"))
+                src.parse_error(format!(
+                    "Invalid node tag in periodic correspondence: {token}"
+                ))
             })?;
             tokens.push(value);
         }
@@ -142,26 +144,20 @@ fn read_pairs(src: &mut impl LineSource, num_pairs: usize) -> Result<Vec<(u64, u
             tokens.len()
         )));
     }
-    Ok(tokens
-        .chunks(2)
-        .map(|pair| (pair[0], pair[1]))
-        .collect())
+    Ok(tokens.chunks(2).map(|pair| (pair[0], pair[1])).collect())
 }
 
 /// Parse the three-int entity header `<entityDim> <slave> <master>`.
-fn parse_entity_line(
-    src: &mut impl LineSource,
-    line: &str,
-) -> Result<(u8, i32, i32), MshError> {
+fn parse_entity_line(src: &mut impl LineSource, line: &str) -> Result<(u8, i32, i32), MshError> {
     let parts: Vec<&str> = line.trim().split_whitespace().collect();
     if parts.len() != 3 {
         return Err(src.parse_error(format!(
             "Invalid periodic entity line (expected 'entityDim entityTag entityTagMaster'): {line}"
         )));
     }
-    let entity_dim: u8 = parts[0].parse().map_err(|_| {
-        src.parse_error(format!("Invalid periodic entity dimension: {}", parts[0]))
-    })?;
+    let entity_dim: u8 = parts[0]
+        .parse()
+        .map_err(|_| src.parse_error(format!("Invalid periodic entity dimension: {}", parts[0])))?;
     let slave: i32 = parts[1]
         .parse()
         .map_err(|_| src.parse_error(format!("Invalid periodic entity tag: {}", parts[1])))?;
@@ -175,9 +171,10 @@ fn parse_entity_line(
 /// up to and excluding `$EndPeriodic`).
 pub(crate) fn parse_periodic_v2(src: &mut impl LineSource) -> Result<Vec<PeriodicLink>, MshError> {
     let count_line = src.next_line()?;
-    let num_links: usize = count_line.trim().parse().map_err(|_| {
-        src.parse_error(format!("Invalid periodic link count: {count_line}"))
-    })?;
+    let num_links: usize = count_line
+        .trim()
+        .parse()
+        .map_err(|_| src.parse_error(format!("Invalid periodic link count: {count_line}")))?;
 
     let mut links = Vec::with_capacity(num_links);
     for _ in 0..num_links {
@@ -201,9 +198,7 @@ pub(crate) fn parse_periodic_v2(src: &mut impl LineSource) -> Result<Vec<Periodi
         }
 
         let num_pairs: usize = next.trim().parse().map_err(|_| {
-            src.parse_error(format!(
-                "Invalid periodic correspondence count: {next}"
-            ))
+            src.parse_error(format!("Invalid periodic correspondence count: {next}"))
         })?;
         let correspondence = read_pairs(src, num_pairs)?;
 
@@ -222,9 +217,10 @@ pub(crate) fn parse_periodic_v2(src: &mut impl LineSource) -> Result<Vec<Periodi
 /// line, up to and excluding `$EndPeriodic`).
 pub(crate) fn parse_periodic_v4(src: &mut impl LineSource) -> Result<Vec<PeriodicLink>, MshError> {
     let count_line = src.next_line()?;
-    let num_links: usize = count_line.trim().parse().map_err(|_| {
-        src.parse_error(format!("Invalid periodic link count: {count_line}"))
-    })?;
+    let num_links: usize = count_line
+        .trim()
+        .parse()
+        .map_err(|_| src.parse_error(format!("Invalid periodic link count: {count_line}")))?;
 
     let mut links = Vec::with_capacity(num_links);
     for _ in 0..num_links {
@@ -242,9 +238,9 @@ pub(crate) fn parse_periodic_v4(src: &mut impl LineSource) -> Result<Vec<Periodi
             .map_err(|_| src.parse_error(format!("Invalid periodic affine count: {line}")))?;
         let mut affine: Vec<f64> = Vec::with_capacity(num_affine);
         for token in tokens.by_ref() {
-            let value: f64 = token.parse().map_err(|_| {
-                src.parse_error(format!("Invalid periodic affine value: {token}"))
-            })?;
+            let value: f64 = token
+                .parse()
+                .map_err(|_| src.parse_error(format!("Invalid periodic affine value: {token}")))?;
             affine.push(value);
         }
         while affine.len() < num_affine {

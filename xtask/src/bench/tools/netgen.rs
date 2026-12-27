@@ -69,9 +69,7 @@ impl ToolAdapter for Netgen {
         );
         let maxh = if curved { case.size * 0.5 } else { case.size };
         let mut cmd = Command::new(&bin.path);
-        cmd.arg(&stl)
-            .arg(&out_msh)
-            .arg(format!("{:.17}", maxh));
+        cmd.arg(&stl).arg(&out_msh).arg(format!("{:.17}", maxh));
         let output = run_command(cmd, timeout)?;
         if !output.status.success() {
             return Err(AdapterError::new(format!(
@@ -164,11 +162,7 @@ mod tests {
         surface.add_node(Node::new(1, 0.0, 0.0, 0.0));
         surface.add_node(Node::new(2, 1.0, 0.0, 0.0));
         surface.add_node(Node::new(3, 0.0, 1.0, 0.0));
-        surface.add_element(Element::new(
-            1,
-            ElementType::Triangle3,
-            vec![1, 2, 3],
-        ));
+        surface.add_element(Element::new(1, ElementType::Triangle3, vec![1, 2, 3]));
         let path = std::env::temp_dir().join("rmsh-xtask-netgen.stl");
         write_stl(&path, &surface).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -177,6 +171,11 @@ mod tests {
         assert_eq!(text.matches("vertex").count(), 3);
         assert!(text.ends_with("endsolid rmsh\n"));
         // The normal of (0,0,0),(1,0,0),(0,1,0) is +z.
-        assert!(text.contains("facet normal 0.00000000000000000 0.00000000000000000 1.00000000000000000"), "{text}");
+        assert!(
+            text.contains(
+                "facet normal 0.00000000000000000 0.00000000000000000 1.00000000000000000"
+            ),
+            "{text}"
+        );
     }
 }

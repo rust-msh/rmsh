@@ -457,9 +457,9 @@ mod tests {
         assert_eq!(super::gmsh_node_count(12), Some(27)); // Hex27
         assert_eq!(super::gmsh_node_count(92), Some(64)); // Hex64, order 3
         assert_eq!(super::gmsh_node_count(93), Some(125)); // Hex125, order 4
-        // Empirically verified against real Gmsh 4.14 output (the manual
-        // abridges its list after 31; these came from block headers of
-        // meshes Gmsh itself wrote).
+                                                           // Empirically verified against real Gmsh 4.14 output (the manual
+                                                           // abridges its list after 31; these came from block headers of
+                                                           // meshes Gmsh itself wrote).
         assert_eq!(super::gmsh_node_count(8), Some(3)); // Line3
         assert_eq!(super::gmsh_node_count(16), Some(8)); // Quad8
         assert_eq!(super::gmsh_node_count(36), Some(16)); // order-3 complete quad
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(super::gmsh_node_count(91), Some(75)); // order-4 prism
         assert_eq!(super::gmsh_node_count(118), Some(30)); // order-3 pyramid
         assert_eq!(super::gmsh_node_count(119), Some(55)); // order-4 pyramid
-        // Variable-count and unlisted types stay unlisted.
+                                                           // Variable-count and unlisted types stay unlisted.
         assert_eq!(super::gmsh_node_count(34), None);
         assert_eq!(super::gmsh_node_count(35), None);
         assert_eq!(super::gmsh_node_count(999), None);
@@ -479,15 +479,15 @@ mod tests {
     #[test]
     fn every_listed_type_count_has_a_family_and_positive_count() {
         let listed = [
-            15, 1, 8, 26, 27, 28, 62, 63, 64, 65, 66, 2, 9, 20, 21, 22, 23, 24, 25, 32, 33, 42,
-            43, 44, 45, 46, 52, 53, 54, 55, 56, 3, 10, 16, 36, 37, 38, 39, 40, 41, 47, 48, 49,
-            50, 51, 57, 58, 59, 60, 61, 4, 11, 29, 30, 31, 5, 12, 17, 92, 93, 6, 13, 18, 90, 91,
-            7, 14, 19, 118, 119,
+            15, 1, 8, 26, 27, 28, 62, 63, 64, 65, 66, 2, 9, 20, 21, 22, 23, 24, 25, 32, 33, 42, 43,
+            44, 45, 46, 52, 53, 54, 55, 56, 3, 10, 16, 36, 37, 38, 39, 40, 41, 47, 48, 49, 50, 51,
+            57, 58, 59, 60, 61, 4, 11, 29, 30, 31, 5, 12, 17, 92, 93, 6, 13, 18, 90, 91, 7, 14, 19,
+            118, 119,
         ];
         assert_eq!(listed.len(), 70, "the table pins 70 verified type ids");
         for id in listed {
-            let count = super::gmsh_node_count(id)
-                .unwrap_or_else(|| panic!("type {id} must have a count"));
+            let count =
+                super::gmsh_node_count(id).unwrap_or_else(|| panic!("type {id} must have a count"));
             assert!(count >= 1, "type {id} count must be positive");
             assert!(
                 super::family_from_gmsh_type_id(id).is_some(),
@@ -501,7 +501,10 @@ mod tests {
         let etype = ElementType::Unknown(11);
         let json = serde_json::to_string(&etype).expect("serialize element type");
         let back: ElementType = serde_json::from_str(&json).expect("deserialize element type");
-        assert_eq!(back, etype, "the Unknown(id) form must survive a JSON cycle");
+        assert_eq!(
+            back, etype,
+            "the Unknown(id) form must survive a JSON cycle"
+        );
 
         let element = Element::new(7, ElementType::Unknown(16), vec![1, 2, 3, 4, 5, 6, 7, 8]);
         let json = serde_json::to_string(&element).expect("serialize element");
@@ -730,8 +733,12 @@ mod tests {
         assert_eq!(ElementType::from_gmsh_type_id(31), ElementType::Unknown(31)); // Tet56, order 5
         assert_eq!(ElementType::from_gmsh_type_id(93), ElementType::Unknown(93)); // Hex125, order 4
         assert_eq!(ElementType::from_gmsh_type_id(91), ElementType::Unknown(91)); // Prism75, order 4
-        assert_eq!(ElementType::from_gmsh_type_id(119), ElementType::Unknown(119)); // Pyramid55, order 4
-        assert_eq!(ElementType::from_gmsh_type_id(27), ElementType::Unknown(27)); // Line5, order 4
+        assert_eq!(
+            ElementType::from_gmsh_type_id(119),
+            ElementType::Unknown(119)
+        ); // Pyramid55, order 4
+        assert_eq!(ElementType::from_gmsh_type_id(27), ElementType::Unknown(27));
+        // Line5, order 4
     }
 
     #[test]

@@ -60,15 +60,12 @@ fn vtk_cell(etype: ElementType) -> Option<(i32, &'static [usize])> {
         ElementType::Hexahedron27 => Some((
             29,
             &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15,
-                22, 23, 21, 24, 20, 25, 26,
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 13, 9, 16, 18, 19, 17, 10, 12, 14, 15, 22, 23, 21,
+                24, 20, 25, 26,
             ],
         )),
         ElementType::Prism6 => Some((13, &[0, 2, 1, 3, 5, 4])),
-        ElementType::Prism15 => Some((
-            26,
-            &[0, 1, 2, 3, 4, 5, 6, 9, 7, 12, 14, 13, 8, 10, 11],
-        )),
+        ElementType::Prism15 => Some((26, &[0, 1, 2, 3, 4, 5, 6, 9, 7, 12, 14, 13, 8, 10, 11])),
         ElementType::Pyramid5 => Some((14, IDENTITY)),
         ElementType::Pyramid13 => Some((27, &[0, 1, 2, 3, 4, 5, 8, 10, 6, 7, 9, 11, 12])),
         _ => None,
@@ -181,12 +178,15 @@ pub fn write_vtk_legacy<W: Write>(writer: &mut W, mesh: &Mesh) -> Result<(), Msh
 /// documented follow-up); unknown cell types are refused by name. The
 /// `physical` cell scalar (when present) restores the physical tags.
 pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| MshError::Parse { line: 0, message: "legacy VTK is not UTF-8".into() })?;
+    let text = std::str::from_utf8(bytes).map_err(|_| MshError::Parse {
+        line: 0,
+        message: "legacy VTK is not UTF-8".into(),
+    })?;
     let mut lines = text.lines();
-    let header = lines
-        .next()
-        .ok_or_else(|| MshError::Parse { line: 1, message: "empty file".into() })?;
+    let header = lines.next().ok_or_else(|| MshError::Parse {
+        line: 1,
+        message: "empty file".into(),
+    })?;
     if !header.starts_with("# vtk DataFile Version") {
         return Err(MshError::Parse {
             line: 1,
@@ -209,7 +209,10 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
     }
     let dataset = lines
         .find(|l| l.starts_with("DATASET"))
-        .ok_or_else(|| MshError::Parse { line: 0, message: "missing DATASET".into() })?;
+        .ok_or_else(|| MshError::Parse {
+            line: 0,
+            message: "missing DATASET".into(),
+        })?;
     if !dataset.starts_with("DATASET UNSTRUCTURED_GRID") {
         return Err(MshError::Parse {
             line: 0,
@@ -240,16 +243,27 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
         match at(p) {
             Some("POINTS") => {
                 p += 1;
-                let n: usize =
-                    at(p).ok_or_else(|| err("POINTS: missing count".into()))?.parse().map_err(|_| err("POINTS: bad count".into()))?;
+                let n: usize = at(p)
+                    .ok_or_else(|| err("POINTS: missing count".into()))?
+                    .parse()
+                    .map_err(|_| err("POINTS: bad count".into()))?;
                 p += 1;
                 let _flavor = at(p);
                 p += 1;
                 point_ids.clear();
                 for i in 0..n {
-                    let x: f64 = at(p).ok_or_else(|| err("POINTS: missing coordinates".into()))?.parse().map_err(|_| err("POINTS: bad coordinate".into()))?;
-                    let y: f64 = at(p + 1).ok_or_else(|| err("POINTS: missing coordinates".into()))?.parse().map_err(|_| err("POINTS: bad coordinate".into()))?;
-                    let z: f64 = at(p + 2).ok_or_else(|| err("POINTS: missing coordinates".into()))?.parse().map_err(|_| err("POINTS: bad coordinate".into()))?;
+                    let x: f64 = at(p)
+                        .ok_or_else(|| err("POINTS: missing coordinates".into()))?
+                        .parse()
+                        .map_err(|_| err("POINTS: bad coordinate".into()))?;
+                    let y: f64 = at(p + 1)
+                        .ok_or_else(|| err("POINTS: missing coordinates".into()))?
+                        .parse()
+                        .map_err(|_| err("POINTS: bad coordinate".into()))?;
+                    let z: f64 = at(p + 2)
+                        .ok_or_else(|| err("POINTS: missing coordinates".into()))?
+                        .parse()
+                        .map_err(|_| err("POINTS: bad coordinate".into()))?;
                     p += 3;
                     let id = (i + 1) as u64;
                     mesh.add_node(rmsh_model::Node::new(id, x, y, z));
@@ -258,16 +272,25 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
             }
             Some("CELLS") => {
                 p += 1;
-                let n: usize = at(p).ok_or_else(|| err("CELLS: missing count".into()))?.parse().map_err(|_| err("CELLS: bad count".into()))?;
+                let n: usize = at(p)
+                    .ok_or_else(|| err("CELLS: missing count".into()))?
+                    .parse()
+                    .map_err(|_| err("CELLS: bad count".into()))?;
                 p += 1;
                 p += 1; // size field
                 cell_nodes.clear();
                 for _ in 0..n {
-                    let count: usize = at(p).ok_or_else(|| err("CELLS: missing count".into()))?.parse().map_err(|_| err("CELLS: bad count".into()))?;
+                    let count: usize = at(p)
+                        .ok_or_else(|| err("CELLS: missing count".into()))?
+                        .parse()
+                        .map_err(|_| err("CELLS: bad count".into()))?;
                     p += 1;
                     let mut ids = Vec::with_capacity(count);
                     for _ in 0..count {
-                        let rank: usize = at(p).ok_or_else(|| err("CELLS: missing node".into()))?.parse().map_err(|_| err("CELLS: bad node".into()))?;
+                        let rank: usize = at(p)
+                            .ok_or_else(|| err("CELLS: missing node".into()))?
+                            .parse()
+                            .map_err(|_| err("CELLS: bad node".into()))?;
                         p += 1;
                         ids.push(*point_ids.get(rank).ok_or_else(|| {
                             err(format!("CELLS: point rank {rank} out of range"))
@@ -278,7 +301,10 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
             }
             Some("CELL_TYPES") => {
                 p += 1;
-                let n: usize = at(p).ok_or_else(|| err("CELL_TYPES: missing count".into()))?.parse().map_err(|_| err("CELL_TYPES: bad count".into()))?;
+                let n: usize = at(p)
+                    .ok_or_else(|| err("CELL_TYPES: missing count".into()))?
+                    .parse()
+                    .map_err(|_| err("CELL_TYPES: bad count".into()))?;
                 p += 1;
                 let mut next_element_id: u64 = 1;
                 if cell_nodes.len() != n {
@@ -288,7 +314,10 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
                     )));
                 }
                 for ids in &cell_nodes {
-                    let vtk_type: i32 = at(p).ok_or_else(|| err("CELL_TYPES: missing type".into()))?.parse().map_err(|_| err("CELL_TYPES: bad type".into()))?;
+                    let vtk_type: i32 = at(p)
+                        .ok_or_else(|| err("CELL_TYPES: missing type".into()))?
+                        .parse()
+                        .map_err(|_| err("CELL_TYPES: bad type".into()))?;
                     p += 1;
                     let (etype, perm) = cell_from_vtk(vtk_type).ok_or_else(|| {
                         err(format!(
@@ -315,7 +344,9 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
                 if name == "physical" {
                     physical.clear();
                     while p < words.len() {
-                        let Ok(v) = at(p).unwrap().parse::<i32>() else { break };
+                        let Ok(v) = at(p).unwrap().parse::<i32>() else {
+                            break;
+                        };
                         p += 1;
                         physical.push(v);
                     }
@@ -399,7 +430,10 @@ pub fn write_vtu<W: Write>(writer: &mut W, mesh: &Mesh) -> Result<(), MshError> 
         mesh.elements.len()
     )?;
     writeln!(writer, "      <Points>")?;
-    writeln!(writer, "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">")?;
+    writeln!(
+        writer,
+        "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">"
+    )?;
     for node in &nodes {
         writeln!(
             writer,
@@ -447,7 +481,10 @@ pub fn write_vtu<W: Write>(writer: &mut W, mesh: &Mesh) -> Result<(), MshError> 
 
     if mesh.elements.iter().any(|e| e.physical_tag.is_some()) {
         writeln!(writer, "      <CellData Scalars=\"physical\">")?;
-        writeln!(writer, "        <DataArray type=\"Int32\" Name=\"physical\" format=\"ascii\">")?;
+        writeln!(
+            writer,
+            "        <DataArray type=\"Int32\" Name=\"physical\" format=\"ascii\">"
+        )?;
         let tags: Vec<String> = mesh
             .elements
             .iter()
@@ -482,8 +519,10 @@ fn data_array_u64(text: &str, name: &str) -> Option<Vec<u64>> {
 /// binary-appended payloads are a documented follow-up). The `physical`
 /// cell scalar (when present) restores the physical tags.
 pub fn read_vtu(bytes: &[u8]) -> Result<Mesh, MshError> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| MshError::Parse { line: 0, message: "VTU is not UTF-8".into() })?;
+    let text = std::str::from_utf8(bytes).map_err(|_| MshError::Parse {
+        line: 0,
+        message: "VTU is not UTF-8".into(),
+    })?;
     let err = |message: String| MshError::Parse { line: 0, message };
     let piece_tag = text
         .lines()
@@ -499,7 +538,9 @@ pub fn read_vtu(bytes: &[u8]) -> Result<Mesh, MshError> {
         .map_err(|_| err("bad NumberOfCells".into()))?;
 
     // points: the first DataArray inside <Points>
-    let points_at = text.find("<Points>").ok_or_else(|| err("missing <Points>".into()))?;
+    let points_at = text
+        .find("<Points>")
+        .ok_or_else(|| err("missing <Points>".into()))?;
     let points_close_rel = text[points_at..]
         .find("</Points>")
         .ok_or_else(|| err("unterminated <Points>".into()))?;
@@ -534,13 +575,13 @@ pub fn read_vtu(bytes: &[u8]) -> Result<Mesh, MshError> {
 
     let connectivity = data_array_u64(text, "connectivity")
         .ok_or_else(|| err("missing connectivity DataArray".into()))?;
-    let offsets = data_array_u64(text, "offsets")
-        .ok_or_else(|| err("missing offsets DataArray".into()))?;
-    let types_raw = data_array_u64(text, "types")
-        .ok_or_else(|| err("missing types DataArray".into()))?;
+    let offsets =
+        data_array_u64(text, "offsets").ok_or_else(|| err("missing offsets DataArray".into()))?;
+    let types_raw =
+        data_array_u64(text, "types").ok_or_else(|| err("missing types DataArray".into()))?;
     if offsets.len() != num_cells || types_raw.len() != num_cells {
         return Err(err(
-            "offsets/types counts disagree with NumberOfCells".into(),
+            "offsets/types counts disagree with NumberOfCells".into()
         ));
     }
 
@@ -555,8 +596,12 @@ pub fn read_vtu(bytes: &[u8]) -> Result<Mesh, MshError> {
             .get(start..end)
             .ok_or_else(|| err("connectivity out of bounds".into()))?;
         start = end;
-        let etype = vtk_cell_source(vtk_type)
-            .ok_or_else(|| err(format!("unsupported VTK cell type {vtk_type} ({})", vtk_type_name(vtk_type))))?;
+        let etype = vtk_cell_source(vtk_type).ok_or_else(|| {
+            err(format!(
+                "unsupported VTK cell type {vtk_type} ({})",
+                vtk_type_name(vtk_type)
+            ))
+        })?;
         let inv = invert(vtk_cell(etype).map(|(_, p)| p).unwrap_or(&[]));
         let permuted = permute_nodes(&inv, vtk_nodes);
         let node_ids: Vec<u64> = permuted.iter().map(|r| r + 1).collect();

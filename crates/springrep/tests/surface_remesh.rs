@@ -115,8 +115,8 @@ fn cylinder_remesh_is_closed() {
 
 #[test]
 fn torus_remesh_is_closed() {
-    let solid = primitives::torus([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0, 0.3)
-        .expect("torus builds");
+    let solid =
+        primitives::torus([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0, 0.3).expect("torus builds");
     let (surface, _report) =
         surface_remesh(&solid, &RemeshOptions::with_size(0.3)).expect("remesh succeeds");
     assert!(is_closed(&surface), "remeshed torus is not closed");

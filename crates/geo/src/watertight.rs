@@ -671,8 +671,8 @@ fn dist3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::audit_watertight;
     use super::DegenerateReason;
+    use super::audit_watertight;
     use rmsh_model::{Element, ElementType, Mesh, Node};
 
     const EPS: f64 = 1e-9;
@@ -817,11 +817,7 @@ mod tests {
         // incidences. (The card draft expected 2; a triangle has three
         // distinct edges and every one of them becomes over-shared.)
         assert_eq!(report.non_manifold_edges.len(), 3, "{report:?}");
-        let mut nm: Vec<(u64, u64)> = report
-            .non_manifold_edges
-            .iter()
-            .map(|e| e.nodes)
-            .collect();
+        let mut nm: Vec<(u64, u64)> = report.non_manifold_edges.iter().map(|e| e.nodes).collect();
         nm.sort_unstable();
         assert_eq!(nm, vec![(1, 2), (1, 3), (2, 3)]);
         for e in &report.non_manifold_edges {
@@ -856,7 +852,12 @@ mod tests {
         let ix = report.self_intersections[0];
         assert_eq!(ix.element_a, 1);
         assert_eq!(ix.element_b, 2);
-        assert!(report.hints.iter().any(|h| h.contains("element 1 and element 2")));
+        assert!(
+            report
+                .hints
+                .iter()
+                .any(|h| h.contains("element 1 and element 2"))
+        );
         assert!(!report.is_watertight);
     }
 

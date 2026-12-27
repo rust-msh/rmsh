@@ -120,12 +120,7 @@ pub fn write_medit(path: &Path, mesh: &Mesh) -> Result<(), AdapterError> {
         .collect();
     let position: BTreeMap<u64, [f64; 3]> = nodes
         .iter()
-        .map(|(id, node)| {
-            (
-                **id,
-                [node.position.x, node.position.y, node.position.z],
-            )
-        })
+        .map(|(id, node)| (**id, [node.position.x, node.position.y, node.position.z]))
         .collect();
 
     let tets: Vec<&Element> = mesh
@@ -161,13 +156,7 @@ pub fn write_medit(path: &Path, mesh: &Mesh) -> Result<(), AdapterError> {
         .map_err(|e| AdapterError::new(format!("write {}: {e}", path.display())))
 }
 
-fn signed_volume(
-    position: &BTreeMap<u64, [f64; 3]>,
-    a: u64,
-    b: u64,
-    c: u64,
-    d: u64,
-) -> f64 {
+fn signed_volume(position: &BTreeMap<u64, [f64; 3]>, a: u64, b: u64, c: u64, d: u64) -> f64 {
     let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
         position.get(&a),
         position.get(&b),
@@ -179,8 +168,7 @@ fn signed_volume(
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     let ad = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
-    ab[0] * (ac[1] * ad[2] - ac[2] * ad[1])
-        - ab[1] * (ac[0] * ad[2] - ac[2] * ad[0])
+    ab[0] * (ac[1] * ad[2] - ac[2] * ad[1]) - ab[1] * (ac[0] * ad[2] - ac[2] * ad[0])
         + ab[2] * (ac[0] * ad[1] - ac[1] * ad[0])
 }
 
@@ -203,11 +191,7 @@ mod tests {
         mesh.add_node(Node::new(2, 0.0, 1.0, 0.0));
         mesh.add_node(Node::new(3, 1.0, 0.0, 0.0));
         mesh.add_node(Node::new(4, 0.0, 0.0, 1.0));
-        mesh.add_element(Element::new(
-            1,
-            ElementType::Tetrahedron4,
-            vec![1, 2, 3, 4],
-        ));
+        mesh.add_element(Element::new(1, ElementType::Tetrahedron4, vec![1, 2, 3, 4]));
         let path = temp_path("orientation");
         write_medit(&path, &mesh).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

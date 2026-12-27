@@ -7,11 +7,14 @@
 use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-use rmsh_algo::traits::{Mesher3D, MeshParams};
+use rmsh_algo::traits::{MeshParams, Mesher3D};
 
 use crate::state::option_number;
 
-fn mesh_params(model: &crate::state::Model, options: &std::collections::BTreeMap<String, crate::state::OptionValue>) -> MeshParams {
+fn mesh_params(
+    model: &crate::state::Model,
+    options: &std::collections::BTreeMap<String, crate::state::OptionValue>,
+) -> MeshParams {
     let size = model
         .mesh_size
         .or_else(|| option_number(options, "Mesh.MeshSizeMax"))

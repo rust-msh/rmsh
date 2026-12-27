@@ -388,7 +388,11 @@ mod tests {
         for id in &boundary {
             let old = before[id];
             let new_node = &mesh.nodes[id];
-            let new = [new_node.position.x, new_node.position.y, new_node.position.z];
+            let new = [
+                new_node.position.x,
+                new_node.position.y,
+                new_node.position.z,
+            ];
             assert_eq!(old, new, "boundary node {id} must not move");
         }
     }
@@ -418,16 +422,19 @@ mod tests {
             let n = &mesh.nodes[&5];
             [n.position.x, n.position.y, n.position.z]
         };
-        LaplacianSmooth { omega: 1.0, variant: LaplacianVariant::Uniform }
-            .optimize(
-                &mut mesh,
-                &OptimizeParams {
-                    iterations: 20,
-                    tolerance: 1e-12,
-                    move_boundary_nodes: false,
-                },
-            )
-            .expect("smooth should succeed");
+        LaplacianSmooth {
+            omega: 1.0,
+            variant: LaplacianVariant::Uniform,
+        }
+        .optimize(
+            &mut mesh,
+            &OptimizeParams {
+                iterations: 20,
+                tolerance: 1e-12,
+                move_boundary_nodes: false,
+            },
+        )
+        .expect("smooth should succeed");
         let after = {
             let n = &mesh.nodes[&5];
             [n.position.x, n.position.y, n.position.z]
@@ -445,9 +452,18 @@ mod tests {
     #[test]
     fn uniform_smooth_with_omega_zero_point_five_keeps_nodes_inside_domain() {
         let mut mesh = two_triangle_mesh();
-        LaplacianSmooth { omega: 0.5, variant: LaplacianVariant::Uniform }
-            .optimize(&mut mesh, &OptimizeParams { iterations: 10, ..Default::default() })
-            .expect("smooth should succeed");
+        LaplacianSmooth {
+            omega: 0.5,
+            variant: LaplacianVariant::Uniform,
+        }
+        .optimize(
+            &mut mesh,
+            &OptimizeParams {
+                iterations: 10,
+                ..Default::default()
+            },
+        )
+        .expect("smooth should succeed");
         // All nodes must stay in or near [0,1]x[0,1] after smoothing.
         for node in mesh.nodes.values() {
             assert!(
@@ -487,7 +503,10 @@ mod tests {
     fn taubin_variant_returns_not_implemented() {
         let mut mesh = two_triangle_mesh();
         let result = LaplacianSmooth::new()
-            .with_variant(LaplacianVariant::Taubin { lambda: 500, mu_milli: -530 })
+            .with_variant(LaplacianVariant::Taubin {
+                lambda: 500,
+                mu_milli: -530,
+            })
             .optimize(
                 &mut mesh,
                 &OptimizeParams {
@@ -536,13 +555,8 @@ mod tests {
             assert_eq!(*f, s);
         }
         // Check specific faces present (sorted [10,20,30], [10,20,40], [10,30,40], [20,30,40]).
-        let expected: std::collections::HashSet<[u64; 3]> = [
-            [10, 20, 30],
-            [10, 20, 40],
-            [10, 30, 40],
-            [20, 30, 40],
-        ]
-        .into();
+        let expected: std::collections::HashSet<[u64; 3]> =
+            [[10, 20, 30], [10, 20, 40], [10, 30, 40], [20, 30, 40]].into();
         let got: std::collections::HashSet<[u64; 3]> = faces.into_iter().collect();
         assert_eq!(got, expected);
     }

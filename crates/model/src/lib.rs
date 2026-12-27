@@ -15,7 +15,7 @@ pub mod node;
 pub mod partition;
 pub mod topology;
 
-pub use element::{Element, ElementType, gmsh_node_count};
+pub use element::{gmsh_node_count, Element, ElementType};
 pub use mesh::{Mesh, PeriodicLink};
 pub use node::Node;
 pub use partition::{GhostElement, GhostEntity, PartitionInfo, PartitionedEntity};

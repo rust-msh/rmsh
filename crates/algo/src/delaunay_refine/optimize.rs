@@ -14,11 +14,12 @@
 
 use std::collections::HashSet;
 
-use super::recover::{remove_edge_by_flips, remove_face_by_flips, FlipCtx, FLIP_ATTEMPT_BUDGET};
+use super::recover::{FLIP_ATTEMPT_BUDGET, FlipCtx, remove_edge_by_flips, remove_face_by_flips};
 use super::{Mesher, RefineParams};
 use crate::predicates::orient3d;
 use crate::tet_complex::{
-    circumcenter, cross, dihedral_cosines, dist, dot, face_key, max_dihedral_cos, sub, TetId, VertexKind,
+    TetId, VertexKind, circumcenter, cross, dihedral_cosines, dist, dot, face_key,
+    max_dihedral_cos, sub,
 };
 
 /// Tetrahedra with a dihedral angle at least this large are flat
@@ -60,7 +61,10 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
             }
             let mut progress = false;
             for t in pending {
-                if m.cx.is_alive(t) && is_sliver(m, t, sliver_deg) && repair_sliver_by_flips(m, t, sliver_deg) {
+                if m.cx.is_alive(t)
+                    && is_sliver(m, t, sliver_deg)
+                    && repair_sliver_by_flips(m, t, sliver_deg)
+                {
                     progress = true;
                 }
             }
@@ -81,7 +85,10 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
             if !m.cx.is_alive(t) || !is_sliver(m, t, sliver_deg) || failed.contains(&t) {
                 continue;
             }
-            if repair_sliver_by_flips(m, t, sliver_deg) || perturb_sliver(m, t) || collapse_sliver(m, t) {
+            if repair_sliver_by_flips(m, t, sliver_deg)
+                || perturb_sliver(m, t)
+                || collapse_sliver(m, t)
+            {
                 progress = true;
             } else {
                 failed.insert(t);
@@ -96,10 +103,12 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
 
 /// The slivers to repair, flattest (largest dihedral) first.
 fn pending_slivers(m: &Mesher, sliver_deg: f64) -> Vec<TetId> {
-    let mut pending: Vec<TetId> = m.cx.alive_tets().filter(|&t| is_sliver(m, t, sliver_deg)).collect();
+    let mut pending: Vec<TetId> =
+        m.cx.alive_tets()
+            .filter(|&t| is_sliver(m, t, sliver_deg))
+            .collect();
     pending.sort_by(|&x, &y| {
-        m.cx
-            .quality(y)
+        m.cx.quality(y)
             .max_dihedral_deg
             .total_cmp(&m.cx.quality(x).max_dihedral_deg)
     });
@@ -126,11 +135,12 @@ fn repair_sliver_by_flips(m: &mut Mesher, t: TetId, sliver_deg: f64) -> bool {
     let v = m.cx.vertices_of(t);
     let p = m.cx.points(t);
     let cosines = dihedral_cosines(p);
-    let mut edges: Vec<(f64, u32, u32)> = [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
-        .iter()
-        .enumerate()
-        .map(|(k, &(a, b))| (cosines[k].acos().to_degrees(), v[a], v[b]))
-        .collect();
+    let mut edges: Vec<(f64, u32, u32)> =
+        [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+            .iter()
+            .enumerate()
+            .map(|(k, &(a, b))| (cosines[k].acos().to_degrees(), v[a], v[b]))
+            .collect();
     edges.sort_by(|x, y| y.0.total_cmp(&x.0));
     for (_angle, u, w) in edges {
         if !m.cx.is_alive(t) {
@@ -202,7 +212,11 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
     let Some(n2) = unit(cross(sub(b, a), sub(p[s], a))) else {
         return false;
     };
-    let dir = unit([(n1[0] + n2[0]) * 0.5, (n1[1] + n2[1]) * 0.5, (n1[2] + n2[2]) * 0.5]);
+    let dir = unit([
+        (n1[0] + n2[0]) * 0.5,
+        (n1[1] + n2[1]) * 0.5,
+        (n1[2] + n2[2]) * 0.5,
+    ]);
     let Some(dir) = dir else {
         return false;
     };
@@ -210,7 +224,11 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
         return false;
     };
     let along = c[0] * dir[0] + c[1] * dir[1] + c[2] * dir[2];
-    let start = [c[0] - along * dir[0], c[1] - along * dir[1], c[2] - along * dir[2]];
+    let start = [
+        c[0] - along * dir[0],
+        c[1] - along * dir[1],
+        c[2] - along * dir[2],
+    ];
     // do not fight the mesh's own scale
     let shortest = (0..3)
         .map(|i| dist(p[EDGES[i].0], p[EDGES[i].1]))
@@ -248,7 +266,10 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
     'scan: for &u in &cavity {
         for i in 0..4 {
             let face = m.cx.face(u, i);
-            if m.cx.face_neighbor(u, i).is_some_and(|nb| inside.contains(&nb)) {
+            if m.cx
+                .face_neighbor(u, i)
+                .is_some_and(|nb| inside.contains(&nb))
+            {
                 continue;
             }
             let fp = m.cx.face_points(face);
@@ -270,10 +291,7 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
         return false;
     }
     let id = m.next_node_id;
-    let Ok(out) = m
-        .cx
-        .commit_insertion(p, VertexKind::Interior, id, &plan)
-    else {
+    let Ok(out) = m.cx.commit_insertion(p, VertexKind::Interior, id, &plan) else {
         return false;
     };
     m.next_node_id += 1;
@@ -459,7 +477,11 @@ fn smooth_target(m: &Mesher, v: u32) -> Option<[f64; 3]> {
     // a segment vertex slides along its segment
     if let Some((a, b)) = collinear_segment_neighbours(m, v) {
         let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
-        return Some([(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5]);
+        return Some([
+            (pa[0] + pb[0]) * 0.5,
+            (pa[1] + pb[1]) * 0.5,
+            (pa[2] + pb[2]) * 0.5,
+        ]);
     }
     // a facet vertex slides in the facet plane
     let neighbours = boundary_neighbours(m, v);

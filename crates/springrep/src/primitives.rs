@@ -150,8 +150,16 @@ mod tests {
 
     #[test]
     fn a_planar_rectangle_is_a_sheet() {
-        let face = planar_rect([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0, 2.0, 0.0, 3.0)
-            .expect("rect builds");
+        let face = planar_rect(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            0.0,
+            2.0,
+            0.0,
+            3.0,
+        )
+        .expect("rect builds");
         assert_eq!(face.face_ids().count(), 1);
         assert!(face.solid_ids().next().is_none(), "a sheet has no solid");
     }

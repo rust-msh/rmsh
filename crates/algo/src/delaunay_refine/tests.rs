@@ -19,11 +19,25 @@ fn cube_surface() -> Mesh {
         mesh.add_node(Node::new(k + 1, p[0], p[1], p[2]));
     }
     let tris: [[u64; 3]; 12] = [
-        [0, 2, 1], [2, 3, 1], [4, 5, 6], [5, 7, 6], [0, 6, 2], [0, 4, 6],
-        [1, 3, 7], [1, 7, 5], [0, 1, 5], [0, 5, 4], [2, 7, 3], [2, 6, 7],
+        [0, 2, 1],
+        [2, 3, 1],
+        [4, 5, 6],
+        [5, 7, 6],
+        [0, 6, 2],
+        [0, 4, 6],
+        [1, 3, 7],
+        [1, 7, 5],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 7, 3],
+        [2, 6, 7],
     ];
     for (k, t) in tris.iter().enumerate() {
-        mesh.add_element(Element::new(k as u64 + 1, ElementType::Triangle3, vec![t[0] + 1, t[1] + 1, t[2] + 1]));
+        mesh.add_element(Element::new(
+            k as u64 + 1,
+            ElementType::Triangle3,
+            vec![t[0] + 1, t[1] + 1, t[2] + 1],
+        ));
     }
     mesh
 }
@@ -40,7 +54,11 @@ fn grid_node(
         return id;
     }
     *next_id += 1;
-    let p = [key[0] as f64 / n as f64, key[1] as f64 / n as f64, key[2] as f64 / n as f64];
+    let p = [
+        key[0] as f64 / n as f64,
+        key[1] as f64 / n as f64,
+        key[2] as f64 / n as f64,
+    ];
     mesh.add_node(Node::new(*next_id, p[0], p[1], p[2]));
     index.insert(key, *next_id);
     *next_id
@@ -65,8 +83,16 @@ fn gridded_cube_surface(n: usize) -> Mesh {
                         key[c] = (j + d[1]) as u32;
                         key
                     };
-                    let coords = [corner([0, 0]), corner([1, 0]), corner([1, 1]), corner([0, 1])];
-                    let ids: Vec<u64> = coords.iter().map(|&k| grid_node(&mut mesh, k, n, &mut index, &mut next_id)).collect();
+                    let coords = [
+                        corner([0, 0]),
+                        corner([1, 0]),
+                        corner([1, 1]),
+                        corner([0, 1]),
+                    ];
+                    let ids: Vec<u64> = coords
+                        .iter()
+                        .map(|&k| grid_node(&mut mesh, k, n, &mut index, &mut next_id))
+                        .collect();
                     // outward: the natural order points along +axis
                     let poly = if side == 1 {
                         [ids[0], ids[1], ids[2], ids[3]]
@@ -75,7 +101,11 @@ fn gridded_cube_surface(n: usize) -> Mesh {
                     };
                     for tri in [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]] {
                         tri_id += 1;
-                        mesh.add_element(Element::new(tri_id, ElementType::Triangle3, tri.to_vec()));
+                        mesh.add_element(Element::new(
+                            tri_id,
+                            ElementType::Triangle3,
+                            tri.to_vec(),
+                        ));
                     }
                 }
             }
@@ -86,20 +116,48 @@ fn gridded_cube_surface(n: usize) -> Mesh {
 
 /// An icosphere (`level` subdivisions of the icosahedron, radius 1).
 fn icosphere(level: usize) -> Mesh {
-    let (phi, inv) = (1.6180339887498949f64, 1.0 / (1.0f64 + 1.6180339887498949f64 * 1.6180339887498949f64 + 1.0f64).sqrt());
+    let (phi, inv) = (
+        1.6180339887498949f64,
+        1.0 / (1.0f64 + 1.6180339887498949f64 * 1.6180339887498949f64 + 1.0f64).sqrt(),
+    );
     let mut verts: Vec<[f64; 3]> = vec![
-        [-1.0, phi, 0.0], [1.0, phi, 0.0], [-1.0, -phi, 0.0], [1.0, -phi, 0.0],
-        [0.0, -1.0, phi], [0.0, 1.0, phi], [0.0, -1.0, -phi], [0.0, 1.0, -phi],
-        [phi, 0.0, -1.0], [phi, 0.0, 1.0], [-phi, 0.0, -1.0], [-phi, 0.0, 1.0],
+        [-1.0, phi, 0.0],
+        [1.0, phi, 0.0],
+        [-1.0, -phi, 0.0],
+        [1.0, -phi, 0.0],
+        [0.0, -1.0, phi],
+        [0.0, 1.0, phi],
+        [0.0, -1.0, -phi],
+        [0.0, 1.0, -phi],
+        [phi, 0.0, -1.0],
+        [phi, 0.0, 1.0],
+        [-phi, 0.0, -1.0],
+        [-phi, 0.0, 1.0],
     ]
     .iter()
     .map(|p| [p[0] * inv, p[1] * inv, p[2] * inv])
     .collect();
     let mut tris: Vec<[usize; 3]> = vec![
-        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
-        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
-        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
-        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+        [0, 11, 5],
+        [0, 5, 1],
+        [0, 1, 7],
+        [0, 7, 10],
+        [0, 10, 11],
+        [1, 5, 9],
+        [5, 11, 4],
+        [11, 10, 2],
+        [10, 7, 6],
+        [7, 1, 8],
+        [3, 9, 4],
+        [3, 4, 2],
+        [3, 2, 6],
+        [3, 6, 8],
+        [3, 8, 9],
+        [4, 9, 5],
+        [2, 4, 11],
+        [6, 2, 10],
+        [8, 6, 7],
+        [9, 8, 1],
     ];
     for _ in 0..level {
         let mut mid: HashMap<(usize, usize), usize> = HashMap::new();
@@ -110,7 +168,11 @@ fn icosphere(level: usize) -> Mesh {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
                 let key = (a.min(b), a.max(b));
                 m[k] = *mid.entry(key).or_insert_with(|| {
-                    let p = [verts[a][0] + verts[b][0], verts[a][1] + verts[b][1], verts[a][2] + verts[b][2]];
+                    let p = [
+                        verts[a][0] + verts[b][0],
+                        verts[a][1] + verts[b][1],
+                        verts[a][2] + verts[b][2],
+                    ];
                     let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
                     verts.push([p[0] / l, p[1] / l, p[2] / l]);
                     verts.len() - 1
@@ -141,7 +203,9 @@ fn volume6(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
     let p = [a[0] - d[0], a[1] - d[1], a[2] - d[2]];
     let q = [b[0] - d[0], b[1] - d[1], b[2] - d[2]];
     let r = [c[0] - d[0], c[1] - d[1], c[2] - d[2]];
-    p[0] * (q[1] * r[2] - q[2] * r[1]) + p[1] * (q[2] * r[0] - q[0] * r[2]) + p[2] * (q[0] * r[1] - q[1] * r[0])
+    p[0] * (q[1] * r[2] - q[2] * r[1])
+        + p[1] * (q[2] * r[0] - q[0] * r[2])
+        + p[2] * (q[0] * r[1] - q[1] * r[0])
 }
 
 fn node_pos(mesh: &Mesh, id: u64) -> [f64; 3] {
@@ -168,7 +232,12 @@ fn tet_volume(mesh: &Mesh) -> f64 {
     let mut v = 0.0;
     for e in &mesh.elements {
         if e.etype == ElementType::Tetrahedron4 {
-            let p = [node_pos(mesh, e.node_ids[0]), node_pos(mesh, e.node_ids[1]), node_pos(mesh, e.node_ids[2]), node_pos(mesh, e.node_ids[3])];
+            let p = [
+                node_pos(mesh, e.node_ids[0]),
+                node_pos(mesh, e.node_ids[1]),
+                node_pos(mesh, e.node_ids[2]),
+                node_pos(mesh, e.node_ids[3]),
+            ];
             v += volume6(p[0], p[1], p[2], p[3]).abs() / 6.0;
         }
     }
@@ -212,7 +281,11 @@ fn boundary_area(mesh: &Mesh) -> f64 {
         if n != 1 {
             continue;
         }
-        let p = [node_pos(mesh, k[0]), node_pos(mesh, k[1]), node_pos(mesh, k[2])];
+        let p = [
+            node_pos(mesh, k[0]),
+            node_pos(mesh, k[1]),
+            node_pos(mesh, k[2]),
+        ];
         let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
         let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
         let c = [
@@ -232,7 +305,11 @@ fn surface_area(mesh: &Mesh) -> f64 {
         if e.etype != ElementType::Triangle3 {
             continue;
         }
-        let p = [node_pos(mesh, e.node_ids[0]), node_pos(mesh, e.node_ids[1]), node_pos(mesh, e.node_ids[2])];
+        let p = [
+            node_pos(mesh, e.node_ids[0]),
+            node_pos(mesh, e.node_ids[1]),
+            node_pos(mesh, e.node_ids[2]),
+        ];
         let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
         let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
         let c = [
@@ -249,17 +326,27 @@ fn surface_area(mesh: &Mesh) -> f64 {
 fn cube_surface_is_recovered_exactly() {
     let surface = cube_surface();
     let expected = surface_volume(&surface);
-    assert!((expected - 1.0).abs() < 1e-12, "the cube surface must be outward");
-    let (mesh, stats) = Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
+    assert!(
+        (expected - 1.0).abs() < 1e-12,
+        "the cube surface must be outward"
+    );
+    let (mesh, stats) =
+        Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
     assert!(!mesh.elements.is_empty());
-    assert!((tet_volume(&mesh) - 1.0).abs() < 1e-9, "the volume is preserved");
+    assert!(
+        (tet_volume(&mesh) - 1.0).abs() < 1e-9,
+        "the volume is preserved"
+    );
     assert!(
         (boundary_area(&mesh) - surface_area(&surface)).abs() < 1e-9,
         "the boundary area is preserved"
     );
     // every input node id is kept
     for id in surface.nodes.keys() {
-        assert!(mesh.nodes.contains_key(id), "boundary node {id} was dropped");
+        assert!(
+            mesh.nodes.contains_key(id),
+            "boundary node {id} was dropped"
+        );
     }
     assert_eq!(stats.boundary_vertices, 8);
     println!(
@@ -274,14 +361,21 @@ fn cube_surface_is_recovered_exactly() {
 fn gridded_cube_surface_recovers_the_planar_regions() {
     for n in [2usize, 3] {
         let surface = gridded_cube_surface(n);
-        let (mesh, stats) = Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
-        assert!((tet_volume(&mesh) - 1.0).abs() < 1e-9, "the volume is preserved (n = {n})");
+        let (mesh, stats) =
+            Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
+        assert!(
+            (tet_volume(&mesh) - 1.0).abs() < 1e-9,
+            "the volume is preserved (n = {n})"
+        );
         assert!(
             (boundary_area(&mesh) - 6.0).abs() < 1e-9,
             "the six unit faces are the boundary (n = {n})"
         );
         for id in surface.nodes.keys() {
-            assert!(mesh.nodes.contains_key(id), "boundary node {id} was dropped");
+            assert!(
+                mesh.nodes.contains_key(id),
+                "boundary node {id} was dropped"
+            );
         }
         println!(
             "grid {n}: surface tris={}, tets={}, flips={}, seg splits={}, facet splits={}",
@@ -301,14 +395,21 @@ fn icosphere_is_recovered_and_refined() {
     if expected < 0.0 {
         expected = -expected;
     }
-    let (mesh, stats) = Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
-    assert!((tet_volume(&mesh) - expected).abs() < 1e-9 * expected.max(1.0), "the volume is preserved");
+    let (mesh, stats) =
+        Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
+    assert!(
+        (tet_volume(&mesh) - expected).abs() < 1e-9 * expected.max(1.0),
+        "the volume is preserved"
+    );
     assert!(
         (boundary_area(&mesh) - surface_area(&surface)).abs() < 1e-9,
         "the curved boundary is recovered exactly"
     );
     for id in surface.nodes.keys() {
-        assert!(mesh.nodes.contains_key(id), "boundary node {id} was dropped");
+        assert!(
+            mesh.nodes.contains_key(id),
+            "boundary node {id} was dropped"
+        );
     }
     // the radius-edge target holds almost everywhere
     let mut ratios: Vec<f64> = mesh
@@ -336,7 +437,10 @@ fn icosphere_is_recovered_and_refined() {
         stats.flips,
         stats.slivers_repaired
     );
-    assert!(p95 < 2.0, "refinement must bring the p95 radius-edge ratio down: {p95}");
+    assert!(
+        p95 < 2.0,
+        "refinement must bring the p95 radius-edge ratio down: {p95}"
+    );
 }
 
 /// The pipeline leaves a topologically consistent complex (Euler
@@ -351,9 +455,11 @@ fn stages_keep_the_complex_consistent() {
         recover::carve(&mut m).expect("carving");
         m.cx.verify().expect("a consistent complex after carving");
         refine::refine(&mut m, &RefineParams::default()).expect("refinement");
-        m.cx.verify().expect("a consistent complex after refinement");
+        m.cx.verify()
+            .expect("a consistent complex after refinement");
         optimize::optimize(&mut m, &RefineParams::default()).expect("optimization");
-        m.cx.verify().expect("a consistent complex after optimization");
+        m.cx.verify()
+            .expect("a consistent complex after optimization");
         let mesh = m.to_mesh().expect("the mesh");
         assert!((tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9);
     }
@@ -380,7 +486,8 @@ fn boundary_bisection_keeps_the_mesh_valid() {
         refine::refine(&mut m, &params).expect("refinement");
         m.cx.verify().expect("a consistent complex after bisection");
         optimize::optimize(&mut m, &params).expect("optimization");
-        m.cx.verify().expect("a consistent complex after optimization");
+        m.cx.verify()
+            .expect("a consistent complex after optimization");
         let mesh = m.to_mesh().expect("the mesh");
         assert!(
             (tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9,
@@ -404,14 +511,25 @@ fn split_edge_is_a_valid_insertion() {
         recover::recover_boundary(&mut m).expect("recovery");
         recover::carve(&mut m).expect("carving");
         m.cx.verify().expect("consistent after carving");
-        let seg = m.segments.iter().copied().find(|&[a, b]| m.cx.has_edge(a, b));
+        let seg = m
+            .segments
+            .iter()
+            .copied()
+            .find(|&[a, b]| m.cx.has_edge(a, b));
         let Some([a, b]) = seg else {
             continue;
         };
         let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
-        let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5];
+        let mid = [
+            (pa[0] + pb[0]) * 0.5,
+            (pa[1] + pb[1]) * 0.5,
+            (pa[2] + pb[2]) * 0.5,
+        ];
         let v = recover::split_segment(&mut m, a, b, Some(mid), true).expect("the split succeeds");
-        assert!(m.cx.has_edge(a, v) && m.cx.has_edge(v, b), "the segment is bisected");
+        assert!(
+            m.cx.has_edge(a, v) && m.cx.has_edge(v, b),
+            "the segment is bisected"
+        );
         m.cx.verify().expect("consistent after the split");
         let mesh = m.to_mesh().expect("the mesh");
         assert!(

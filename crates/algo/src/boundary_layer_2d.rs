@@ -376,10 +376,12 @@ fn build_rings(
             .map(|i| (factor * cumulative_height(h0[i], growth, k)).min(caps[i]))
             .collect();
         let positions: Vec<[f64; 2]> = (0..n)
-            .map(|i| [
-                pts[i][0] + dirs[i][0] * advance[i],
-                pts[i][1] + dirs[i][1] * advance[i],
-            ])
+            .map(|i| {
+                [
+                    pts[i][0] + dirs[i][0] * advance[i],
+                    pts[i][1] + dirs[i][1] * advance[i],
+                ]
+            })
             .collect();
         rings.push(Ring { advance, positions });
     }
@@ -615,21 +617,22 @@ pub fn insert_boundary_layers(
         out.add_node(Node::new(idx as u64 + 1, p[0], p[1], 0.0));
     }
     let mut elem_id: u64 = 1;
-    let mut add_element = |out: &mut Mesh, etype: ElementType, ids: Vec<u64>| -> Result<(), BoundaryLayerError> {
-        let p: Vec<[f64; 2]> = ids
-            .iter()
-            .map(|&id| node_positions[(id - 1) as usize])
-            .collect();
-        let area2 = element_area2(etype, &p);
-        if area2 <= 1e-12 * scale * scale {
-            return Err(BoundaryLayerError::Generation(format!(
-                "degenerate layer element {ids:?} (area {area2})"
-            )));
-        }
-        out.add_element(Element::new(elem_id, etype, ids));
-        elem_id += 1;
-        Ok(())
-    };
+    let mut add_element =
+        |out: &mut Mesh, etype: ElementType, ids: Vec<u64>| -> Result<(), BoundaryLayerError> {
+            let p: Vec<[f64; 2]> = ids
+                .iter()
+                .map(|&id| node_positions[(id - 1) as usize])
+                .collect();
+            let area2 = element_area2(etype, &p);
+            if area2 <= 1e-12 * scale * scale {
+                return Err(BoundaryLayerError::Generation(format!(
+                    "degenerate layer element {ids:?} (area {area2})"
+                )));
+            }
+            out.add_element(Element::new(elem_id, etype, ids));
+            elem_id += 1;
+            Ok(())
+        };
     for k in 1..rings.len() {
         for i in 0..n {
             let j = (i + 1) % n;
@@ -641,12 +644,8 @@ pub fn insert_boundary_layers(
             let moved_b = i2 != o2;
             match (moved_a, moved_b) {
                 (true, true) => add_element(&mut out, ElementType::Quad4, vec![o1, o2, i2, i1])?,
-                (true, false) => {
-                    add_element(&mut out, ElementType::Triangle3, vec![o1, o2, i1])?
-                }
-                (false, true) => {
-                    add_element(&mut out, ElementType::Triangle3, vec![o1, o2, i2])?
-                }
+                (true, false) => add_element(&mut out, ElementType::Triangle3, vec![o1, o2, i1])?,
+                (false, true) => add_element(&mut out, ElementType::Triangle3, vec![o1, o2, i2])?,
                 (false, false) => {}
             }
         }
@@ -696,7 +695,11 @@ pub fn insert_boundary_layers(
     let mut iy = 1usize;
     let mut py = bb_min[1] + interior_size;
     while py < bb_max[1] {
-        let offset_x = if iy % 2 == 0 { 0.0 } else { interior_size * 0.5 };
+        let offset_x = if iy % 2 == 0 {
+            0.0
+        } else {
+            interior_size * 0.5
+        };
         let mut px = bb_min[0] + offset_x + interior_size;
         while px < bb_max[0] {
             if remainder.contains([px, py]) {
@@ -727,10 +730,7 @@ pub fn insert_boundary_layers(
         let a = all_pts[tri[0]];
         let b = all_pts[tri[1]];
         let c = all_pts[tri[2]];
-        let centroid = [
-            (a[0] + b[0] + c[0]) / 3.0,
-            (a[1] + b[1] + c[1]) / 3.0,
-        ];
+        let centroid = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
         if !remainder.contains(centroid) {
             continue;
         }
@@ -740,7 +740,11 @@ pub fn insert_boundary_layers(
         if area2.abs() <= 1e-12 * scale * scale {
             continue;
         }
-        let (t0, t1, t2) = if area2 < 0.0 { (tri[0], tri[2], tri[1]) } else { (tri[0], tri[1], tri[2]) };
+        let (t0, t1, t2) = if area2 < 0.0 {
+            (tri[0], tri[2], tri[1])
+        } else {
+            (tri[0], tri[1], tri[2])
+        };
         let mut ids = Vec::with_capacity(3);
         for &pi in &[t0, t1, t2] {
             let id = match pt_to_node.get(&pi) {
@@ -795,8 +799,7 @@ mod tests {
                     [n.position.x, n.position.y]
                 })
                 .collect();
-            (p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
-                - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0])
+            (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0])
         };
         for e in &mesh.elements {
             match e.etype {
@@ -860,9 +863,9 @@ mod tests {
 
     /// Is there a node at position `p` within `eps`?
     fn has_node_at(mesh: &Mesh, x: f64, y: f64, eps: f64) -> bool {
-        mesh.nodes.values().any(|n| {
-            (n.position.x - x).abs() <= eps && (n.position.y - y).abs() <= eps
-        })
+        mesh.nodes
+            .values()
+            .any(|n| (n.position.x - x).abs() <= eps && (n.position.y - y).abs() <= eps)
     }
 
     /// Is `p` within `tol` of the polygon outline?
@@ -927,13 +930,21 @@ mod tests {
         let bottom_boundary = mesh
             .nodes
             .values()
-            .filter(|n| n.position.y.abs() < 1e-12 && n.position.x > 1e-12 && 4.0 - n.position.x > 1e-12)
+            .filter(|n| {
+                n.position.y.abs() < 1e-12 && n.position.x > 1e-12 && 4.0 - n.position.x > 1e-12
+            })
             .count();
-        assert_eq!(bottom_boundary, 9, "expected 9 interior bottom boundary nodes");
+        assert_eq!(
+            bottom_boundary, 9,
+            "expected 9 interior bottom boundary nodes"
+        );
         assert_eq!(count_at_y(&out, 0.05, EPS), bottom_boundary);
         for k in 1..=9usize {
             let x = 0.4 * k as f64;
-            assert!(has_node_at(&out, x, 0.05, EPS), "no ring node at ({x}, 0.05)");
+            assert!(
+                has_node_at(&out, x, 0.05, EPS),
+                "no ring node at ({x}, 0.05)"
+            );
         }
         // nothing grew outward (inward = +y for the CCW bottom edge)
         assert!(
@@ -942,15 +953,13 @@ mod tests {
         );
 
         // CW boundary argument: identical structure, same growth side.
-        let poly_cw = Polygon2D::new(vec![
-            [0.0, 1.0],
-            [4.0, 1.0],
-            [4.0, 0.0],
-            [0.0, 0.0],
-        ]);
+        let poly_cw = Polygon2D::new(vec![[0.0, 1.0], [4.0, 1.0], [4.0, 0.0], [0.0, 0.0]]);
         let out_cw = insert_boundary_layers(&mesh, &poly_cw, &spec).expect("cw layers insert");
         assert_eq!(out_cw.node_count(), out.node_count());
-        assert_eq!(count_type(&out_cw, ElementType::Quad4), count_type(&out, ElementType::Quad4));
+        assert_eq!(
+            count_type(&out_cw, ElementType::Quad4),
+            count_type(&out, ElementType::Quad4)
+        );
         assert_eq!(count_at_y(&out_cw, 0.05, EPS), bottom_boundary);
     }
 
@@ -992,7 +1001,11 @@ mod tests {
             );
         }
         assert_all_positive_area(&out);
-        assert!((total_area(&out) - 0.025).abs() < EPS, "area {}", total_area(&out));
+        assert!(
+            (total_area(&out) - 0.025).abs() < EPS,
+            "area {}",
+            total_area(&out)
+        );
     }
 
     // ── Pin: collision clamp on a thin sliver ────────────────────────────────
@@ -1032,7 +1045,11 @@ mod tests {
             );
         }
         assert_all_positive_area(&out);
-        assert!((total_area(&out) - 0.1).abs() < EPS, "area {}", total_area(&out));
+        assert!(
+            (total_area(&out) - 0.1).abs() < EPS,
+            "area {}",
+            total_area(&out)
+        );
     }
 
     // ── Pin: SizeField-driven local thickness ────────────────────────────────
@@ -1098,7 +1115,11 @@ mod tests {
         // 5 boundary segments x 1 layer, no collision.
         assert_eq!(count_type(&out, ElementType::Quad4), 5);
         assert_all_positive_area(&out);
-        assert!((total_area(&out) - 1.0).abs() < EPS, "area {}", total_area(&out));
+        assert!(
+            (total_area(&out) - 1.0).abs() < EPS,
+            "area {}",
+            total_area(&out)
+        );
     }
 
     #[test]
@@ -1161,7 +1182,11 @@ mod tests {
         let out = insert_boundary_layers(&mesh, &poly, &spec).expect("layers insert");
 
         assert_all_positive_area(&out);
-        assert!((total_area(&out) - 4.0).abs() < EPS, "area {}", total_area(&out));
+        assert!(
+            (total_area(&out) - 4.0).abs() < EPS,
+            "area {}",
+            total_area(&out)
+        );
         assert!(has_node_at(&out, 0.4, 0.05, EPS), "row 1 not at spec depth");
         assert!(has_node_at(&out, 0.4, 0.15, EPS), "row 2 not at spec depth");
         assert!(has_node_at(&out, 0.4, 0.35, EPS), "row 3 not at spec depth");
@@ -1236,7 +1261,10 @@ mod tests {
 
         assert_eq!(back.node_count(), out.node_count());
         assert_eq!(back.element_count(), out.element_count());
-        assert_eq!(count_type(&back, ElementType::Quad4), count_type(&out, ElementType::Quad4));
+        assert_eq!(
+            count_type(&back, ElementType::Quad4),
+            count_type(&out, ElementType::Quad4)
+        );
         assert_eq!(
             count_type(&back, ElementType::Triangle3),
             count_type(&out, ElementType::Triangle3)

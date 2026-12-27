@@ -20,7 +20,6 @@
 use rmsh_io::{read_vtk_legacy, read_vtu, write_vtk_legacy, write_vtu};
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
-
 /// Read-side node ids are dense ranks (1..n) over the sorted original node
 /// ids — map a read id back to the original node id through that.
 fn rank_to_orig(mesh: &Mesh) -> Vec<u64> {
@@ -49,11 +48,7 @@ fn tet10_mesh() -> Mesh {
     for (id, c) in coords {
         mesh.add_node(Node::new(id, c[0], c[1], c[2]));
     }
-    let mut el = Element::new(
-        1,
-        ElementType::Tetrahedron10,
-        (1..=10).collect(),
-    );
+    let mut el = Element::new(1, ElementType::Tetrahedron10, (1..=10).collect());
     el.physical_tag = Some(7);
     mesh.add_element(el);
     mesh
@@ -161,7 +156,12 @@ fn permuted_types_restore_gmsh_order_on_read_back() {
         };
         for (a, b) in orig.iter().zip(round.iter()) {
             assert_eq!(a.etype, b.etype, "{:?} type survives", a.etype);
-            assert_eq!(orig_order(b), a.node_ids, "{:?} node order survives", a.etype);
+            assert_eq!(
+                orig_order(b),
+                a.node_ids,
+                "{:?} node order survives",
+                a.etype
+            );
             assert_eq!(a.physical_tag, b.physical_tag);
         }
         let r2o = rank_to_orig(&mesh_source);
@@ -176,7 +176,8 @@ fn permuted_types_restore_gmsh_order_on_read_back() {
                 .unwrap_or_else(|| panic!("element {} missing after vtu", a.id));
             assert_eq!(a.etype, b.etype, "{:?} vtu type", a.etype);
             assert_eq!(orig_order(b), a.node_ids, "{:?} vtu node order", a.etype);
-        }    }
+        }
+    }
 }
 
 #[test]

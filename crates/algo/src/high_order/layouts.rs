@@ -4,11 +4,7 @@
 //! real Gmsh 4.14 (probe artifacts in `D:/tmp/rmsh-p5`); the pyramid
 //! slots from the pyr2/pyr3/pyr13b elements (see the parent module docs).
 
-pub(super) const LINE3_LAYOUT: [[f64; 3]; 3] = [
-    [0.0, 0.0, 0.0],
-    [1.0, 0.0, 0.0],
-    [0.5, 0.0, 0.0],
-];
+pub(super) const LINE3_LAYOUT: [[f64; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0]];
 pub(super) const LINE4_LAYOUT: [[f64; 3]; 4] = [
     [0.0, 0.0, 0.0],
     [1.0, 0.0, 0.0],
@@ -512,4 +508,3 @@ pub(super) const PYRAMID30_LAYOUT: [[f64; 3]; 30] = [
     // volume interior
     [0.5, 0.5, 1.0 / 3.0],
 ];
-

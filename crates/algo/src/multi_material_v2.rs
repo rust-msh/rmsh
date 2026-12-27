@@ -390,8 +390,11 @@ pub(crate) fn carve_conforming(
             ab[0] * ac[1] - ab[1] * ac[0],
         ];
         let signed = cx[0] * ad[0] + cx[1] * ad[1] + cx[2] * ad[2];
-        let mut current: Vec<[[f64; 3]; 4]> =
-            vec![if signed < 0.0 { [a, c, b, d] } else { [a, b, c, d] }];
+        let mut current: Vec<[[f64; 3]; 4]> = vec![if signed < 0.0 {
+            [a, c, b, d]
+        } else {
+            [a, b, c, d]
+        }];
         for plan in plans {
             for plane in &plan.planes {
                 let mut next: Vec<[[f64; 3]; 4]> = Vec::new();
@@ -421,7 +424,12 @@ pub(crate) fn carve_conforming(
                 None => crate::multi_material::MATERIAL_TAG_OUTER,
                 Some(k) => material_of_cavity(k),
             };
-            let mut ids = [pool.node(t[0]), pool.node(t[1]), pool.node(t[2]), pool.node(t[3])];
+            let mut ids = [
+                pool.node(t[0]),
+                pool.node(t[1]),
+                pool.node(t[2]),
+                pool.node(t[3]),
+            ];
             // welding can collapse near-degenerate shards into repeated
             // node ids: such a tet carries no volume and no real face
             // area — drop it
@@ -506,7 +514,12 @@ mod tests {
 
     #[test]
     fn split_tet_conserves_volume_one_vs_three() {
-        let tet = [[0.5, 0.5, 0.5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let tet = [
+            [0.5, 0.5, 0.5],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
         let plane = ([1.0, 0.0, 0.0], -0.25);
         let (neg, pos) = split_tet(&tet, &plane, 1e-9);
         let seed = vol6(tet);
@@ -521,7 +534,12 @@ mod tests {
 
     #[test]
     fn split_tet_conserves_volume_two_plus_two() {
-        let tet = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let tet = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
         let plane = ([0.0, 1.0, 1.0], -0.6);
         let (neg, pos) = split_tet(&tet, &plane, 1e-9);
         let sum: f64 = neg.iter().chain(pos.iter()).map(|t| vol6(*t)).sum();
@@ -532,7 +550,12 @@ mod tests {
 
     #[test]
     fn split_tet_random_planes_conserve() {
-        let tet = [[0.1, 0.1, 0.1], [0.9, 0.2, 0.3], [0.3, 0.8, 0.2], [0.25, 0.3, 0.85]];
+        let tet = [
+            [0.1, 0.1, 0.1],
+            [0.9, 0.2, 0.3],
+            [0.3, 0.8, 0.2],
+            [0.25, 0.3, 0.85],
+        ];
         let seed = vol6(tet);
         let mut state = 0x2545F4914F6CDD1Du64;
         let mut next = move || {
@@ -562,4 +585,3 @@ mod tests {
         }
     }
 }
-

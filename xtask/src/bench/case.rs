@@ -117,8 +117,14 @@ pub struct Case {
 /// cases are the unit box, the sphere cases the unit ball.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CadPrimitive {
-    Box { lo: [f64; 3], hi: [f64; 3] },
-    Sphere { center: [f64; 3], radius: f64 },
+    Box {
+        lo: [f64; 3],
+        hi: [f64; 3],
+    },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+    },
     /// A box with a through-hole along +z, centred at `hole_center`.
     BoxWithHole {
         lo: [f64; 3],
@@ -246,11 +252,8 @@ impl Case {
             CaseId::Bracket => bracket_remeshed(self.size),
             CaseId::Sphere => Some(sphere_surface()),
             CaseId::CubeRemeshed => {
-                let solid = rmsh_springrep::primitives::box_solid(
-                    [0.0, 0.0, 0.0],
-                    [1.0, 1.0, 1.0],
-                )
-                .ok()?;
+                let solid =
+                    rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
                 // A boundary coarser than the volume target: a boundary
                 // finer than the fill target is what triggers the slivers.
                 let options = rmsh_springrep::RemeshOptions::with_size(self.size * 2.0);
@@ -268,25 +271,22 @@ impl Case {
     /// `None` for the 2-D cases.
     pub fn cad_primitive(&self) -> Option<CadPrimitive> {
         match self.id {
-            CaseId::Cube | CaseId::CubeH | CaseId::CubeRemeshed => {
-                Some(CadPrimitive::Box {
-                    lo: [0.0, 0.0, 0.0],
-                    hi: [1.0, 1.0, 1.0],
-                })
-            }
+            CaseId::Cube | CaseId::CubeH | CaseId::CubeRemeshed => Some(CadPrimitive::Box {
+                lo: [0.0, 0.0, 0.0],
+                hi: [1.0, 1.0, 1.0],
+            }),
             CaseId::Bracket => Some(CadPrimitive::BoxWithHole {
                 lo: [0.0, 0.0, 0.0],
                 hi: [1.0, 1.0, 1.0],
                 hole_center: [0.5, 0.5],
                 hole_radius: 0.2,
             }),
-            CaseId::Sphere
-            | CaseId::SphereCube
-            | CaseId::SphereBand
-            | CaseId::SphereEquator => Some(CadPrimitive::Sphere {
-                center: [0.0, 0.0, 0.0],
-                radius: 1.0,
-            }),
+            CaseId::Sphere | CaseId::SphereCube | CaseId::SphereBand | CaseId::SphereEquator => {
+                Some(CadPrimitive::Sphere {
+                    center: [0.0, 0.0, 0.0],
+                    radius: 1.0,
+                })
+            }
             CaseId::PlateWithHole | CaseId::LShape => None,
         }
     }
@@ -313,8 +313,7 @@ fn sphere_surface() -> Mesh {
 
     let solid =
         rmsh_springrep::primitives::sphere([0.0, 0.0, 0.0], 1.0).expect("the unit sphere builds");
-    let coarse =
-        rmsh_springrep::surface_mesh(&solid, 0.1).expect("the sphere tessellates");
+    let coarse = rmsh_springrep::surface_mesh(&solid, 0.1).expect("the sphere tessellates");
     let source = rmsh_springrep::SpringrepGeometrySource::new(&solid);
     let refined = rmsh_algo::refine_faces_with(&coarse, |p| {
         source
@@ -341,8 +340,7 @@ fn sphere_surface() -> Mesh {
 
 /// A unit-box surface remeshed at the given target size.
 fn box_remeshed(size: f64) -> Option<Mesh> {
-    let solid =
-        rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
+    let solid = rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
     let options = rmsh_springrep::RemeshOptions::with_size(size);
     let (mesh, _report) = rmsh_springrep::surface_remesh(&solid, &options).ok()?;
     Some(mesh)
@@ -393,11 +391,7 @@ fn bracket_surface(size: f64) -> Mesh {
     };
     let mut eid = 1u64;
     let mut tri = |mesh: &mut Mesh, a: u64, b: u64, c: u64| {
-        mesh.add_element(Element::new(
-            eid,
-            ElementType::Triangle3,
-            vec![a, b, c],
-        ));
+        mesh.add_element(Element::new(eid, ElementType::Triangle3, vec![a, b, c]));
         eid += 1;
     };
     for i in 0..n {
@@ -469,11 +463,8 @@ fn bracket_remeshed(size: f64) -> Option<Mesh> {
 
 /// The bracket solid: a unit box minus a radius-0.2 through-hole along +z.
 fn bracket_solid() -> Option<rmsh_springrep::Solid> {
-    let solid =
-        rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
-    let hole =
-        rmsh_springrep::primitives::cylinder([0.5, 0.5, -0.1], [0.0, 0.0, 1.2], 0.2)
-            .ok()?;
+    let solid = rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
+    let hole = rmsh_springrep::primitives::cylinder([0.5, 0.5, -0.1], [0.0, 0.0, 1.2], 0.2).ok()?;
     rmsh_springrep::boolean::difference(&solid, &hole).ok()
 }
 
@@ -559,10 +550,8 @@ mod tests {
         let surface = case.surface().expect("the sphere has a surface");
         assert!(!surface.elements.is_empty());
         for node in surface.nodes.values() {
-            let r = (node.position.x.powi(2)
-                + node.position.y.powi(2)
-                + node.position.z.powi(2))
-            .sqrt();
+            let r = (node.position.x.powi(2) + node.position.y.powi(2) + node.position.z.powi(2))
+                .sqrt();
             assert!((r - 1.0).abs() < 1.0e-6, "node off the sphere: {r}");
         }
     }

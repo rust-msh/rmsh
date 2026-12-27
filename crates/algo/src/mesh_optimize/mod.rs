@@ -382,9 +382,7 @@ fn affected_quality(tm: &TetMesh, tets: &[[u32; 4]], metric: QualityMetric) -> O
         if signed_volume_tet(pts[0], pts[1], pts[2], pts[3]) <= VOL_EPS {
             return None;
         }
-        primary = primary.min(tet_goodness_points(
-            pts[0], pts[1], pts[2], pts[3], metric,
-        ));
+        primary = primary.min(tet_goodness_points(pts[0], pts[1], pts[2], pts[3], metric));
         secondary = secondary.min(match metric {
             QualityMetric::RadiusEdgeRatio => min_dihedral_deg_tet(pts[0], pts[1], pts[2], pts[3]),
             _ => -radius_edge_ratio_tet(pts[0], pts[1], pts[2], pts[3]),
@@ -470,12 +468,7 @@ pub fn mesh_quality_stats(mesh: &Mesh) -> TetMeshQualityStats {
         if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
             continue;
         }
-        let ids = [
-            e.node_ids[0],
-            e.node_ids[1],
-            e.node_ids[2],
-            e.node_ids[3],
-        ];
+        let ids = [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]];
         let Some(pts) = tet_points_by_id(mesh, &ids) else {
             continue;
         };
@@ -1020,7 +1013,11 @@ pub(crate) struct CollapseOutcome {
 /// the connectivity). Shared verbatim with the HXT parallel optimization
 /// layer (`hxt_3d`), whose parallelism is the node-relocation / evaluation
 /// layer; `pub(crate)` for that reuse.
-pub(crate) fn edge_collapse_pass(tm: &mut TetMesh, threshold: f64, floor_deg: f64) -> CollapseOutcome {
+pub(crate) fn edge_collapse_pass(
+    tm: &mut TetMesh,
+    threshold: f64,
+    floor_deg: f64,
+) -> CollapseOutcome {
     let mut out = CollapseOutcome::default();
     for _sweep in 0..16 {
         let bnd = boundary_node_set(tm);
@@ -1293,9 +1290,7 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
             let Some(new_q) = affected_quality(tm, &new_tets, metric) else {
                 continue;
             };
-            if quality_tuple_better(new_q, old_q)
-                || quality_tuple_sliver_relaxed(new_q, old_q)
-            {
+            if quality_tuple_better(new_q, old_q) || quality_tuple_sliver_relaxed(new_q, old_q) {
                 let (hi, lo) = if ti > tj { (ti, tj) } else { (tj, ti) };
                 tm.tets.swap_remove(hi);
                 tm.tets.swap_remove(lo);
@@ -1415,9 +1410,7 @@ pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> 
             let Some(new_q) = affected_quality(tm, &new_tets, metric) else {
                 continue;
             };
-            if quality_tuple_better(new_q, old_q)
-                || quality_tuple_sliver_relaxed(new_q, old_q)
-            {
+            if quality_tuple_better(new_q, old_q) || quality_tuple_sliver_relaxed(new_q, old_q) {
                 // Remove the ring tets (descending for swap_remove safety),
                 // push the pair, rebuild.
                 let mut remove: Vec<u32> = Vec::new();
@@ -1530,14 +1523,11 @@ pub(crate) fn relocate_candidate_for_node(
         let mut secondary = f64::MAX;
         for &ti in tets {
             let nodes = tm.tets[ti as usize].nodes;
-            let pts: [[f64; 3]; 4] =
-                nodes.map(|n| if n == v { p } else { tm.nodes[n as usize] });
+            let pts: [[f64; 3]; 4] = nodes.map(|n| if n == v { p } else { tm.nodes[n as usize] });
             if signed_volume_tet(pts[0], pts[1], pts[2], pts[3]) <= VOL_EPS {
                 return (f64::MIN, f64::MIN);
             }
-            primary = primary.min(tet_goodness_points(
-                pts[0], pts[1], pts[2], pts[3], metric,
-            ));
+            primary = primary.min(tet_goodness_points(pts[0], pts[1], pts[2], pts[3], metric));
             secondary = secondary.min(match metric {
                 QualityMetric::RadiusEdgeRatio => {
                     min_dihedral_deg_tet(pts[0], pts[1], pts[2], pts[3])

@@ -70,8 +70,8 @@ pub use geometry_source::{GeometryHit, GeometrySource};
 /// integration tessellates its geometry into the surface mesh and calls this.
 pub mod volume;
 pub use volume::{
-    VolumeMeshError, VolumeMeshReport, inspect_volume_mesh, tetrahedra,
-    volume_mesh_from_surface, volume_mesh_from_surface_refined,
+    VolumeMeshError, VolumeMeshReport, inspect_volume_mesh, tetrahedra, volume_mesh_from_surface,
+    volume_mesh_from_surface_refined,
 };
 
 // ─── Boundary refinement (volume-meshing preprocessing) ──────────────────────
@@ -96,7 +96,7 @@ pub use surface_smooth::smooth_surface;
 /// meshing, P3+).
 pub mod size_field;
 pub use size_field::{
-    Composition, ComposedField, CurvatureField, DistanceField, FieldFn, GradientLimitedField,
+    ComposedField, Composition, CurvatureField, DistanceField, FieldFn, GradientLimitedField,
     SizeField, SizeFieldError, UniformField,
 };
 
@@ -159,7 +159,9 @@ pub use mesh_optimize::{MeshQualityOptimizer, OptimizeConfig, QualityMetric};
 /// boundary with local collision clamping (Gmsh boundary-layer architecture,
 /// re-implemented; see the module docs for provenance and v1 scope).
 pub mod boundary_layer_2d;
-pub use boundary_layer_2d::{BoundaryLayer2D, BoundaryLayerError, cumulative_height, insert_boundary_layers};
+pub use boundary_layer_2d::{
+    BoundaryLayer2D, BoundaryLayerError, cumulative_height, insert_boundary_layers,
+};
 
 /// 3-D boundary layers (P4): structured prism columns grown inward from a
 /// closed triangle surface with per-vertex ray-cap collision clamping, the
@@ -183,8 +185,8 @@ pub use multi_material::{
 /// Frontal-Delaunay-2D.
 pub mod adaptive;
 pub use adaptive::{
-    AdaptiveConfig, AdaptiveError, AdaptiveLoop2D, AdaptiveReport, AdaptiveSizeField,
-    AdaptiveStep, ErrorEstimator, GradientRecovery,
+    AdaptiveConfig, AdaptiveError, AdaptiveLoop2D, AdaptiveReport, AdaptiveSizeField, AdaptiveStep,
+    ErrorEstimator, GradientRecovery,
 };
 
 /// The golden corpus (P6): named scenario families, quality statistics
@@ -192,10 +194,10 @@ pub use adaptive::{
 /// benchmark run.
 pub mod corpus;
 pub use corpus::{
-    box_surface, circle_ring, format_tet_stats, format_tri_stats, l_shape_polygon,
-    nested_cubes_surfaces, plate_with_hole_domain, p95, rim_distance, square_ring,
-    tet_quality_stats, tet_radius_edge_ratio, tri_quality_stats, QualityGate, RimGeometrySource,
-    TetQualityStats, TriQualityStats,
+    QualityGate, RimGeometrySource, TetQualityStats, TriQualityStats, box_surface, circle_ring,
+    format_tet_stats, format_tri_stats, l_shape_polygon, nested_cubes_surfaces, p95,
+    plate_with_hole_domain, rim_distance, square_ring, tet_quality_stats, tet_radius_edge_ratio,
+    tri_quality_stats,
 };
 
 /// Curved high-order element geometry (P5): probe-pinned Gmsh reference

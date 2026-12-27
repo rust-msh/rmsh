@@ -47,5 +47,11 @@ pub fn mirror(shape: &Solid, normal: [f64; 3], d: f64) -> Result<Solid> {
         [-2.0 * n.y * n.x, 1.0 - 2.0 * n.y * n.y, -2.0 * n.y * n.z],
         [-2.0 * n.z * n.x, -2.0 * n.z * n.y, 1.0 - 2.0 * n.z * n.z],
     ];
-    Ok(affine(shape, &Affine { m, t: n * (-2.0 * d) })?)
+    Ok(affine(
+        shape,
+        &Affine {
+            m,
+            t: n * (-2.0 * d),
+        },
+    )?)
 }

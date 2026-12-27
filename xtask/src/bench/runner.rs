@@ -88,9 +88,9 @@ impl RmshAlgo {
                 let polygon = Polygon2D::new(l_shape_polygon());
                 mesh_polygon(&polygon, case.size).map_err(|e| e.to_string())
             }
-            RmshAlgo::Delaunay3DRaw => mesh_3d(surface, &params, |s, p| {
-                Delaunay3D::new().mesh_3d(s, p)
-            }),
+            RmshAlgo::Delaunay3DRaw => {
+                mesh_3d(surface, &params, |s, p| Delaunay3D::new().mesh_3d(s, p))
+            }
             RmshAlgo::Frontal3DRaw => {
                 mesh_3d(surface, &params, |s, p| Frontal3D::new().mesh_3d(s, p))
             }

@@ -287,7 +287,11 @@ pub(crate) fn circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -
             + dot(ac, ac) * (ad[0] * ab[1] - ad[1] * ab[0])
             + dot(ad, ad) * (ab[0] * ac[1] - ab[1] * ac[0]),
     ];
-    Some([a[0] + num[0] / denom, a[1] + num[1] / denom, a[2] + num[2] / denom])
+    Some([
+        a[0] + num[0] / denom,
+        a[1] + num[1] / denom,
+        a[2] + num[2] / denom,
+    ])
 }
 
 /// The quality cache of one tetrahedron.
@@ -330,7 +334,14 @@ pub(crate) fn max_dihedral_cos(p: [[f64; 3]; 4]) -> f64 {
 pub(crate) fn dihedral_cosines(p: [[f64; 3]; 4]) -> [f64; 6] {
     let (a, b, c, d) = (p[0], p[1], p[2], p[3]);
     let mut out = [1.0; 6];
-    let edges = [(a, b, c, d), (a, c, b, d), (a, d, b, c), (b, c, a, d), (b, d, a, c), (c, d, a, b)];
+    let edges = [
+        (a, b, c, d),
+        (a, c, b, d),
+        (a, d, b, c),
+        (b, c, a, d),
+        (b, d, a, c),
+        (c, d, a, b),
+    ];
     for (k, &(e0, e1, r, s)) in edges.iter().enumerate() {
         let w = sub(e1, e0);
         let u = cross(w, sub(r, e0));
@@ -369,9 +380,7 @@ fn strictly_inside_triangle(tri: [[f64; 3]; 3], p: [f64; 3]) -> bool {
     if s0 == 0 {
         return false;
     }
-    orient2d_sign(a, b, q) == s0
-        && orient2d_sign(b, c, q) == s0
-        && orient2d_sign(c, a, q) == s0
+    orient2d_sign(a, b, q) == s0 && orient2d_sign(b, c, q) == s0 && orient2d_sign(c, a, q) == s0
 }
 
 // ─── The complex ──────────────────────────────────────────────────────────────
@@ -549,11 +558,7 @@ impl TetComplex {
     #[inline]
     pub(crate) fn face_neighbor(&self, t: TetId, i: usize) -> Option<TetId> {
         let (a, b) = self.face_tets(face_key(self.face(t, i)));
-        if a == Some(t) {
-            b
-        } else {
-            a
-        }
+        if a == Some(t) { b } else { a }
     }
 
     /// Live tetrahedra around vertex `v`, in id order.
@@ -613,11 +618,7 @@ impl TetComplex {
             return None;
         }
         let tets_of = |x: u32, prev: Option<TetId>| -> Option<TetId> {
-            incident
-                .get(&x)?
-                .iter()
-                .copied()
-                .find(|t| Some(*t) != prev)
+            incident.get(&x)?.iter().copied().find(|t| Some(*t) != prev)
         };
         let mut tets: Vec<TetId> = Vec::with_capacity(ring_tets.len());
         let mut link: Vec<u32> = Vec::with_capacity(ring_tets.len() + 1);
@@ -670,7 +671,12 @@ impl TetComplex {
         let (pa, pb) = (self.pos(a), self.pos(b));
         let mut sign = 0;
         for k in 0..n {
-            let s = orient3d(pa, pb, self.pos(ring.link[k]), self.pos(ring.link[(k + 1) % n]))?;
+            let s = orient3d(
+                pa,
+                pb,
+                self.pos(ring.link[k]),
+                self.pos(ring.link[(k + 1) % n]),
+            )?;
             if s == 0 || (sign != 0 && s != sign) {
                 return None;
             }
@@ -693,7 +699,11 @@ impl TetComplex {
                     .unwrap()
             })
             .collect();
-        Some(EdgeRing { tets, link, closed: true })
+        Some(EdgeRing {
+            tets,
+            link,
+            closed: true,
+        })
     }
 
     // ── structural changes ──
@@ -708,7 +718,11 @@ impl TetComplex {
     /// Create a positively oriented tetrahedron; refuses a non-positive
     /// orientation (exactly) or a repeated vertex.
     pub(crate) fn create_tet(&mut self, v: [u32; 4]) -> TetResult<TetId> {
-        if v[0] == v[1] || v[0] == v[2] || v[0] == v[3] || v[1] == v[2] || v[1] == v[3]
+        if v[0] == v[1]
+            || v[0] == v[2]
+            || v[0] == v[3]
+            || v[1] == v[2]
+            || v[1] == v[3]
             || v[2] == v[3]
         {
             return Err(TetError::Invalid);
@@ -995,7 +1009,11 @@ impl TetComplex {
     /// The insertion cavity of `p` (steps 1–3 below), leaving the complex
     /// untouched: the caller may inspect it (e.g. reject a point that would
     /// create a short edge) before [`TetComplex::commit_insertion`].
-    pub(crate) fn plan_insertion(&mut self, p: [f64; 3], hint: Option<TetId>) -> TetResult<InsertPlan> {
+    pub(crate) fn plan_insertion(
+        &mut self,
+        p: [f64; 3],
+        hint: Option<TetId>,
+    ) -> TetResult<InsertPlan> {
         let start = match self.locate(p, hint)? {
             Location::Inside(t) => t,
             Location::Outside => return Err(TetError::Outside),
@@ -1066,9 +1084,10 @@ impl TetComplex {
             };
             let mut dropped: HashSet<TetId> = HashSet::new();
             for &t in &cavity {
-                let beyond = self.points(t).iter().any(|q| {
-                    orient3d(fp[0], fp[1], fp[2], *q) == Some(-side)
-                });
+                let beyond = self
+                    .points(t)
+                    .iter()
+                    .any(|q| orient3d(fp[0], fp[1], fp[2], *q) == Some(-side));
                 if beyond {
                     if t == start {
                         return Err(TetError::Invalid);
@@ -1291,7 +1310,6 @@ impl TetComplex {
         })
     }
 
-
     /// Insert `p` exactly on an existing edge `[a, b]` through a Bowyer–Watson
     /// cavity (TetGen's `splitseg` insertion): the cavity starts from the edge
     /// ring and grows through unconstrained faces to every tetrahedron whose
@@ -1431,7 +1449,11 @@ impl TetComplex {
             self.constrain_face(face_key(f));
         }
         for f in split_constrained {
-            let x = f.iter().copied().find(|&y| y != a && y != b).ok_or(TetError::Invalid)?;
+            let x = f
+                .iter()
+                .copied()
+                .find(|&y| y != a && y != b)
+                .ok_or(TetError::Invalid)?;
             self.constrain_face(face_key([a, vertex, x]));
             self.constrain_face(face_key([vertex, b, x]));
         }
@@ -1527,7 +1549,11 @@ impl TetComplex {
         match constrained.as_slice() {
             [] => {}
             [i, j] => {
-                let k = if (*j as usize) == ((*i as usize + 1) % 3) { *i } else { *j };
+                let k = if (*j as usize) == ((*i as usize + 1) % 3) {
+                    *i
+                } else {
+                    *j
+                };
                 let (l0, l1) = (ring.link[*i as usize], ring.link[*j as usize]);
                 let _ = k;
                 self.constrain_face(face_key([a, l0, l1]));
@@ -1617,12 +1643,10 @@ impl TetComplex {
         for t in ring.tets {
             self.delete_tet(t);
         }
-        quads
-            .iter()
-            .try_fold(Vec::with_capacity(4), |mut out, q| {
-                out.push(self.create_tet(*q)?);
-                Ok(out)
-            })
+        quads.iter().try_fold(Vec::with_capacity(4), |mut out, q| {
+            out.push(self.create_tet(*q)?);
+            Ok(out)
+        })
     }
 
     /// The four vertices in a positively oriented order (`Invalid` when
@@ -1802,7 +1826,6 @@ impl TetComplex {
         Ok(())
     }
 }
-
 
 #[cfg(test)]
 mod tests;

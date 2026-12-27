@@ -209,8 +209,10 @@ mod tests {
         let plane = FakePlaneSource;
         assert!(field_probe(&plane, DVec3::new(1.0, 2.0, 3.0)).is_some());
 
-        let objects: Vec<Box<dyn GeometrySource>> =
-            vec![Box::new(FakePlaneSource), Box::new(FakeSphereSource { radius: 2.0 })];
+        let objects: Vec<Box<dyn GeometrySource>> = vec![
+            Box::new(FakePlaneSource),
+            Box::new(FakeSphereSource { radius: 2.0 }),
+        ];
         let via_object = field_probe(objects[1].as_ref(), DVec3::new(0.0, 0.0, 5.0));
         assert!(via_object.is_some());
     }

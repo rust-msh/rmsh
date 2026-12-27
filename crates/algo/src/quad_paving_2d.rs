@@ -364,10 +364,7 @@ fn trace_streamline(
             p[1] + 0.5 * step_size * heading[1],
         ];
         let d2 = axis(mid, current, heading);
-        p = [
-            p[0] + step_size * d2[0],
-            p[1] + step_size * d2[1],
-        ];
+        p = [p[0] + step_size * d2[0], p[1] + step_size * d2[1]];
         heading = d2;
 
         // Triangle tracking: neighbors first, brute-force fallback.
@@ -416,7 +413,9 @@ fn point_in_triangle(p: [f64; 2], tri: &[usize; 3], nodes: &[[f64; 2]]) -> bool 
 
 /// Brute-force containing-triangle search.
 fn locate_triangle(p: [f64; 2], nodes: &[[f64; 2]], triangles: &[[usize; 3]]) -> Option<usize> {
-    triangles.iter().position(|tri| point_in_triangle(p, tri, nodes))
+    triangles
+        .iter()
+        .position(|tri| point_in_triangle(p, tri, nodes))
 }
 
 /// Refind the triangle containing `p`: the tracked triangle first, then its
@@ -527,17 +526,9 @@ mod tests {
 
     /// Equilateral triangle with its three boundary edges, for pinning the
     /// boundary-alignment seeds exactly.
-    fn equilateral_triangle() -> (
-        Vec<[f64; 2]>,
-        Vec<[usize; 3]>,
-        Vec<[usize; 2]>,
-    ) {
+    fn equilateral_triangle() -> (Vec<[f64; 2]>, Vec<[usize; 3]>, Vec<[usize; 2]>) {
         (
-            vec![
-                [0.0, 0.0],
-                [1.0, 0.0],
-                [0.5, 0.8660254037844386],
-            ],
+            vec![[0.0, 0.0], [1.0, 0.0], [0.5, 0.8660254037844386]],
             vec![[0, 1, 2]],
             vec![[0, 1], [1, 2], [2, 0]],
         )
@@ -556,7 +547,12 @@ mod tests {
         let mut tris = Vec::new();
         for iy in 0..2 {
             for ix in 0..2 {
-                let (a, b, c, d) = (idx(ix, iy), idx(ix + 1, iy), idx(ix + 1, iy + 1), idx(ix, iy + 1));
+                let (a, b, c, d) = (
+                    idx(ix, iy),
+                    idx(ix + 1, iy),
+                    idx(ix + 1, iy + 1),
+                    idx(ix, iy + 1),
+                );
                 tris.push([a, b, c]);
                 tris.push([a, c, d]);
             }
@@ -629,8 +625,18 @@ mod tests {
         // is 15 degrees.
         let c = f.evaluate_at([1.0 / 3.0, 1.0 / 3.0], 0, &nodes, &tris);
         let want = std::f64::consts::PI / 12.0;
-        assert!((c[0] - want.cos()).abs() < 1e-9, "cx={} vs {}", c[0], want.cos());
-        assert!((c[1] - want.sin()).abs() < 1e-9, "cy={} vs {}", c[1], want.sin());
+        assert!(
+            (c[0] - want.cos()).abs() < 1e-9,
+            "cx={} vs {}",
+            c[0],
+            want.cos()
+        );
+        assert!(
+            (c[1] - want.sin()).abs() < 1e-9,
+            "cy={} vs {}",
+            c[1],
+            want.sin()
+        );
         assert!((c[0] * c[0] + c[1] * c[1] - 1.0).abs() < 1e-12, "unit norm");
         // Degenerate triangle: falls back to node 0's direction, no panic.
         let degenerate_nodes = vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
@@ -651,14 +657,19 @@ mod tests {
     #[test]
     fn trace_streamline_follows_the_cross_and_exits_the_domain() {
         let (nodes, tris) = two_tri_rectangle();
-        let f = CrossField { angles: vec![0.0; 4] };
+        let f = CrossField {
+            angles: vec![0.0; 4],
+        };
 
         // dir 0 of a zero cross is +x: the streamline runs to the right
         // boundary at constant y.
         let line = trace_streamline([0.2, 0.5], 0, &f, &nodes, &tris, 0.1);
         assert_eq!(line[0], [0.2, 0.5]);
         let last = line.last().unwrap();
-        assert!(last[0] > 1.9, "must reach the right boundary, last={last:?}");
+        assert!(
+            last[0] > 1.9,
+            "must reach the right boundary, last={last:?}"
+        );
         for p in &line {
             assert!((p[1] - 0.5).abs() < 1e-12, "constant y, got {p:?}");
         }
@@ -667,7 +678,10 @@ mod tests {
         // dir 1 is the perpendicular branch: straight up at constant x.
         let up = trace_streamline([0.2, 0.5], 1, &f, &nodes, &tris, 0.1);
         let lastu = up.last().unwrap();
-        assert!(lastu[1] > 0.95, "must reach the top boundary, last={lastu:?}");
+        assert!(
+            lastu[1] > 0.95,
+            "must reach the top boundary, last={lastu:?}"
+        );
         for p in &up {
             assert!((p[0] - 0.2).abs() < 1e-12, "constant x, got {p:?}");
         }
@@ -729,7 +743,9 @@ mod tests {
     #[test]
     fn trace_streamline_from_a_seed_outside_the_domain_returns_the_seed() {
         let (nodes, tris) = two_tri_rectangle();
-        let f = CrossField { angles: vec![0.0; 4] };
+        let f = CrossField {
+            angles: vec![0.0; 4],
+        };
         let line = trace_streamline([5.0, 0.5], 0, &f, &nodes, &tris, 0.1);
         assert_eq!(line.len(), 1);
         assert_eq!(line[0], [5.0, 0.5]);
@@ -742,8 +758,8 @@ mod tests {
         // ABC=(0,1,2), DCB=(3,2,1) sharing BC: strictly convex union
         // (apexes on opposite sides of the shared edge).
         let nodes = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 0.5]];
-        let quad = recombine_triangle_pair([0, 1, 2], [3, 2, 1], &nodes)
-            .expect("convex pair merges");
+        let quad =
+            recombine_triangle_pair([0, 1, 2], [3, 2, 1], &nodes).expect("convex pair merges");
         assert_eq!(quad, [0, 1, 3, 2], "perimeter walk A-B-D-C");
 
         // Same-side apexes: the union is non-convex -> None.

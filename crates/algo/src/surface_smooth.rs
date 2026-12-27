@@ -109,10 +109,8 @@ mod tests {
         assert_eq!(smoothed.elements.len(), before.elements.len());
         assert_eq!(smoothed.nodes.len(), before.nodes.len());
         for node in smoothed.nodes.values() {
-            let r = (node.position.x.powi(2)
-                + node.position.y.powi(2)
-                + node.position.z.powi(2))
-            .sqrt();
+            let r = (node.position.x.powi(2) + node.position.y.powi(2) + node.position.z.powi(2))
+                .sqrt();
             assert!((r - 1.0).abs() < 1.0e-9, "node off the sphere: {r}");
         }
         // A non-regular projected cube must actually move.

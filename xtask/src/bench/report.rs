@@ -182,8 +182,7 @@ pub fn write(
             Format::Csv => to_csv(report),
             Format::Markdown => to_markdown(report),
         };
-        std::fs::write(&path, text)
-            .map_err(|e| format!("write {}: {e}", path.display()))?;
+        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
         written.push((format, path));
     }
     Ok(written)
@@ -198,35 +197,46 @@ pub fn to_csv(report: &Report) -> String {
          measured,error,detail\n",
     );
     for row in &report.runs {
-        let (time_min, time_med, nodes, elements, min_angle, min_dihedral, p95, sliver, area, measured, error) =
-            match &row.metrics {
-                Some(m) => (
-                    opt_f64(Some(m.time_min_ms)),
-                    opt_f64(Some(m.time_median_ms)),
-                    m.nodes.to_string(),
-                    m.elements.to_string(),
-                    opt_f64(m.quality.min_angle_deg),
-                    opt_f64(m.quality.min_dihedral_deg),
-                    opt_f64(m.quality.p95_radius_edge),
-                    opt_f64(m.quality.sliver_fraction),
-                    opt_f64(m.quality.total_area),
-                    opt_f64(m.measured),
-                    opt_f64(m.error),
-                ),
-                None => (
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
+        let (
+            time_min,
+            time_med,
+            nodes,
+            elements,
+            min_angle,
+            min_dihedral,
+            p95,
+            sliver,
+            area,
+            measured,
+            error,
+        ) = match &row.metrics {
+            Some(m) => (
+                opt_f64(Some(m.time_min_ms)),
+                opt_f64(Some(m.time_median_ms)),
+                m.nodes.to_string(),
+                m.elements.to_string(),
+                opt_f64(m.quality.min_angle_deg),
+                opt_f64(m.quality.min_dihedral_deg),
+                opt_f64(m.quality.p95_radius_edge),
+                opt_f64(m.quality.sliver_fraction),
+                opt_f64(m.quality.total_area),
+                opt_f64(m.measured),
+                opt_f64(m.error),
+            ),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+        };
         let fields = [
             row.case.clone(),
             row.tool.clone(),
@@ -303,8 +313,10 @@ pub fn to_markdown(report: &Report) -> String {
             case.size,
             case.expected_label,
             case.expected,
-            case.boundary_nodes.map_or_else(|| "-".into(), |v| v.to_string()),
-            case.boundary_elements.map_or_else(|| "-".into(), |v| v.to_string()),
+            case.boundary_nodes
+                .map_or_else(|| "-".into(), |v| v.to_string()),
+            case.boundary_elements
+                .map_or_else(|| "-".into(), |v| v.to_string()),
             if case.boundary_nodes.is_some() {
                 format!("{:.1}", case.boundary_build_ms)
             } else {
@@ -329,7 +341,13 @@ pub fn to_markdown(report: &Report) -> String {
                 quality_summary(m),
                 m.error.map(|e| format!("{:.2e}", e)).unwrap_or_default(),
             ),
-            None => (String::new(), String::new(), String::new(), String::new(), String::new()),
+            None => (
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
         };
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
@@ -339,11 +357,7 @@ pub fn to_markdown(report: &Report) -> String {
 
     out.push_str(&comparison_section(report));
 
-    let problems: Vec<&RunRow> = report
-        .runs
-        .iter()
-        .filter(|r| r.status != "ok")
-        .collect();
+    let problems: Vec<&RunRow> = report.runs.iter().filter(|r| r.status != "ok").collect();
     if !problems.is_empty() {
         out.push_str("\n## Skipped / errors\n\n");
         for row in problems {

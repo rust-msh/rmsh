@@ -14,12 +14,19 @@
 //   per-partition files): the v2 writer drops the partition data, pinned
 //   as the documented fidelity line.
 
-use rmsh_io::{load_msh_from_bytes, load_msh_from_path, write_msh_v2, write_msh_v4,
-              write_msh_v4_binary};
+use rmsh_io::{
+    load_msh_from_bytes, load_msh_from_path, write_msh_v2, write_msh_v4, write_msh_v4_binary,
+};
 use rmsh_model::PartitionInfo;
 
-const FIXTURE_A: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/partitioned_cube_v4a.msh");
-const FIXTURE_B: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/partitioned_cube_v4b.msh");
+const FIXTURE_A: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/partitioned_cube_v4a.msh"
+);
+const FIXTURE_B: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/partitioned_cube_v4b.msh"
+);
 
 fn assert_partition_semantics(info: &PartitionInfo) {
     assert_eq!(info.num_partitions, 3);
@@ -43,16 +50,17 @@ fn assert_partition_semantics(info: &PartitionInfo) {
         .iter()
         .filter(|e| e.dim == 0 && e.parent_dim != 0)
         .collect();
-    assert_eq!(boundary_vertices.len(), 9, "the partition-boundary vertices");
-    assert!(boundary_vertices
-        .iter()
-        .all(|e| e.partitions.len() >= 2), "boundary pieces are shared");
+    assert_eq!(
+        boundary_vertices.len(),
+        9,
+        "the partition-boundary vertices"
+    );
+    assert!(
+        boundary_vertices.iter().all(|e| e.partitions.len() >= 2),
+        "boundary pieces are shared"
+    );
     // regions: one per partition, each bounding a closed shell of faces
-    let regions: Vec<_> = info
-        .entities
-        .iter()
-        .filter(|e| e.dim == 3)
-        .collect();
+    let regions: Vec<_> = info.entities.iter().filter(|e| e.dim == 3).collect();
     assert_eq!(regions.len(), 3);
     for region in &regions {
         assert_eq!(region.partitions.len(), 1, "regions are single-partition");
@@ -68,10 +76,7 @@ fn assert_partition_semantics(info: &PartitionInfo) {
     for cell in &info.ghost_elements {
         assert!(cell.partition >= 1 && cell.partition <= 3);
         assert!(!cell.ghost_partitions.is_empty());
-        assert!(cell
-            .ghost_partitions
-            .iter()
-            .all(|gp| *gp >= 1 && *gp <= 3));
+        assert!(cell.ghost_partitions.iter().all(|gp| *gp >= 1 && *gp <= 3));
     }
 }
 
@@ -92,7 +97,11 @@ fn parses_real_partitioned_fixture_binary() {
 /// The ascii and binary fixtures are independent METIS runs (different
 /// partition pieces), so the equality contract is per-flavor round trip:
 /// parse -> write -> re-parse keeps the partition structure equal.
-fn assert_round_trip(info: &PartitionInfo, mesh_bytes: &[u8], v4_writer: fn(&mut Vec<u8>, &rmsh_model::Mesh) -> Result<(), rmsh_io::MshError>) {
+fn assert_round_trip(
+    info: &PartitionInfo,
+    mesh_bytes: &[u8],
+    v4_writer: fn(&mut Vec<u8>, &rmsh_model::Mesh) -> Result<(), rmsh_io::MshError>,
+) {
     let mut out = Vec::new();
     // rebuild the mesh from bytes to carry elements + partition info
     let mesh = load_msh_from_bytes(mesh_bytes).expect("re-read");
@@ -151,9 +160,19 @@ fn v2_writer_drops_partition_data_documented() {
     let mut out = Vec::new();
     write_msh_v2(&mut out, &mesh).expect("v2 write");
     let text = String::from_utf8(out).expect("utf8");
-    assert!(!text.contains("Partitioned"), "v2 carries no partition section");
+    assert!(
+        !text.contains("Partitioned"),
+        "v2 carries no partition section"
+    );
     let reparsed = load_msh_from_bytes(text.as_bytes()).expect("v2 re-read");
-    assert!(reparsed.partitioned.is_none(), "v2 reload has no partition info");
+    assert!(
+        reparsed.partitioned.is_none(),
+        "v2 reload has no partition info"
+    );
     assert_eq!(reparsed.node_count(), mesh.node_count(), "nodes survive");
-    assert_eq!(reparsed.element_count(), mesh.element_count(), "elements survive");
+    assert_eq!(
+        reparsed.element_count(),
+        mesh.element_count(),
+        "elements survive"
+    );
 }
