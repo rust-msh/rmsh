@@ -395,6 +395,9 @@ MMG get the same closed shell.
   remaining p95 gap is in the refinement, not the boundary.
 - The remaining bracket gap is p95: gmsh (1.215), TetGen (1.206), Netgen
   (1.292) and MMG (1.192) are still better; rmsh's 3.699 is the next target.
+  The worst radius-edge tets are **all boundary nodes** (4/4 Boundary), so
+  the p95 is boundary-limited: the next step is a boundary smoothing/quality
+  pass, not a volume-side optimization.
 - MMG works on the bracket (its gated rmsh input preserves the hole).
 
 ### Scaling (h = 0.4/0.5 → 0.2)

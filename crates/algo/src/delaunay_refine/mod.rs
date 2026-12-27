@@ -236,6 +236,39 @@ impl Mesher {
                          kinds {kinds:?} coords {coords:?}"
                     );
                 }
+                let mut worst_ratio: Option<(f64, Vec<u64>)> = None;
+                for elem in &mesh.elements {
+                    if elem.etype != ElementType::Tetrahedron4
+                        || elem.node_ids.len() != 4
+                    {
+                        continue;
+                    }
+                    let ids = &elem.node_ids;
+                    let r = crate::corpus::tet_radius_edge_ratio(
+                        pos(ids[0]),
+                        pos(ids[1]),
+                        pos(ids[2]),
+                        pos(ids[3]),
+                    );
+                    if worst_ratio.as_ref().is_none_or(|(w, _)| r > *w) {
+                        worst_ratio = Some((r, ids.clone()));
+                    }
+                }
+                if let Some((r, ids)) = worst_ratio {
+                    let kinds: Vec<String> = ids
+                        .iter()
+                        .map(|id| {
+                            m.node_ids
+                                .iter()
+                                .position(|x| x == id)
+                                .map_or_else(
+                                    || "?".to_string(),
+                                    |v| format!("{:?}", m.cx.vertex(v as u32).kind),
+                                )
+                        })
+                        .collect();
+                    eprintln!("worst ratio: {r:.3} nodes {ids:?} kinds {kinds:?}");
+                }
             }
             m.stats.tetrahedra = mesh.elements.len();
             Ok((mesh, m.stats.clone()))
