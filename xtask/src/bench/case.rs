@@ -446,8 +446,35 @@ fn bracket_surface(size: f64) -> Mesh {
     mesh
 }
 
-fn bracket_remeshed(_size: f64) -> Option<Mesh> {
-    Some(bracket_surface(_size))
+fn bracket_remeshed(size: f64) -> Option<Mesh> {
+    use glam::DVec3;
+
+    let solid = bracket_solid()?;
+    let surface = bracket_surface(size);
+    let source = rmsh_springrep::SpringrepGeometrySource::new(&solid);
+    // Fair the boundary on the exact B-rep: the Laplacian move improves the
+    // triangle aspect ratios, and the projection keeps the volume exact.
+    Some(rmsh_algo::smooth_surface(
+        &surface,
+        |p| {
+            source
+                .closest_hit(DVec3::new(p[0], p[1], p[2]))
+                .map(|hit| [hit.point.x, hit.point.y, hit.point.z])
+                .unwrap_or(p)
+        },
+        10,
+        0.5,
+    ))
+}
+
+/// The bracket solid: a unit box minus a radius-0.2 through-hole along +z.
+fn bracket_solid() -> Option<rmsh_springrep::Solid> {
+    let solid =
+        rmsh_springrep::primitives::box_solid([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).ok()?;
+    let hole =
+        rmsh_springrep::primitives::cylinder([0.5, 0.5, -0.1], [0.0, 0.0, 1.2], 0.2)
+            .ok()?;
+    rmsh_springrep::boolean::difference(&solid, &hole).ok()
 }
 
 /// A unit-sphere surface remeshed with the given strategy.

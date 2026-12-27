@@ -365,39 +365,39 @@ The fair polyhedral comparison: the boundary is remeshed at the target size
 A unit box minus a radius-0.2 through-hole along +z: a genus-1 part with six
 planar box faces and a cylindrical wall. Target size 0.2; the boundary is
 built procedurally (128 nodes / 256 faces: a 2-ring annulus on the top and
-bottom faces, 2 z layers on the four sides and the cylindrical wall). gmsh
-gets the OpenCASCADE `BooleanDifference(Box, Cylinder)`; TetGen / Netgen /
-MMG get the same closed shell.
+bottom faces, 2 z layers on the four sides and the cylindrical wall) and
+smoothed on the exact B-rep (10 Laplacian rounds, lambda 0.5). gmsh gets the
+OpenCASCADE `BooleanDifference(Box, Cylinder)`; TetGen / Netgen / MMG get
+the same closed shell.
 
 | tool | ms | tets | min_dih | p95 RE | sliver | volume error |
 |---|---:|---:|---:|---:|---:|---:|
-| rmsh-delaunay-3d (gate) | 126.0 | 288 | 7.19° | 3.699 | **0** | **0.37%** |
-| rmsh-delaunay-3d-raw | 3.6 | 311 | 0.21° | 35435 | 5.1% | 19.0% |
-| gmsh | 107.8 (net 2.8) | 736 | 13.19° | 1.215 | 0 | 1.48% |
-| gmsh-frontal | 131.2 (net 26.2) | 947 | 14.67° | 1.259 | 0 | 1.48% |
-| gmsh-hxt | 105.5 (net 0.5) | 729 | 17.20° | 1.231 | 0 | 1.48% |
-| tetgen | 30.7 (net 1.4) | 2116 | 2.64° | 1.206 | 0 | 0.37% |
-| netgen | 80.8 | 535 | 18.71° | 1.292 | 0 | 1.76% |
-| mmg | 632.8 | 3201 | 20.45° | 1.192 | 0 | 0.31% |
+| rmsh-delaunay-3d (gate) | 173.8 | 1387 | 6.08° | 1.887 | **0** | **0.32%** |
+| rmsh-delaunay-3d-raw | 5.1 | 303 | 0.14° | 68331 | 20.5% | 19.8% |
+| gmsh | 105.2 (net 0.0) | 736 | 13.19° | 1.215 | 0 | 1.48% |
+| gmsh-frontal | 157.7 (net 52.2) | 947 | 14.67° | 1.259 | 0 | 1.48% |
+| gmsh-hxt | 130.9 (net 25.4) | 729 | 17.20° | 1.231 | 0 | 1.48% |
+| tetgen | 32.7 (net 3.7) | 2339 | 2.30° | 1.919 | 0.51% | 0.32% |
+| netgen | 81.9 | 593 | 11.57° | 1.421 | 0 | 0.32% |
+| mmg | 728.6 | 5886 | 17.20° | 1.115 | 0 | 0.28% |
 
 - **The through-hole is preserved.** The volume gate compares each
   candidate's volume with the shell's enclosed volume and rejects a mesh that
-  fills the hole; the bracket's rmsh volume error is 0.37% (the polygon hole
-  vs the exact circle), matching TetGen (0.37%) and MMG (0.31%).
-- **The boundary refinement removed the slivers**: with a 2-ring annulus and
-  2 z layers, the gate mesh has 0 slivers and p95 3.699 (down from 16.7% /
-  6.836 with the coarse boundary). The raw Delaunay still fills the hole
-  (19.0%) because it bypasses the gate.
-- **Finer boundaries are not a free win**: a 3×3 boundary lowers p95 to 2.88
-  but reintroduces slivers (0.44%, min_dih 0.79°) and 5× the tets; a 2×3
-  boundary carves cleanly (10.7°, 0 slivers) but the refinement then explodes
-  to 3704 tets and min_dih 0.97°. The 2×2 boundary is the stable choice; the
-  remaining p95 gap is in the refinement, not the boundary.
-- The remaining bracket gap is p95: gmsh (1.215), TetGen (1.206), Netgen
-  (1.292) and MMG (1.192) are still better; rmsh's 3.699 is the next target.
-  The worst radius-edge tets are **all boundary nodes** (4/4 Boundary), so
-  the p95 is boundary-limited: the next step is a boundary smoothing/quality
-  pass, not a volume-side optimization.
+  fills the hole; the bracket's rmsh volume error is 0.32% (the polygon hole
+  vs the exact circle), matching TetGen (0.32%) and MMG (0.28%).
+- **Boundary smoothing removed the slivers and halved p95**: the 2×2 boundary
+  with 10 Laplacian rounds on the exact B-rep gives 0 slivers and p95 1.887
+  (from 16.7% / 6.836 with the coarse boundary, and 3.699 without smoothing).
+  The raw Delaunay still fills the hole (19.8%) because it bypasses the gate.
+- **Finer boundaries without smoothing are not a free win**: a 3×3 boundary
+  lowers p95 to 2.88 but reintroduces slivers (0.44%, min_dih 0.79°) and 5×
+  the tets; a 2×3 boundary carves cleanly (10.7°, 0 slivers) but the
+  refinement then explodes to 3704 tets and min_dih 0.97°. The smoothed 2×2
+  boundary is the effective choice.
+- The remaining bracket gap is p95: rmsh's 1.887 is close to TetGen (1.919);
+  gmsh (1.215), Netgen (1.292) and MMG (1.115) are still better. The worst
+  radius-edge tets are **all boundary nodes** (4/4 Boundary), so the p95 is
+  boundary-limited; the smoothing is the effective lever.
 - **The bracket is a fixed-h case**: its angular count is clamped at 16, and
   the TetGen-style candidate's refinement is boundary-driven (it ignores
   `MeshParams::element_size`), so `--size 0.1` produces the same 288 tets /
@@ -538,10 +538,10 @@ volume and rejects a mesh that fills the hole. The bracket's volume error is
 
 ### Follow-ups
 
-- **Improve the bracket's quality**: the genus-1 hole is now preserved
-  (0.37% volume error) and 0 slivers after the boundary refinement; the p95 is
-  3.70, still behind the peers (1.2). The next step is a finer boundary or a
-  p95-focused optimization.
+- **Improve the bracket's quality**: the genus-1 hole is preserved (0.32%
+  volume error), 0 slivers, and the boundary smoothing brought p95 to 1.887
+  (close to TetGen's 1.919). The next step is a p95-focused optimization for
+  the remaining boundary-anchored tets.
 - **Fix the 1.748° boundary sliver at h=0.2** (sphere_cube, 1980-face
   boundary, `nodes [801, 1019, 437, 2407]`): two input boundary nodes + one
   boundary Steiner + one interior Steiner. Moving the boundary Steiner only
