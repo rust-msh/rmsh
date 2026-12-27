@@ -47,11 +47,11 @@ pub(crate) struct RefineParams {
     /// Upper bound on Steiner points (refinement and optimization).
     pub max_steiner: usize,
     /// TetGen's default `insertpoint` (`rejflag = 3`, not `-Y`): a rejected
-    /// circumcentre that encroaches a boundary segment or facet splits that
-    /// feature and the tetrahedron is retried. Off by default: on the
-    /// tessellated-sphere corpus the shorter boundary edges raise the
-    /// radius-edge p95 without a Delaunay restore / smoothing pass, so the
-    /// guarded refinement without bisection measures better.
+    /// circumcentre that encroaches a boundary segment or facet is recorded,
+    /// and the feature is split after the pass (`repairencsegs`). On by
+    /// default; [`Mesher::tetrahedralize`] runs the bisected and the guarded
+    /// refinement and returns the better mesh, because the shorter boundary
+    /// edges still cost a little radius-edge p95 on the sphere corpus.
     pub bisect_boundary: bool,
     /// TetGen's `smooth_vertices` (Laplacian relocation of the generated
     /// vertices) before the sliver repair. It improves the dihedral angles
@@ -195,6 +195,8 @@ impl Mesher {
     }
 
     fn new(b: boundary::Boundary) -> Result<Self, String> {
+        // the first id a generated vertex may take
+        let next_node_id = b.node_ids.iter().copied().max().unwrap_or(0).saturating_add(1);
         let mut m = Mesher {
             cx: TetComplex::new(),
             node_ids: Vec::new(),
@@ -205,7 +207,8 @@ impl Mesher {
             facets: Vec::new(),
             singles: Vec::new(),
             patches: Vec::new(),
-            next_node_id: b.node_ids.iter().copied().max().unwrap_or(0).saturating_add(1),
+            next_node_id,
+            first_steiner_id: next_node_id,
             link_level: 1,
             flips: 0,
             flip_budget: 0,
@@ -213,10 +216,9 @@ impl Mesher {
             scale: 0.0,
             refining: false,
             bisect: false,
+            smooth: false,
             enc_segments: Vec::new(),
             enc_facets: Vec::new(),
-            first_steiner_id: b.node_ids.iter().copied().max().unwrap_or(0).saturating_add(1),
-            smooth: false,
         };
         m.stats.boundary_vertices = b.points.len();
         // A regular tetrahedron around the bounding ball: its vertices sit at

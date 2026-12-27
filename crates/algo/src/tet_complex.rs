@@ -157,8 +157,6 @@ pub(crate) struct Inserted {
 /// A validated insertion cavity (see [`TetComplex::plan_insertion`]).
 #[derive(Debug, Clone)]
 pub(crate) struct InsertPlan {
-    /// The tetrahedron containing the point (never pruned).
-    pub(crate) start: TetId,
     /// The cavity, in breadth-first order.
     pub(crate) cavity: Vec<TetId>,
 }
@@ -454,11 +452,6 @@ impl TetComplex {
     }
 
     // ── tetrahedra ──
-
-    #[inline]
-    pub(crate) fn tet(&self, t: TetId) -> &TetRec {
-        &self.tets[t as usize]
-    }
 
     #[inline]
     pub(crate) fn is_alive(&self, t: TetId) -> bool {
@@ -1126,7 +1119,7 @@ impl TetComplex {
         for &t in &cavity {
             self.marks[t as usize] = 0;
         }
-        Ok(InsertPlan { start, cavity })
+        Ok(InsertPlan { cavity })
     }
 
     /// Replace the planned cavity by the fan from the new vertex `p` (every
@@ -1157,11 +1150,6 @@ impl TetComplex {
             self.marks[t as usize] = epoch;
         }
         self.fan(p, kind, node_id, &plan.cavity, epoch)
-    }
-
-    /// The tetrahedra of a planned cavity, as used by [`TetComplex::commit_insertion`].
-    pub(crate) fn planned_cavity(plan: &InsertPlan) -> &[TetId] {
-        &plan.cavity
     }
 
     /// Insert a vertex over a caller-prescribed cavity (every tetrahedron
@@ -1221,74 +1209,6 @@ impl TetComplex {
             }
         }
         self.fan(p, kind, node_id, cavity, epoch)
-    }
-
-    /// Insert a vertex whose cavity must not contain any of the protected
-    /// edges (the segments of a boundary recovery): the Bowyer–Watson
-    /// cavity is pruned to the part that contains none of them — an
-    /// insertion never eats a constrained edge. The pruned cavity must
-    /// still contain the located tetrahedron and stay connected.
-    pub(crate) fn insert_avoiding_edges(
-        &mut self,
-        p: [f64; 3],
-        kind: VertexKind,
-        node_id: u64,
-        hint: Option<TetId>,
-        protect: &[[u32; 2]],
-    ) -> TetResult<Inserted> {
-        if protect.is_empty() {
-            return self.insert(p, kind, node_id, hint);
-        }
-        if self.has_position(p) {
-            return Err(TetError::Duplicate);
-        }
-        let plan = self.plan_insertion(p, hint)?;
-        let keep: Vec<TetId> = plan
-            .cavity
-            .iter()
-            .copied()
-            .filter(|&t| {
-                let v = self.vertices_of(t);
-                !protect.iter().any(|&[a, b]| v.contains(&a) && v.contains(&b))
-            })
-            .collect();
-        if keep.is_empty() || !keep.contains(&plan.start) {
-            return Err(TetError::Invalid);
-        }
-        // the kept part must be connected through interior faces
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.marks.fill(0);
-            self.epoch = 1;
-        }
-        let epoch = self.epoch;
-        let in_keep = |u: TetId| keep.contains(&u);
-        self.marks[keep[0] as usize] = epoch;
-        let mut queue = VecDeque::new();
-        queue.push_back(keep[0]);
-        let mut seen = 1usize;
-        while let Some(t) = queue.pop_front() {
-            for i in 0..4 {
-                let key = face_key(self.face(t, i));
-                if self.is_constrained(key) {
-                    continue;
-                }
-                if let Some(nb) = self.face_neighbor(t, i) {
-                    if in_keep(nb) && self.marks[nb as usize] != epoch {
-                        self.marks[nb as usize] = epoch;
-                        seen += 1;
-                        queue.push_back(nb);
-                    }
-                }
-            }
-        }
-        for &t in &keep {
-            self.marks[t as usize] = 0;
-        }
-        if seen != keep.len() {
-            return Err(TetError::Invalid);
-        }
-        self.insert_in_cavity(p, kind, node_id, &keep)
     }
 
     /// The acceptance rule of the module docs for cavity boundary `face`

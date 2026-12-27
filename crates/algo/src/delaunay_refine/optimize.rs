@@ -16,7 +16,10 @@ use std::collections::HashSet;
 
 use super::recover::{remove_edge_by_flips, remove_face_by_flips, FlipCtx, FLIP_ATTEMPT_BUDGET};
 use super::{Mesher, RefineParams};
-use crate::tet_complex::{cross, dihedral_cosines, dist, dot, face_key, sub, TetId, VertexKind};
+use crate::predicates::orient3d;
+use crate::tet_complex::{
+    circumcenter, cross, dihedral_cosines, dist, dot, face_key, max_dihedral_cos, sub, TetId, VertexKind,
+};
 
 /// Tetrahedra with a dihedral angle at least this large are flat
 /// (TetGen's sliver criterion: `max(165 - 5, 172)` degrees).
@@ -44,30 +47,20 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
         smooth_vertices(m);
     }
     let sliver_deg = params.max_dihedral_deg.max(SLIVER_ANGLE_DEG);
+    // TetGen's `flip_edge_to_improve` / `flip_face_to_improve`: a flip that
+    // strictly reduces the largest dihedral angle, first at link level one,
+    // then two and three, a level only retried when the one below made
+    // progress.
     for level in 1..=MAX_FLIP_LEVEL {
         m.link_level = level;
         loop {
-            let mut pending: Vec<TetId> = m
-                .cx
-                .alive_tets()
-                .filter(|&t| is_sliver(m, t, sliver_deg))
-                .collect();
+            let pending = pending_slivers(m, sliver_deg);
             if pending.is_empty() {
                 return Ok(());
             }
-            // the flattest tetrahedra first
-            pending.sort_by(|&x, &y| {
-                m.cx
-                    .quality(y)
-                    .max_dihedral_deg
-                    .total_cmp(&m.cx.quality(x).max_dihedral_deg)
-            });
             let mut progress = false;
             for t in pending {
-                if !m.cx.is_alive(t) || !is_sliver(m, t, sliver_deg) {
-                    continue;
-                }
-                if repair_sliver_by_flips(m, t, sliver_deg) {
+                if m.cx.is_alive(t) && is_sliver(m, t, sliver_deg) && repair_sliver_by_flips(m, t, sliver_deg) {
                     progress = true;
                 }
             }
@@ -77,47 +70,40 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
         }
     }
     // TetGen's `bSteiners` phase: perturb the slivers the flips cannot fix.
-        let mut failed: HashSet<TetId> = HashSet::new();
-        let mut rounds = 0usize;
-        loop {
-            rounds += 1;
-            let mut pending: Vec<TetId> = m
-                .cx
-                .alive_tets()
-                .filter(|&t| is_sliver(m, t, sliver_deg))
-                .collect();
-            if pending.is_empty() || rounds > 32 {
-                break;
+    let mut failed: HashSet<TetId> = HashSet::new();
+    for _ in 0..32 {
+        let pending = pending_slivers(m, sliver_deg);
+        if pending.is_empty() {
+            break;
+        }
+        let mut progress = false;
+        for t in pending {
+            if !m.cx.is_alive(t) || !is_sliver(m, t, sliver_deg) || failed.contains(&t) {
+                continue;
             }
-            pending.sort_by(|&x, &y| {
-                m.cx
-                    .quality(y)
-                    .max_dihedral_deg
-                    .total_cmp(&m.cx.quality(x).max_dihedral_deg)
-            });
-            let mut progress = false;
-            for t in pending {
-                if !m.cx.is_alive(t) || !is_sliver(m, t, sliver_deg) {
-                    continue;
-                }
-                if failed.contains(&t) {
-                    continue;
-                }
-                if repair_sliver_by_flips(m, t, sliver_deg) {
-                    progress = true;
-                    continue;
-                }
-                if perturb_sliver(m, t) || collapse_sliver(m, t) {
-                    progress = true;
-                    continue;
-                }
+            if repair_sliver_by_flips(m, t, sliver_deg) || perturb_sliver(m, t) || collapse_sliver(m, t) {
+                progress = true;
+            } else {
                 failed.insert(t);
             }
-            if !progress {
-                break;
-            }
         }
+        if !progress {
+            break;
+        }
+    }
     Ok(())
+}
+
+/// The slivers to repair, flattest (largest dihedral) first.
+fn pending_slivers(m: &Mesher, sliver_deg: f64) -> Vec<TetId> {
+    let mut pending: Vec<TetId> = m.cx.alive_tets().filter(|&t| is_sliver(m, t, sliver_deg)).collect();
+    pending.sort_by(|&x, &y| {
+        m.cx
+            .quality(y)
+            .max_dihedral_deg
+            .total_cmp(&m.cx.quality(x).max_dihedral_deg)
+    });
+    pending
 }
 
 /// TetGen's `repair_tet` with flips only: remove the sliver's worst edge,
@@ -189,7 +175,6 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
     if !m.cx.is_alive(t) {
         return false;
     }
-    let v = m.cx.vertices_of(t);
     let p = m.cx.points(t);
     let cosines = dihedral_cosines(p);
     let k = (0..6)
@@ -206,16 +191,8 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
     }
     let (r, s) = (others[0], others[1]);
     let (a, b) = (p[i0], p[i1]);
-    let sub = |x: [f64; 3], y: [f64; 3]| [x[0] - y[0], x[1] - y[1], x[2] - y[2]];
-    let cross = |x: [f64; 3], y: [f64; 3]| {
-        [
-            x[1] * y[2] - x[2] * y[1],
-            x[2] * y[0] - x[0] * y[2],
-            x[0] * y[1] - x[1] * y[0],
-        ]
-    };
     let unit = |x: [f64; 3]| -> Option<[f64; 3]> {
-        let l = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+        let l = dot(x, x).sqrt();
         (l > 0.0).then(|| [x[0] / l, x[1] / l, x[2] / l])
     };
     // the two face normals at the sliver edge
@@ -229,14 +206,14 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
     let Some(dir) = dir else {
         return false;
     };
-    let Some(c) = crate::tet_complex::circumcenter(p[0], p[1], p[2], p[3]) else {
+    let Some(c) = circumcenter(p[0], p[1], p[2], p[3]) else {
         return false;
     };
     let along = c[0] * dir[0] + c[1] * dir[1] + c[2] * dir[2];
     let start = [c[0] - along * dir[0], c[1] - along * dir[1], c[2] - along * dir[2]];
     // do not fight the mesh's own scale
     let shortest = (0..3)
-        .map(|i| crate::tet_complex::dist(p[EDGES[i].0], p[EDGES[i].1]))
+        .map(|i| dist(p[EDGES[i].0], p[EDGES[i].1]))
         .fold(f64::INFINITY, f64::min);
     if m.cx
         .nearest_vertex_distance(start)
@@ -253,7 +230,6 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
         return false;
     }
     m.stats.slivers_repaired += 1;
-    let _ = v;
     true
 }
 
@@ -276,7 +252,7 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
                 continue;
             }
             let fp = m.cx.face_points(face);
-            let tet = match crate::predicates::orient3d(fp[0], fp[1], fp[2], p) {
+            let tet = match orient3d(fp[0], fp[1], fp[2], p) {
                 Some(1) => [fp[0], fp[1], fp[2], p],
                 Some(-1) => [fp[0], fp[2], fp[1], p],
                 _ => {
@@ -284,7 +260,7 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
                     break 'scan;
                 }
             };
-            if crate::tet_complex::max_dihedral_cos(tet) <= cos_in + 1.0e-9 * cos_in.abs() {
+            if max_dihedral_cos(tet) <= cos_in + 1.0e-9 * cos_in.abs() {
                 better = false;
                 break 'scan;
             }
@@ -296,7 +272,7 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
     let id = m.next_node_id;
     let Ok(out) = m
         .cx
-        .commit_insertion(p, crate::tet_complex::VertexKind::Interior, id, &plan)
+        .commit_insertion(p, VertexKind::Interior, id, &plan)
     else {
         return false;
     };
@@ -325,10 +301,10 @@ fn move_vertex_to_improve(m: &mut Mesher, target: [f64; 3], cos_in: f64) -> bool
     let mut near: Vec<(f64, u32)> = Vec::new();
     for v in 0..m.cx.verts.len() {
         let vertex = m.cx.vertex(v as u32);
-        if vertex.kind != crate::tet_complex::VertexKind::Interior {
+        if vertex.kind != VertexKind::Interior {
             continue; // boundary nodes are input and never move
         }
-        let d = crate::tet_complex::dist(vertex.p, target);
+        let d = dist(vertex.p, target);
         near.push((d, v as u32));
     }
     near.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -345,8 +321,8 @@ fn move_vertex_to_improve(m: &mut Mesher, target: [f64; 3], cos_in: f64) -> bool
                     pts[k] = target;
                 }
             }
-            if crate::predicates::orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1)
-                || crate::tet_complex::max_dihedral_cos(pts) <= cos_in + 1.0e-9 * cos_in.abs()
+            if orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1)
+                || max_dihedral_cos(pts) <= cos_in + 1.0e-9 * cos_in.abs()
             {
                 ok = false;
                 break;
@@ -374,7 +350,7 @@ fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
     let mut best: Option<(f64, u32, u32)> = None;
     for &(i, j) in [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)].iter() {
         let (u, w) = (v[i], v[j]);
-        use crate::tet_complex::VertexKind::{Boundary, Interior};
+        use VertexKind::{Boundary, Interior};
         let (free, fixed) = match (m.cx.vertex(u).kind, m.cx.vertex(w).kind) {
             (Interior, Boundary) => (u, w),
             (Boundary, Interior) => (w, u),
@@ -384,7 +360,7 @@ fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
         if m.is_segment(free, fixed) {
             continue;
         }
-        let d = crate::tet_complex::dist(p[i], p[j]);
+        let d = dist(p[i], p[j]);
         if best.is_none_or(|(bd, _, _)| d < bd) {
             best = Some((d, free, fixed));
         }
@@ -392,9 +368,6 @@ fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
     let Some((_len, free, fixed)) = best else {
         return false;
     };
-    // the link of the edge must collapse: no constrained face at the edge
-    let key = face_key([free, fixed, 0]);
-    let _ = key;
     let cos_in = m.cx.quality(t).max_dihedral_deg.to_radians().cos();
     // the free vertex moves onto the fixed one: check its star first
     let star: Vec<TetId> = m.cx.star(free).collect();
@@ -412,8 +385,8 @@ fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
                 pts[k] = target;
             }
         }
-        if crate::predicates::orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1)
-            || crate::tet_complex::max_dihedral_cos(pts) < cos_in - 1.0e-9 * cos_in.abs()
+        if orient3d(pts[0], pts[1], pts[2], pts[3]) != Some(1)
+            || max_dihedral_cos(pts) < cos_in - 1.0e-9 * cos_in.abs()
         {
             return false;
         }

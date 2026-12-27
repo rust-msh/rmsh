@@ -30,11 +30,6 @@ pub(crate) struct Boundary {
     pub patches: Vec<Vec<usize>>,
 }
 
-/// The dihedral-angle limit below which two facets are merged (TetGen's
-/// `-p` default: 179.9 degrees). Expressed as the cosine of the angle
-/// between the two outward normals.
-const MERGE_COS_TOL: f64 = -0.999_996_735_245_541_7;
-
 impl Boundary {
     pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Self, String> {
         let polys = boundary_polygons(mesh);

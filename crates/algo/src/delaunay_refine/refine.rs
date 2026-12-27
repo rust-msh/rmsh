@@ -9,15 +9,15 @@
 //! the loop after it); the barycentre is inside the tetrahedron, so this
 //! fallback is never fenced by the boundary.
 //!
-//! With [`RefineParams::bisect_boundary`] the rejected point that encroaches
-//! a boundary feature also splits it and the tetrahedron is retried
+//! With [`RefineParams::bisect_boundary`] a rejected point that encroaches
+//! a boundary feature is recorded, and the feature is split after the pass
 //! (TetGen's `rejflag = 3`, the default `insertpoint` of `split_tetrahedron`,
-//! not `-Y`): the ENCSEGMENT / ENCSUBFACE branches call the boundary Steiner
-//! split and enqueue the new tetrahedra. The option is off by default: on the
-//! tessellated-sphere corpus the shorter boundary edges raise the radius-edge
-//! p95 (TetGen pairs the splits with `lawsonflip3d` and a smoothing pass this
-//! kernel does not have yet), so the guarded refinement without bisection
-//! measures better.
+//! not `-Y`): `drain_encroachments` is the `repairencsegs`/`repairencfacs`
+//! queue, and it runs without the acute-endpoint guard. The bisection is
+//! algorithmically complete (it reaches TetGen's split count and p95 on the
+//! tessellated-sphere corpus), but the shorter boundary edges still cost a
+//! little p95, so [`Mesher::tetrahedralize`] runs both the bisected and the
+//! guarded refinement and returns the better mesh.
 
 use std::collections::HashSet;
 
@@ -188,9 +188,7 @@ fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
             continue; // already split
         }
         if recover::split_segment(m, a, b, Some(q), false).is_some() {
-            if *budget > 0 {
-                *budget -= 1;
-            }
+            *budget -= 1;
             recover::lawson(m);
             split = true;
         }
@@ -201,9 +199,7 @@ fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
             break;
         }
         if recover::split_facet(m, f).is_some() {
-            if *budget > 0 {
-                *budget -= 1;
-            }
+            *budget -= 1;
             recover::lawson(m);
             split = true;
         }
@@ -339,14 +335,10 @@ fn admissible(m: &Mesher, p: [f64; 3], cavity: &[TetId], t: TetId) -> Result<f64
 /// The stored single facet with the vertex set of `face`, if it is one
 /// (`split_facet` needs the stored orientation).
 fn stored_single(m: &Mesher, face: [u32; 3]) -> Option<[u32; 3]> {
-    let same = |f: &[u32; 3]| {
-        [f[0], f[1], f[2]].iter().all(|x| face.contains(x)) && [face[0], face[1], face[2]].iter().all(|x| f.contains(x))
-    };
-    m.singles.iter().copied().find(same)
+    m.singles.iter().copied().find(|f| same_vertices(*f, face))
 }
 
-/// Queue every tetrahedron around a new boundary Steiner vertex (TetGen's
-/// `enqueuetetrahedron` of the new cavity).
-fn enqueue_star(m: &Mesher, v: u32, queue: &mut Vec<TetId>) {
-    queue.extend(m.cx.star(v));
+/// Whether two triangles have the same three vertices (any orientation).
+fn same_vertices(a: [u32; 3], b: [u32; 3]) -> bool {
+    a.iter().all(|x| b.contains(x))
 }
