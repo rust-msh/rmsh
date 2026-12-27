@@ -155,7 +155,7 @@ fn check_closed_shell(mesh: &Mesh) -> Result<(), String> {
 }
 
 /// The sum of the absolute signed tetra volumes.
-pub(crate) fn mesh_volume(mesh: &Mesh) -> f64 {
+fn mesh_volume(mesh: &Mesh) -> f64 {
     let mut sum = 0.0_f64;
     for elem in &mesh.elements {
         if elem.etype != ElementType::Tetrahedron4 || elem.node_ids.len() != 4 {
@@ -182,34 +182,6 @@ pub(crate) fn mesh_volume(mesh: &Mesh) -> f64 {
         sum += (d[0] * cross[0] + d[1] * cross[1] + d[2] * cross[2]).abs() / 6.0;
     }
     sum
-}
-
-/// The enclosed volume of a closed triangle shell, by the divergence theorem.
-///
-/// Used to reject a volume mesh that fills a hole (a genus-1 shell): the
-/// centroid-star seed has no notion of an inner boundary loop, so its volume
-/// can be far below the shell's.
-pub(crate) fn surface_volume(surface: &Mesh) -> f64 {
-    let mut sum = 0.0_f64;
-    for elem in &surface.elements {
-        if elem.etype != ElementType::Triangle3 || elem.node_ids.len() != 3 {
-            continue;
-        }
-        let p = |id: &u64| -> [f64; 3] {
-            let n = &surface.nodes[id];
-            [n.position.x, n.position.y, n.position.z]
-        };
-        let a = p(&elem.node_ids[0]);
-        let b = p(&elem.node_ids[1]);
-        let c = p(&elem.node_ids[2]);
-        let cross = [
-            b[1] * c[2] - b[2] * c[1],
-            b[2] * c[0] - b[0] * c[2],
-            b[0] * c[1] - b[1] * c[0],
-        ];
-        sum += (a[0] * cross[0] + a[1] * cross[1] + a[2] * cross[2]) / 6.0;
-    }
-    sum.abs()
 }
 
 /// Collect the tetrahedral elements of a volume mesh (the FEA-facing slice).

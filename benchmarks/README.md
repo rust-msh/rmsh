@@ -382,27 +382,23 @@ the same closed shell.
 | netgen | 81.9 | 593 | 11.57° | 1.421 | 0 | 0.32% |
 | mmg | 728.6 | 5886 | 17.20° | 1.115 | 0 | 0.28% |
 
-- **The through-hole is preserved.** The volume gate compares each
-  candidate's volume with the shell's enclosed volume and rejects a mesh that
-  fills the hole; the bracket's rmsh volume error is 0.32% (the polygon hole
-  vs the exact circle), matching TetGen (0.32%) and MMG (0.28%).
+- **The through-hole is preserved.** The constrained-Delaunay candidate
+  passes the hard gate (min_dih 6.08°, p95 1.887, 0 slivers) while the
+  centroid-star seed fails it (p95 9.47); the gate selects the candidate, and
+  the volume error is 0.32% (the polygon hole vs the exact circle), matching
+  TetGen (0.32%) and MMG (0.28%).
 - **Boundary smoothing removed the slivers and halved p95**: the 2×2 boundary
   with 10 Laplacian rounds on the exact B-rep gives 0 slivers and p95 1.887
   (from 16.7% / 6.836 with the coarse boundary, and 3.699 without smoothing).
   The raw Delaunay still fills the hole (19.8%) because it bypasses the gate.
-- **Finer boundaries without smoothing are not a free win**: a 3×3 boundary
-  lowers p95 to 2.88 but reintroduces slivers (0.44%, min_dih 0.79°) and 5×
-  the tets; a 2×3 boundary carves cleanly (10.7°, 0 slivers) but the
-  refinement then explodes to 3704 tets and min_dih 0.97°. The smoothed 2×2
-  boundary is the effective choice.
 - The remaining bracket gap is p95: rmsh's 1.887 is close to TetGen (1.919);
   gmsh (1.215), Netgen (1.292) and MMG (1.115) are still better. The worst
   radius-edge tets are **all boundary nodes** (4/4 Boundary), so the p95 is
   boundary-limited; the smoothing is the effective lever.
 - **The bracket is a fixed-h case**: its angular count is clamped at 16, and
   the TetGen-style candidate's refinement is boundary-driven (it ignores
-  `MeshParams::element_size`), so `--size 0.1` produces the same 288 tets /
-  p95 3.699 as h=0.2. The bracket is not a scaling case; the scaling study
+  `MeshParams::element_size`), so `--size 0.1` produces the same 1387 tets /
+  p95 1.887 as h=0.2. The bracket is not a scaling case; the scaling study
   uses the cases whose boundary is generated from the target size.
 - MMG works on the bracket (its gated rmsh input preserves the hole).
 
@@ -442,10 +438,9 @@ to 1980 faces; the plate's triangle count grows ~6×.
   facet plane only improves it to ~1.86°, so the fix needs a topology change
   (collapse/remove the boundary Steiner) or a gate-policy decision, not just
   `smooth_vertices`.
-- **HXT raw** used to fail at h=0.2 on a zero-volume tetrahedron in the raw
-  Delaunay base. The mesher now falls back to the unoptimized base when the
-  optimizer rejects it, so the row is valid (2042 tets, p95 10.1) instead of
-  an error; the underlying raw-Delaunay degeneracy remains.
+- **HXT raw** fails at h=0.2 with a degenerate zero-volume tetrahedron
+  (`nodes [1027, 992, 1026, 1028]`); the gated HXT path still returns a valid
+  mesh (13448 tets, 13.2 s). This is a separate HXT-raw bug to file.
 - **TetGen** scales sub-linearly (2.9× time for 4.95× tets) and keeps p95
   1.196, but its min_dih drops to 1.59° (0.17% slivers).
 - **gmsh** stays clean (p95 1.023, min_dih 13.09°) and its net meshing is
@@ -498,11 +493,12 @@ to 1980 faces; the plate's triangle count grows ~6×.
   mesh** (11% before the 0.5× calibration); 1e-16 on the cube cases; 0.32%
   on the bracket (the polygon hole).
 
-**Correctness first: the genus-1 through-hole is now preserved.** The volume
-gate compares the candidate and legacy volumes with the shell's enclosed
-volume and rejects a mesh that fills the hole. The bracket's volume error is
-0.37% (matching TetGen and MMG); the remaining bracket problem is quality
-(p95 3.70, 0 slivers after the boundary refinement), not correctness.
+**Correctness first: the genus-1 through-hole is preserved.** The
+constrained-Delaunay candidate passes the hard gate (min_dih 6.08°, p95
+1.887, 0 slivers) while the centroid-star seed fails it (p95 9.47), so the
+gate selects the candidate. The bracket's volume error is 0.32% (matching
+TetGen and MMG); the remaining bracket problem is quality (p95 1.887), not
+correctness.
 
 ### What this means
 
@@ -533,10 +529,10 @@ volume and rejects a mesh that fills the hole. The bracket's volume error is
 6. **The scaling problem is specific to the curved boundary.** On the
    boundary-matched polyhedral `cube_h`, rmsh scales linearly and stably
    (174→883 tets, 7.3→37.6 ms, p95 1.121→1.097, min_dih 7.74→7.00°). On
-   `sphere_cube` at h=0.2 the candidate is selected by the p95 fallback
-   (p95 1.192, 13448 tets) but costs 7.3 s and carries a single 1.748°
-   boundary sliver. The next blocker is the candidate's min-dihedral behaviour
-   on the dense curved boundary, not the h=0.4 timing.
+   `sphere_cube` at h=0.2 the candidate fails the hard gate (min_dih 1.748°)
+   and the gate keeps the legacy mesh (p95 9.624) while still paying for the
+   candidate (7.3 s). The next blocker is the candidate's min-dihedral
+   behaviour on the dense curved boundary, not the h=0.4 timing.
 
 ### Follow-ups
 
@@ -549,9 +545,8 @@ volume and rejects a mesh that fills the hole. The bracket's volume error is
   boundary Steiner + one interior Steiner. Moving the boundary Steiner only
   reaches ~1.86°, so the fix needs a boundary-Steiner collapse/removal (or a
   documented gate policy that accepts byte-level boundary slivers).
-- **Remove the HXT-raw degenerate tetrahedron** at h=0.2 (zero-volume tet
-  `[1027, 992, 1026, 1028]`): the raw HXT now falls back to the base, but the
-  raw Delaunay that produces the degenerate tet should be fixed upstream.
+- **Fix the HXT-raw degenerate tetrahedron** at h=0.2 (zero-volume tet
+  `[1027, 992, 1026, 1028]`).
 - Profile the TetGen-style candidate on sphere_cube (refinement queue,
   `lawsonflip3d`, `smooth_vertices`) to close the 18× per-element gap.
 - Add h=0.1 scaling points (sphere_cube, plate) once the h=0.2 candidate is

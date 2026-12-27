@@ -162,20 +162,6 @@ impl Mesher {
             let mut m = Mesher::new(boundary)?;
             recover::recover_boundary(&mut m)?;
             recover::carve(&mut m)?;
-            if std::env::var_os("RMSH_DEBUG_SLIVER").is_some() {
-                if let Ok(carved) = m.to_mesh() {
-                    let s = crate::corpus::tet_quality_stats(&carved);
-                    let volume = crate::volume::mesh_volume(&carved);
-                    eprintln!(
-                        "after carve: tets {} min_dih {:.3} p95 {:.3} sliver {:.4} volume {:.6}",
-                        s.tet_count,
-                        s.min_dihedral_deg,
-                        s.p95_radius_edge,
-                        s.sliver_fraction,
-                        volume
-                    );
-                }
-            }
             let mut p = params.clone();
             p.bisect_boundary = bisect;
             // the guarded candidate skips smoothing (it costs p95); the
@@ -184,92 +170,6 @@ impl Mesher {
             refine::refine(&mut m, &p)?;
             optimize::optimize(&mut m, &p)?;
             let mesh = m.to_mesh()?;
-            if std::env::var_os("RMSH_DEBUG_SLIVER").is_some() {
-                let pos = |id: u64| {
-                    let n = mesh.nodes.get(&id).expect("tet node exists");
-                    [n.position.x, n.position.y, n.position.z]
-                };
-                let mut worst: Option<(f64, Vec<u64>)> = None;
-                for elem in &mesh.elements {
-                    if elem.etype != ElementType::Tetrahedron4
-                        || elem.node_ids.len() != 4
-                    {
-                        continue;
-                    }
-                    let ids = &elem.node_ids;
-                    let d = crate::mesh_optimize::min_dihedral_deg_tet(
-                        pos(ids[0]),
-                        pos(ids[1]),
-                        pos(ids[2]),
-                        pos(ids[3]),
-                    );
-                    if worst.as_ref().is_none_or(|(w, _)| d < *w) {
-                        worst = Some((d, ids.clone()));
-                    }
-                }
-                if let Some((d, ids)) = worst {
-                    let steiner: Vec<bool> = ids
-                        .iter()
-                        .map(|id| *id >= m.first_steiner_id)
-                        .collect();
-                    let kinds: Vec<String> = ids
-                        .iter()
-                        .map(|id| {
-                            m.node_ids
-                                .iter()
-                                .position(|x| x == id)
-                                .map_or_else(
-                                    || "?".to_string(),
-                                    |v| format!("{:?}", m.cx.vertex(v as u32).kind),
-                                )
-                        })
-                        .collect();
-                    let coords: Vec<String> = ids
-                        .iter()
-                        .map(|id| {
-                            let p = pos(*id);
-                            format!("({:.3},{:.3},{:.3})", p[0], p[1], p[2])
-                        })
-                        .collect();
-                    eprintln!(
-                        "sliver: min_dih {d:.3}° nodes {ids:?} steiner {steiner:?} \
-                         kinds {kinds:?} coords {coords:?}"
-                    );
-                }
-                let mut worst_ratio: Option<(f64, Vec<u64>)> = None;
-                for elem in &mesh.elements {
-                    if elem.etype != ElementType::Tetrahedron4
-                        || elem.node_ids.len() != 4
-                    {
-                        continue;
-                    }
-                    let ids = &elem.node_ids;
-                    let r = crate::corpus::tet_radius_edge_ratio(
-                        pos(ids[0]),
-                        pos(ids[1]),
-                        pos(ids[2]),
-                        pos(ids[3]),
-                    );
-                    if worst_ratio.as_ref().is_none_or(|(w, _)| r > *w) {
-                        worst_ratio = Some((r, ids.clone()));
-                    }
-                }
-                if let Some((r, ids)) = worst_ratio {
-                    let kinds: Vec<String> = ids
-                        .iter()
-                        .map(|id| {
-                            m.node_ids
-                                .iter()
-                                .position(|x| x == id)
-                                .map_or_else(
-                                    || "?".to_string(),
-                                    |v| format!("{:?}", m.cx.vertex(v as u32).kind),
-                                )
-                        })
-                        .collect();
-                    eprintln!("worst ratio: {r:.3} nodes {ids:?} kinds {kinds:?}");
-                }
-            }
             m.stats.tetrahedra = mesh.elements.len();
             Ok((mesh, m.stats.clone()))
         };

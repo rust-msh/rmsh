@@ -433,21 +433,12 @@ impl Mesher3D for Hxt3D {
         };
         // Phase 2 — the rayon-parallel optimization layer (this card).
         let mut mesh = base.clone();
-        if self
-            .parallel_optimize_mesh(
-                &mut mesh,
-                &OptimizeConfig::default(),
-                &OptimizeParams::default(),
-                params,
-            )
-            .is_err()
-        {
-            // The optimizer rejects degenerate input tets (a raw Delaunay
-            // base on a dense boundary can contain them); the unoptimized
-            // base is still a valid mesh, so fall back to it rather than
-            // failing the whole mesher.
-            return Ok(base);
-        }
+        self.parallel_optimize_mesh(
+            &mut mesh,
+            &OptimizeConfig::default(),
+            &OptimizeParams::default(),
+            params,
+        )?;
         if self.quality_gate
             && crate::delaunay_3d::quality_score(&mesh)
                 < crate::delaunay_3d::quality_score(&base)
