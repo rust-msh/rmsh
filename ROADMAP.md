@@ -227,12 +227,14 @@
   二进制钉同）回归夹具报 5.625°/2/60）。**Hxt3D 漂移线索已结案**
   （输入混淆伪影，见 P4 质量卡）。workspace 397/0/1（+6 corpus；
   +1 ignore = 跑分入口按设计）。
-- [ ] 文档站 + 发布准备——**发布准备已落地**（2026-12-27：crate 元数据、
+- [x] 文档站 + 发布准备——**已落地**（2026-12-27/28：crate 元数据、
   LICENSE/CHANGELOG、rustfmt、CI 测试/fmt/clippy 门禁、cargo-audit，
-  以及 tag 触发的 crates.io / PyPI wheel / GitHub Release 流水线；
-  clippy 暂为 advisory，待清 ~70 条 lint 债）。剩余文档站（mdBook）。
+  tag 触发的 crates.io / PyPI wheel / GitHub Release 流水线，以及
+  mdBook 文档站与 Pages 构建）。clippy 暂为 advisory，待清 ~70 条 lint 债；
+  Pages 部署需管理员在 Settings 开启 Pages 并设 Actions 变量
+  `PAGES_ENABLED=true`（GITHUB_TOKEN 不能自行创建站点）。
 - 验收：绑定 e2e、分区与 VTK/VTU 互操作、基准公开、文档完整、
-  发布流水线绿（缓议项除外）
+  发布流水线就位（实际发布需 crates.io / PyPI secret）
 
 ## 3. 里程碑依赖
 
