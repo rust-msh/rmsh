@@ -361,9 +361,19 @@ fn bracket_surface(size: f64) -> Mesh {
     let n = ((2.0 * PI * R / size).round() as usize)
         .max(16)
         .next_multiple_of(8);
+    // Radial rings between the hole and the square boundary, and z layers
+    // through the part: both keep the boundary triangles small enough that
+    // the volume mesher is not anchored to long edges.
+    let radial = 2usize;
+    let layers = 2usize;
     let mut mesh = Mesh::new();
-    let mut base_ids = Vec::with_capacity(n);
-    for i in 0..n {
+    let mut ids: std::collections::BTreeMap<(usize, usize, usize), u64> =
+        std::collections::BTreeMap::new();
+    let mut next = 1u64;
+    let mut node = |mesh: &mut Mesh, i: usize, k: usize, l: usize| -> u64 {
+        if let Some(&id) = ids.get(&(i, k, l)) {
+            return id;
+        }
         let theta = 2.0 * PI * i as f64 / n as f64;
         let (s, c) = theta.sin_cos();
         let hx = 0.5 + R * c;
@@ -371,13 +381,16 @@ fn bracket_surface(size: f64) -> Mesh {
         let scale = 0.5 / c.abs().max(s.abs());
         let ox = 0.5 + scale * c;
         let oy = 0.5 + scale * s;
-        let base = (4 * i + 1) as u64;
-        mesh.add_node(Node::new(base, hx, hy, 0.0));
-        mesh.add_node(Node::new(base + 1, hx, hy, 1.0));
-        mesh.add_node(Node::new(base + 2, ox, oy, 0.0));
-        mesh.add_node(Node::new(base + 3, ox, oy, 1.0));
-        base_ids.push(base);
-    }
+        let t = k as f64 / radial as f64;
+        let x = hx + (ox - hx) * t;
+        let y = hy + (oy - hy) * t;
+        let z = l as f64 / layers as f64;
+        let id = next;
+        next += 1;
+        mesh.add_node(Node::new(id, x, y, z));
+        ids.insert((i, k, l), id);
+        id
+    };
     let mut eid = 1u64;
     let mut tri = |mesh: &mut Mesh, a: u64, b: u64, c: u64| {
         mesh.add_element(Element::new(
@@ -389,30 +402,46 @@ fn bracket_surface(size: f64) -> Mesh {
     };
     for i in 0..n {
         let j = (i + 1) % n;
-        let (bh_i, th_i, bo_i, to_i) = (
-            base_ids[i],
-            base_ids[i] + 1,
-            base_ids[i] + 2,
-            base_ids[i] + 3,
-        );
-        let (bh_j, th_j, bo_j, to_j) = (
-            base_ids[j],
-            base_ids[j] + 1,
-            base_ids[j] + 2,
-            base_ids[j] + 3,
-        );
-        // top annulus (z=1, outward +z)
-        tri(&mut mesh, th_i, to_i, to_j);
-        tri(&mut mesh, th_i, to_j, th_j);
-        // bottom annulus (z=0, outward -z)
-        tri(&mut mesh, bh_i, bh_j, bo_j);
-        tri(&mut mesh, bh_i, bo_j, bo_i);
-        // side strip (outer ring)
-        tri(&mut mesh, bo_i, bo_j, to_j);
-        tri(&mut mesh, bo_i, to_j, to_i);
-        // cylindrical wall (outward normal points into the hole)
-        tri(&mut mesh, bh_i, th_i, th_j);
-        tri(&mut mesh, bh_i, th_j, bh_j);
+        for k in 0..radial {
+            // top annulus (z=1, outward +z)
+            let (a, b, c, d) = (
+                node(&mut mesh, i, k, layers),
+                node(&mut mesh, i, k + 1, layers),
+                node(&mut mesh, j, k + 1, layers),
+                node(&mut mesh, j, k, layers),
+            );
+            tri(&mut mesh, a, b, c);
+            tri(&mut mesh, a, c, d);
+            // bottom annulus (z=0, outward -z)
+            let (a, b, c, d) = (
+                node(&mut mesh, i, k, 0),
+                node(&mut mesh, j, k, 0),
+                node(&mut mesh, j, k + 1, 0),
+                node(&mut mesh, i, k + 1, 0),
+            );
+            tri(&mut mesh, a, b, c);
+            tri(&mut mesh, a, c, d);
+        }
+        for l in 0..layers {
+            // side strip (outer ring)
+            let (a, b, c, d) = (
+                node(&mut mesh, i, radial, l),
+                node(&mut mesh, j, radial, l),
+                node(&mut mesh, j, radial, l + 1),
+                node(&mut mesh, i, radial, l + 1),
+            );
+            tri(&mut mesh, a, b, c);
+            tri(&mut mesh, a, c, d);
+            // cylindrical wall (outward normal points into the hole)
+            let (a, b, c, d) = (
+                node(&mut mesh, i, 0, l),
+                node(&mut mesh, i, 0, l + 1),
+                node(&mut mesh, j, 0, l + 1),
+                node(&mut mesh, j, 0, l),
+            );
+            tri(&mut mesh, a, b, c);
+            tri(&mut mesh, a, c, d);
+        }
     }
     mesh
 }

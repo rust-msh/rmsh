@@ -364,33 +364,33 @@ The fair polyhedral comparison: the boundary is remeshed at the target size
 
 A unit box minus a radius-0.2 through-hole along +z: a genus-1 part with six
 planar box faces and a cylindrical wall. Target size 0.2; the boundary is
-built procedurally (64 nodes / 128 faces: an annulus on the top and bottom
-faces, the four sides, and the cylindrical wall). gmsh gets the OpenCASCADE
-`BooleanDifference(Box, Cylinder)`; TetGen / Netgen / MMG get the same closed
-shell.
+built procedurally (128 nodes / 256 faces: a 2-ring annulus on the top and
+bottom faces, 2 z layers on the four sides and the cylindrical wall). gmsh
+gets the OpenCASCADE `BooleanDifference(Box, Cylinder)`; TetGen / Netgen /
+MMG get the same closed shell.
 
 | tool | ms | tets | min_dih | p95 RE | sliver | volume error |
 |---|---:|---:|---:|---:|---:|---:|
-| rmsh-delaunay-3d (gate) | 327 | 96 | 4.05° | 6.836 | 16.7% | **0.37%** |
-| rmsh-delaunay-3d-raw | 286 | 235 | 0.18° | 1332 | 8.1% | 19.0% |
-| gmsh | 132.9 (net 26.8) | 736 | 13.19° | 1.215 | 0 | 1.48% |
-| gmsh-frontal | 133.3 (net 27.2) | 947 | 14.67° | 1.259 | 0 | 1.48% |
-| gmsh-hxt | 107.1 (net 0.9) | 729 | 17.20° | 1.231 | 0 | 1.48% |
-| tetgen | 81.5 (net 52.3) | 2164 | 2.15° | 1.222 | 0 | 0.37% |
-| netgen | 82.1 | 544 | 15.25° | 1.297 | 0 | 1.73% |
-| mmg | 560 | 2663 | 17.84° | 1.301 | 0 | 0.32% |
+| rmsh-delaunay-3d (gate) | 126.0 | 288 | 7.19° | 3.699 | **0** | **0.37%** |
+| rmsh-delaunay-3d-raw | 3.6 | 311 | 0.21° | 35435 | 5.1% | 19.0% |
+| gmsh | 107.8 (net 2.8) | 736 | 13.19° | 1.215 | 0 | 1.48% |
+| gmsh-frontal | 131.2 (net 26.2) | 947 | 14.67° | 1.259 | 0 | 1.48% |
+| gmsh-hxt | 105.5 (net 0.5) | 729 | 17.20° | 1.231 | 0 | 1.48% |
+| tetgen | 30.7 (net 1.4) | 2116 | 2.64° | 1.206 | 0 | 0.37% |
+| netgen | 80.8 | 535 | 18.71° | 1.292 | 0 | 1.76% |
+| mmg | 632.8 | 3201 | 20.45° | 1.192 | 0 | 0.31% |
 
-- **The through-hole is now preserved.** The volume gate compares each
+- **The through-hole is preserved.** The volume gate compares each
   candidate's volume with the shell's enclosed volume and rejects a mesh that
   fills the hole; the bracket's rmsh volume error is 0.37% (the polygon hole
-  vs the exact circle), matching TetGen (0.37%) and MMG (0.32%).
-- The raw Delaunay still fills the hole (19.0%) because it bypasses the gate;
-  the product path is correct.
-- The remaining bracket problem is **quality**: the gate mesh has p95 6.84
-  and 16.7% slivers (the boundary-anchored slivers the optimizer cannot
-  move). gmsh (1.215), TetGen (1.222), Netgen (1.297) and MMG (1.301) are all
-  better on this part.
-- MMG now works on the bracket (its gated rmsh input preserves the hole).
+  vs the exact circle), matching TetGen (0.37%) and MMG (0.31%).
+- **The boundary refinement removed the slivers**: with a 2-ring annulus and
+  2 z layers, the gate mesh has 0 slivers and p95 3.699 (down from 16.7% /
+  6.836 with the coarse boundary). The raw Delaunay still fills the hole
+  (19.0%) because it bypasses the gate.
+- The remaining bracket gap is p95: gmsh (1.215), TetGen (1.206), Netgen
+  (1.292) and MMG (1.192) are still better; rmsh's 3.699 is the next target.
+- MMG works on the bracket (its gated rmsh input preserves the hole).
 
 ### Scaling (h = 0.4/0.5 → 0.2)
 
@@ -486,7 +486,7 @@ to 1980 faces; the plate's triangle count grows ~6×.
 gate compares the candidate and legacy volumes with the shell's enclosed
 volume and rejects a mesh that fills the hole. The bracket's volume error is
 0.37% (matching TetGen and MMG); the remaining bracket problem is quality
-(p95 6.84, 16.7% slivers), not correctness.
+(p95 3.70, 0 slivers after the boundary refinement), not correctness.
 
 ### What this means
 
@@ -525,9 +525,9 @@ volume and rejects a mesh that fills the hole. The bracket's volume error is
 ### Follow-ups
 
 - **Improve the bracket's quality**: the genus-1 hole is now preserved
-  (0.37% volume error), but the gate mesh has p95 6.84 / 16.7% slivers. The
-  slivers are boundary-anchored (the flat box faces are still coarse), so the
-  next step is a finer bracket boundary or a boundary-anchored sliver repair.
+  (0.37% volume error) and 0 slivers after the boundary refinement; the p95 is
+  3.70, still behind the peers (1.2). The next step is a finer boundary or a
+  p95-focused optimization.
 - **Fix the 1.748° boundary sliver at h=0.2** (sphere_cube, 1980-face
   boundary, `nodes [801, 1019, 437, 2407]`): two input boundary nodes + one
   boundary Steiner + one interior Steiner. Moving the boundary Steiner only
