@@ -41,7 +41,7 @@ pub(crate) fn edge_removal_pass(
         let quality = affected_quality(tm, &old, metric)?;
         best_replacement(tm, &link, u, v, metric, quality)
     };
-    let (removals, tets_added) = replace_sweeps(tm, incidence, metric, tet_edges, plan);
+    let (removals, tets_added) = replace_sweeps(tm, incidence, tet_edges, plan);
     EdgeRemovals {
         removals,
         // (a ring of at least four never shrinks)
@@ -183,7 +183,7 @@ mod tests {
             let side = (std::f64::consts::PI / n as f64).cos();
             let mut tm = ring(n, 0.95 * side, 1.0);
             let (angle, volume) = (tm_min_dihedral(&tm), total_volume(&tm));
-            let incidence = &mut Incidence::new(&tm);
+            let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
             let done = edge_removal_pass(&mut tm, incidence, QualityMetric::MinAngle);
             assert!(done.removals >= 1, "ring of {n}");
             assert_eq!(tm.tets.len(), n + done.tets_added);
@@ -198,14 +198,14 @@ mod tests {
         // nothing to gain around a central edge; a ring of eight is too long
         for (n, off) in [(5, 0.0), (6, 0.0), (8, 0.87)] {
             let mut tm = ring(n, off, 1.0);
-            let incidence = &mut Incidence::new(&tm);
+            let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
             let done = edge_removal_pass(&mut tm, incidence, QualityMetric::MinAngle);
             assert_eq!(done, EdgeRemovals::default(), "ring of {n}");
         }
         // without one of its tetrahedra the edge is on the boundary
         let mut tm = ring(6, 0.8, 1.0);
         tm.tets.pop();
-        let incidence = &mut Incidence::new(&tm);
+        let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
         let done = edge_removal_pass(&mut tm, incidence, QualityMetric::MinAngle);
         assert_eq!(done, EdgeRemovals::default());
     }

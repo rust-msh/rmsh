@@ -599,7 +599,7 @@ impl MeshQualityOptimizer {
             rounds,
             min_size,
             |tm, incidence, free| {
-                relocate_until_stable(tm, incidence, metric, |tm, state| {
+                relocate_until_stable(tm, incidence, |tm, state| {
                     relocate_pass(tm, free, metric, state)
                 })
             },
@@ -622,19 +622,19 @@ pub(crate) fn optimize_rounds(
 ) -> Result<OptimizeStats, MeshAlgoError> {
     let mut stats = OptimizeStats::default();
     normalize_orientations(tm)?;
-    let incidence = &mut Incidence::new(tm);
+    let incidence = &mut Incidence::new(tm, config.metric);
 
     let metric = config.metric;
     let floor_deg = (config.threshold * 0.1).clamp(0.5, 5.0);
     let collapse_threshold = if config.collapse_threshold > 0.0 {
         config.collapse_threshold
-    } else if min_size > 0.0 {
+    } else if min_size > 0.0 || !config.edge_collapse {
         min_size
     } else {
         0.5 * mean_edge_length(tm, incidence)
     };
 
-    let mut worst = mesh_worst_quality_tuple(tm, metric);
+    let mut worst = incidence.worst_quality();
     for round in 1..=rounds as usize {
         stats.rounds = round;
         let before = stats;
@@ -658,10 +658,12 @@ pub(crate) fn optimize_rounds(
         }
         if config.laplacian_smooth {
             let free = free_nodes(incidence, params.move_boundary_nodes);
+            let before = tm.nodes.clone();
             stats.relocations_accepted += relocate(tm, incidence, &free);
+            incidence.nodes_moved(tm, &before);
         }
 
-        let now = mesh_worst_quality_tuple(tm, metric);
+        let now = incidence.worst_quality();
         let stalled =
             now.0 - worst.0 < params.tolerance && now.1 - worst.1 < params.tolerance * 1e-3;
         worst = now;
@@ -677,10 +679,9 @@ pub(crate) fn optimize_rounds(
 pub(crate) fn relocate_until_stable(
     tm: &mut TetMesh,
     incidence: &Incidence,
-    metric: QualityMetric,
     mut sweep: impl FnMut(&mut TetMesh, &mut Relocation) -> usize,
 ) -> usize {
-    let mut state = Relocation::new(tm, incidence, metric);
+    let mut state = Relocation::new(tm, incidence);
     let mut total = 0;
     for _ in 0..8 {
         let moved = sweep(tm, &mut state);
@@ -777,15 +778,6 @@ fn tet_edges([a, b, c, d]: [u32; 4]) -> [[u32; 2]; 6] {
     [[a, b], [a, c], [a, d], [b, c], [b, d], [c, d]].map(|[a, b]| [a.min(b), a.max(b)])
 }
 
-/// Whether a tetrahedron is worth changing the connectivity for: it has an angle
-/// below [`FLIP_ANGLE_DEG`] or a radius-edge ratio above [`FLIP_RATIO`] (Gmsh has
-/// an `OptimizeThreshold` too), or the metric is not the angle.
-fn is_poor(tm: &TetMesh, tet: &Tet, metric: QualityMetric) -> bool {
-    metric != QualityMetric::MinAngle
-        || worst_angle_and_ratio(std::iter::once(tm.points(tet.nodes)))
-            .is_none_or(|(angle, ratio)| angle < FLIP_ANGLE_DEG || -ratio > FLIP_RATIO)
-}
-
 /// Replace the tetrahedra around edges (`K` = 2) or on both sides of faces
 /// (`K` = 3), in up to eight sweeps. `parts` lists the edges or faces of a
 /// tetrahedron; those of the poor ones are tried in ascending order. `plan`
@@ -800,7 +792,6 @@ fn is_poor(tm: &TetMesh, tet: &Tet, metric: QualityMetric) -> bool {
 fn replace_sweeps<const K: usize, const N: usize>(
     tm: &mut TetMesh,
     incidence: &mut Incidence,
-    metric: QualityMetric,
     parts: impl Fn([u32; 4]) -> [[u32; K]; N] + Sync,
     plan: impl Fn(&TetMesh, &Incidence, [u32; K]) -> Option<Vec<[u32; 4]>> + Sync,
 ) -> (usize, isize) {
@@ -811,10 +802,10 @@ fn replace_sweeps<const K: usize, const N: usize>(
     let mut touched = vec![true; tm.nodes.len()];
     for _ in 0..MAX_SWEEPS {
         let is_touched = |n: &u32| touched[*n as usize];
-        let mut keys: Vec<[u32; K]> = (tm.tets.par_iter())
-            .filter(|t| t.nodes.iter().filter(|n| is_touched(n)).count() >= K)
-            .filter(|t| is_poor(tm, t, metric))
-            .flat_map_iter(|t| parts(t.nodes))
+        let mut keys: Vec<[u32; K]> = (tm.tets.par_iter().enumerate())
+            .filter(|&(ti, _)| incidence.is_poor(ti))
+            .filter(|(_, t)| t.nodes.iter().filter(|n| is_touched(n)).count() >= K)
+            .flat_map_iter(|(_, t)| parts(t.nodes))
             .filter(|key| key.iter().all(is_touched))
             .collect();
         keys.par_sort_unstable();
@@ -882,19 +873,6 @@ fn mean_edge_length(tm: &TetMesh, incidence: &Incidence) -> f64 {
     lengths.iter().sum::<f64>() / lengths.len().max(1) as f64
 }
 
-/// Global worst lexicographic quality tuple over all tets — the driver's
-/// convergence signal.
-fn mesh_worst_quality_tuple(tm: &TetMesh, metric: QualityMetric) -> (f64, f64) {
-    tm.tets
-        .par_chunks(4096)
-        .map(|tets| worst_quality(tets.iter().map(|t| tm.points(t.nodes)), metric))
-        .try_reduce(
-            || (f64::MAX, f64::MAX),
-            |a, b| Some((a.0.min(b.0), a.1.min(b.1))),
-        )
-        .unwrap_or((f64::MAX, f64::MAX))
-}
-
 /// Node → incident tets, kept current through the topology edits of all passes
 /// so that every candidate costs its star instead of a scan of the whole mesh.
 ///
@@ -904,10 +882,14 @@ pub(crate) struct Incidence {
     of_node: Vec<Vec<u32>>,
     /// Whether the node is on a face of a single tet. No pass changes that.
     boundary: Vec<bool>,
+    metric: QualityMetric,
+    /// The quality of each tet, as from [`worst_quality`]: most tets never
+    /// change, and every pass asks for the poor ones.
+    quality: Vec<Option<(f64, f64)>>,
 }
 
 impl Incidence {
-    pub(crate) fn new(tm: &TetMesh) -> Self {
+    pub(crate) fn new(tm: &TetMesh, metric: QualityMetric) -> Self {
         let mut valence = vec![0usize; tm.nodes.len()];
         for n in tm.tets.iter().flat_map(|t| t.nodes) {
             valence[n as usize] += 1;
@@ -918,35 +900,73 @@ impl Incidence {
                 of_node[n as usize].push(ti as u32);
             }
         }
-        let mut out = Self {
-            boundary: vec![false; of_node.len()],
-            of_node,
-        };
-        let open: Vec<[u32; 3]> = (0..tm.tets.len() as u32)
-            .into_par_iter()
-            .flat_map_iter(|ti| (0..4).map(move |fi| (ti, fi)))
-            .filter(|&(ti, fi)| out.across(tm, ti, fi).is_none())
-            .map(|(ti, fi)| tm.face_nodes(ti as usize, fi))
+        // every face is looked at from its lowest node
+        let open: Vec<[u32; 3]> = (of_node.par_iter().enumerate())
+            .flat_map_iter(|(n, star)| {
+                let n = n as u32;
+                let mut faces: Vec<[u32; 2]> = Vec::with_capacity(3 * star.len());
+                for &t in star {
+                    let mut rest = tm.tets[t as usize].nodes;
+                    rest.sort_unstable();
+                    match rest {
+                        [a, b, c, d] if a == n => faces.extend([[b, c], [b, d], [c, d]]),
+                        [_, b, c, d] if b == n => faces.push([c, d]),
+                        _ => {}
+                    }
+                }
+                faces.sort_unstable();
+                let single = faces.chunk_by(|a, b| a == b).filter(|same| same.len() != 2);
+                single
+                    .map(|same| [n, same[0][0], same[0][1]])
+                    .collect::<Vec<_>>()
+            })
             .collect();
+        let mut boundary = vec![false; of_node.len()];
         for n in open.into_iter().flatten() {
-            out.boundary[n as usize] = true;
+            boundary[n as usize] = true;
         }
-        out
+        let quality = (tm.tets.par_iter())
+            .map(|t| affected_quality(tm, &[t.nodes], metric))
+            .collect();
+        Self {
+            of_node,
+            boundary,
+            metric,
+            quality,
+        }
+    }
+
+    /// Update the quality of the tets of nodes that are no longer where they
+    /// were in `before`.
+    fn nodes_moved(&mut self, tm: &TetMesh, before: &[[f64; 3]]) {
+        let metric = self.metric;
+        let moved = |&n: &u32| tm.nodes[n as usize] != before[n as usize];
+        (self.quality.par_iter_mut().zip(&tm.tets))
+            .filter(|(_, tet)| tet.nodes.iter().any(moved))
+            .for_each(|(q, tet)| *q = affected_quality(tm, &[tet.nodes], metric));
+    }
+
+    /// The worst quality of all tets — the driver's convergence signal.
+    fn worst_quality(&self) -> (f64, f64) {
+        (self.quality.par_iter().copied())
+            .try_reduce(
+                || (f64::MAX, f64::MAX),
+                |a, b| Some((a.0.min(b.0), a.1.min(b.1))),
+            )
+            .unwrap_or((f64::MAX, f64::MAX))
+    }
+
+    /// Whether a tet is worth changing the connectivity for: it has an angle
+    /// below [`FLIP_ANGLE_DEG`] or a radius-edge ratio above [`FLIP_RATIO`]
+    /// (Gmsh has an `OptimizeThreshold` too), or the metric is not the angle.
+    fn is_poor(&self, ti: usize) -> bool {
+        self.metric != QualityMetric::MinAngle
+            || self.quality[ti]
+                .is_none_or(|(angle, ratio)| angle < FLIP_ANGLE_DEG || -ratio > FLIP_RATIO)
     }
 
     pub(crate) fn on_boundary(&self, x: u32) -> bool {
         self.boundary[x as usize]
-    }
-
-    /// The tet on the other side of face `fi` of `ti`.
-    fn across(&self, tm: &TetMesh, ti: u32, fi: usize) -> Option<u32> {
-        let face = tm.face_nodes(ti as usize, fi);
-        let fewest = face.into_iter().min_by_key(|&n| self.tets_of(n).len())?;
-        let mut others = self.tets_of(fewest).iter().copied().filter(|&t| {
-            let nodes = &tm.tets[t as usize].nodes;
-            t != ti && face.iter().all(|n| nodes.contains(n))
-        });
-        others.next().filter(|_| others.next().is_none())
     }
 
     /// The edges of the mesh as sorted `[min, max]` keys in ascending order.
@@ -1013,6 +1033,7 @@ impl Incidence {
                 }
             }
             tm.tets.swap_remove(ti as usize);
+            self.quality.swap_remove(ti as usize);
         }
     }
 
@@ -1022,6 +1043,8 @@ impl Incidence {
             self.of_node[n as usize].push(ti);
         }
         tm.tets.push(Tet { nodes });
+        self.quality
+            .push(affected_quality(tm, &[nodes], self.metric));
     }
 
     /// Retarget every reference to `from` at `to` (no tet may hold both).
@@ -1033,6 +1056,8 @@ impl Incidence {
                     *n = to;
                 }
             }
+            let nodes = tm.tets[ti as usize].nodes;
+            self.quality[ti as usize] = affected_quality(tm, &[nodes], self.metric);
         }
         self.of_node[to as usize].extend(moved);
     }
@@ -1233,7 +1258,7 @@ pub(crate) fn edge_swap_pass(
         ];
         is_gain(tm, &old, &new, metric).then(|| new.to_vec())
     };
-    replace_sweeps(tm, incidence, metric, faces, plan).0
+    replace_sweeps(tm, incidence, faces, plan).0
 }
 
 // ─── Pass 2b: 3-2 edge flip (edge removal) ────────────────────────────────────
@@ -1269,7 +1294,7 @@ pub(crate) fn edge_removal_pass_3_2(
         let new = [oriented(tm, [a, b, c, u])?, oriented(tm, [a, b, c, v])?];
         is_gain(tm, &old, &new, metric).then(|| new.to_vec())
     };
-    replace_sweeps(tm, incidence, metric, tet_edges, plan).0
+    replace_sweeps(tm, incidence, tet_edges, plan).0
 }
 
 // ─── Pass 3: node relocation ──────────────────────────────────────────────────
@@ -1421,14 +1446,13 @@ pub(crate) struct Relocation<'a> {
 
 impl<'a> Relocation<'a> {
     /// Start with the nodes that [`relocate_candidate_for_node`] does not skip.
-    pub(crate) fn new(tm: &TetMesh, incidence: &'a Incidence, metric: QualityMetric) -> Self {
-        let angle = |t: &Tet| worst_angle_and_ratio(std::iter::once(tm.points(t.nodes)));
-        let movable: Vec<u32> = (tm.tets.par_iter())
-            .filter(|t| {
-                metric != QualityMetric::MinAngle
-                    || angle(t).is_none_or(|(angle, _)| angle < GOOD_ANGLE_DEG)
+    pub(crate) fn new(tm: &TetMesh, incidence: &'a Incidence) -> Self {
+        let movable: Vec<u32> = (tm.tets.par_iter().zip(&incidence.quality))
+            .filter(|(_, quality)| {
+                incidence.metric != QualityMetric::MinAngle
+                    || quality.is_none_or(|(angle, _)| angle < GOOD_ANGLE_DEG)
             })
-            .flat_map_iter(|t| t.nodes)
+            .flat_map_iter(|(t, _)| t.nodes)
             .collect();
         let mut active = vec![false; tm.nodes.len()];
         for n in movable {

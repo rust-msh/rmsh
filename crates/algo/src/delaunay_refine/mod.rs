@@ -28,6 +28,7 @@
 //! grids and co-spherical point sets need no tolerances.
 
 pub(crate) mod boundary;
+mod curve;
 mod lattice;
 pub(crate) mod optimize;
 pub(crate) mod recover;
@@ -333,43 +334,30 @@ impl Mesher {
         }
         m.scale = 2.0 * r;
         let s = 3.5 * r / 3f64.sqrt();
-        let mut sup = |v: [f64; 3]| {
-            m.cx.add_vertex(
-                [c[0] + s * v[0], c[1] + s * v[1], c[2] + s * v[2]],
-                VertexKind::Super,
-            )
-        };
-        let t = [
-            sup([1.0, 1.0, 1.0]),
-            sup([-1.0, 1.0, -1.0]),
-            sup([1.0, -1.0, -1.0]),
-            sup([-1.0, -1.0, 1.0]),
+        let corner = |v: [f64; 3]| [0, 1, 2].map(|k| c[k] + s * v[k]);
+        let mut points = vec![
+            corner([1.0, 1.0, 1.0]),
+            corner([-1.0, 1.0, -1.0]),
+            corner([1.0, -1.0, -1.0]),
+            corner([-1.0, -1.0, 1.0]),
         ];
-        m.cx.create_tet(t)
-            .map_err(|_| "super tetrahedron is degenerate".to_string())?;
-        let mut nearby = Nearby::new(lo, 2.0 * r);
-        // Random order: expected O(n log n).
-        for i in shuffle(b.points.len(), 0x0de1a0) {
-            let node = b.node_ids[i];
-            let p = b.points[i];
-            let before = m.cx.verts.len();
-            let hint = nearby.find(p).and_then(|v| m.cx.star(v).next());
-            let out =
-                m.cx.insert(p, VertexKind::Boundary, hint)
-                    .map_err(|e| format!("boundary vertex {} could not be inserted: {e:?}", i))?;
-            while m.node_ids.len() < m.cx.verts.len() {
-                let idx = m.node_ids.len();
-                m.node_ids.push(if idx == before { node } else { u64::MAX });
-                m.ins_radius.push(0.0);
-            }
-            nearby.add(p, out.vertex);
-        }
+        let corners = points.len();
+        let order = insertion_order(&b.points);
+        points.extend(order.iter().map(|&i| b.points[i]));
+        m.cx = sizing::SizedMesh::delaunay(points).to_complex(|v| match v < corners {
+            true => VertexKind::Super,
+            false => VertexKind::Boundary,
+        });
+        m.ins_radius = vec![0.0; m.cx.verts.len()];
+        m.node_ids = vec![u64::MAX; corners];
         // segments and facets in kernel ids
         let mut id_of = vec![u32::MAX; b.points.len()];
-        for (i, p) in b.points.iter().enumerate() {
-            id_of[i] =
-                m.cx.vertex_at(*p)
-                    .ok_or_else(|| format!("boundary vertex {i} vanished after insertion"))?;
+        for (v, &i) in (corners as u32..).zip(&order) {
+            if m.cx.star(v).next().is_none() {
+                return Err(format!("boundary vertex {i} could not be inserted"));
+            }
+            m.node_ids.push(b.node_ids[i]);
+            id_of[i] = v;
         }
         for tri in &b.tris {
             let f = [
@@ -531,46 +519,21 @@ pub(crate) fn key2(a: u32, b: u32) -> [u32; 2] {
     if a < b { [a, b] } else { [b, a] }
 }
 
-/// The vertices inserted so far, by cell, to start the walk to the next point
-/// close to it. The points come in random order, so without this every walk
-/// crosses the whole complex.
-struct Nearby {
-    lo: [f64; 3],
-    extent: f64,
-    /// The latest vertex in each cell of the grids in [`Self::GRIDS`].
-    cells: FastMap<[u32; 4], u32>,
-}
-
-impl Nearby {
-    /// Cells per axis, finest grid first.
-    const GRIDS: [u32; 4] = [128, 32, 8, 2];
-
-    fn new(lo: [f64; 3], extent: f64) -> Self {
-        Self {
-            lo,
-            extent,
-            cells: FastMap::default(),
-        }
+/// A biased randomized insertion order (Amenta, Choi and Rote, 2003): random
+/// rounds, each eight times as large as the one before, for an expected cost
+/// of O(n log n), and along a space-filling curve within a round, so that a
+/// point is close to the previous one.
+fn insertion_order(points: &[[f64; 3]]) -> Vec<usize> {
+    const FIRST: usize = 512;
+    let mut order = shuffle(points.len(), 0x0de1a0);
+    let curve = curve::Curve::new(points, [0.0; 3]);
+    let (mut begin, mut end) = (0, FIRST);
+    while begin < order.len() {
+        end = end.min(order.len());
+        order[begin..end].sort_by_cached_key(|&i| curve.position(points[i]));
+        (begin, end) = (end, 8 * end);
     }
-
-    fn keys(&self, p: [f64; 3]) -> [[u32; 4]; 4] {
-        Self::GRIDS.map(|n| {
-            let [x, y, z] =
-                [0, 1, 2].map(|k| ((p[k] - self.lo[k]) / self.extent * f64::from(n)) as u32);
-            [n, x, y, z]
-        })
-    }
-
-    /// A vertex near `p`.
-    fn find(&self, p: [f64; 3]) -> Option<u32> {
-        (self.keys(p).iter()).find_map(|key| self.cells.get(key).copied())
-    }
-
-    fn add(&mut self, p: [f64; 3], v: u32) {
-        for key in self.keys(p) {
-            self.cells.insert(key, v);
-        }
-    }
+    order
 }
 
 /// Deterministic Fisher–Yates shuffle of `0..n`.

@@ -14,11 +14,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::Mesher;
+use rayon::prelude::*;
+
 use crate::intersect::{self, SegTri, Spot};
 use crate::mesh_optimize::min_dihedral_deg_tet;
 use crate::predicates::{insphere, orient3d};
 use crate::tet_complex::{
-    Direction, EdgeRing, FastSet, TetId, VertexKind, face_key, max_dihedral_cos,
+    Direction, EdgeRing, FastMap, FastSet, TetId, VertexKind, face_key, max_dihedral_cos,
 };
 use crate::vec3::{cross, dist, dot, sub};
 
@@ -1693,20 +1695,16 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
         ));
     }
     // the planar patches: cover each region with the complex' own faces
-    for pi in 0..m.patches.len() {
-        if m.patches[pi].len() < 2 {
-            continue;
+    let covers: Vec<_> = (m.patches.par_iter())
+        .filter(|patch| patch.len() > 1)
+        .map(|patch| patch_cover(m, patch))
+        .collect();
+    for cover in covers {
+        for key in cover? {
+            m.constrain(key);
         }
-        let patch = m.patches[pi].clone();
-        cover_patch(m, &patch)?;
     }
     Ok(())
-}
-
-/// Whether the three points lie exactly in the plane of `plane`.
-fn in_plane(plane: [[f64; 3]; 3], pts: &[[f64; 3]]) -> bool {
-    pts.iter()
-        .all(|&p| orient3d(plane[0], plane[1], plane[2], p) == Some(0))
 }
 
 #[inline]
@@ -1792,19 +1790,22 @@ impl PlanarRegion {
     }
 }
 
-/// Constrain every face of the complex that lies in the patch's plane with
-/// its interior in the patch's region; verify that they cover the region.
+/// Every face of the complex that lies in the patch's plane with its interior
+/// in the patch's region; fails unless they cover the region.
 ///
 /// The faces are found from the patch's own vertices outward: whatever covers
 /// the region is connected to them.
-fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
+fn patch_cover(m: &Mesher, patch: &[usize]) -> Result<Vec<[u32; 3]>, String> {
     let region = PlanarRegion::new(
         patch
             .iter()
             .map(|&i| m.cx.face_points(m.facets[i]))
             .collect(),
     );
-    let plane = region.tris[0];
+    let [a, b, c] = region.tris[0];
+    let mut known: FastMap<u32, bool> = FastMap::default();
+    let mut in_plane =
+        |v: u32| *(known.entry(v)).or_insert_with(|| orient3d(a, b, c, m.cx.pos(v)) == Some(0));
     let own: FastSet<[u32; 3]> = patch.iter().map(|&i| face_key(m.facets[i])).collect();
     let mut front: Vec<u32> = patch.iter().flat_map(|&i| m.facets[i]).collect();
     let mut reached: FastSet<u32> = front.iter().copied().collect();
@@ -1822,7 +1823,8 @@ fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
                     continue;
                 }
                 let fp = m.cx.face_points(face);
-                if !own.contains(&key) && !(in_plane(plane, &fp) && region.contains(centroid(&fp)))
+                if !own.contains(&key)
+                    && !(face.into_iter().all(&mut in_plane) && region.contains(centroid(&fp)))
                 {
                     continue;
                 }
@@ -1838,10 +1840,7 @@ fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
             "a planar boundary region is not covered by the mesh ({area:.6} of {want:.6})"
         ));
     }
-    for key in covered {
-        m.constrain(key);
-    }
-    Ok(())
+    Ok(covered)
 }
 
 /// TetGen's `recoverfacebyflips`: spin around every edge of the facet and

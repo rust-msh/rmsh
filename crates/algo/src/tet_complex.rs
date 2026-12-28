@@ -389,6 +389,38 @@ impl TetComplex {
         }
     }
 
+    /// The complex of the given vertices and tetrahedra. These are positively
+    /// oriented, and come with the tetrahedron across the face opposite each
+    /// vertex.
+    pub(crate) fn from_parts(
+        vertices: impl Iterator<Item = ([f64; 3], VertexKind)>,
+        tets: impl Iterator<Item = ([u32; 4], [Option<TetId>; 4])>,
+    ) -> Self {
+        let mut out = Self::new();
+        for (p, kind) in vertices {
+            out.add_vertex(p, kind);
+        }
+        for (id, (v, adjacent)) in tets.enumerate() {
+            let id = id as TetId;
+            out.tets.push(TetRec {
+                v,
+                adjacent: adjacent.map(|t| t.unwrap_or(NO_TET)),
+                constrained: 0,
+                alive: true,
+                q: tet_quality(v.map(|x| out.pos(x))),
+            });
+            for (i, x) in v.into_iter().enumerate() {
+                out.stars[x as usize].push(id);
+                if adjacent[i].is_none() {
+                    out.open.insert(face_key(out.face(id, i)), id);
+                }
+            }
+        }
+        out.alive = out.tets.len();
+        out.marks = vec![0; out.alive];
+        out
+    }
+
     // ── vertices ──
 
     /// Register a vertex (no tetrahedron refers to it yet).
@@ -725,13 +757,6 @@ impl TetComplex {
 
     // ── structural changes ──
 
-    /// The vertex with exactly the position `p`, if any.
-    pub(crate) fn vertex_at(&self, p: [f64; 3]) -> Option<u32> {
-        self.positions
-            .get(&[p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
-            .copied()
-    }
-
     /// Create a positively oriented tetrahedron; refuses a non-positive
     /// orientation (exactly) or a repeated vertex.
     pub(crate) fn create_tet(&mut self, v: [u32; 4]) -> TetResult<TetId> {
@@ -1012,6 +1037,7 @@ impl TetComplex {
     /// constrained face with `p` exactly on it is split) and pruned until
     /// every boundary face passes the acceptance rule (module docs); the
     /// containing tetrahedron is never pruned.
+    #[cfg(test)]
     pub(crate) fn insert(
         &mut self,
         p: [f64; 3],

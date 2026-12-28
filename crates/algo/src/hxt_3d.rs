@@ -137,7 +137,7 @@ impl Hxt3D {
                 rounds,
                 min_size,
                 |tm, incidence, free| {
-                    relocate_until_stable(tm, incidence, config.metric, |tm, state| {
+                    relocate_until_stable(tm, incidence, |tm, state| {
                         let groups = color_groups(tm, incidence, free, state);
                         *colors = groups.len().max(*colors);
                         relocate_by_color(tm, &groups, config.metric, state)
@@ -457,7 +457,7 @@ mod tests {
         let surface = cube_surface();
         let volume = delaunay_volume(&surface, 0.4);
         let tm = TetMesh::from_mesh(&volume);
-        let incidence = Incidence::new(&tm);
+        let incidence = Incidence::new(&tm, QualityMetric::MinAngle);
         let nodes: Vec<u32> = (0..tm.nodes.len() as u32).collect();
         let colors = color_node_adjacency(&tm, &incidence, &nodes);
         assert_eq!(colors.len(), tm.nodes.len());

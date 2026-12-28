@@ -13,17 +13,20 @@
 //!    across its faces, are inserted together. Their cavities share no
 //!    face, so the result is the one of inserting them in any order.
 //!
-//! The mesh is therefore the same for every number of threads.
+//! The mesh is therefore the same for every number of threads. Many points that
+//! are known beforehand are cheaper to insert in blocks, see
+//! [`SizedMesh::insert_blocks`].
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use rayon::iter::Either;
 use rayon::prelude::*;
 
+use super::curve::Curve;
 use crate::intersect;
 use crate::mesh_optimize::signed_volume_tet;
 use crate::predicates::{insphere, orient3d};
-use crate::tet_complex::{FastMap, FastSet, TetComplex, circumcenter};
+use crate::tet_complex::{FastMap, FastSet, TetComplex, VertexKind, circumcenter};
 use crate::vec3::{cross, dist, dot, norm, sub};
 
 const NONE: u32 = u32::MAX;
@@ -39,6 +42,12 @@ const SAMPLE: usize = 1000;
 const CELL: f64 = 2.0;
 /// Candidates per unit of parallel work.
 const CHUNK: usize = 128;
+/// Points per block of [`SizedMesh::insert_blocks`].
+const BLOCK: usize = 4096;
+/// Rounds of blocks before the rest is inserted on one thread.
+const MAX_ROUNDS: u32 = 5;
+/// Slots reserved for each point; it adds six to seven tetrahedra.
+const SLOTS: usize = 8;
 
 /// A tetrahedron. The fields are atomic only to let threads write to
 /// different tetrahedra of one array; no ordering is needed.
@@ -98,6 +107,14 @@ struct Candidate {
     clearance: Option<f64>,
 }
 
+/// Why a point is not inserted.
+enum Refusal {
+    /// It is too close to something.
+    Dropped,
+    /// It would change tetrahedra of another block.
+    Conflict,
+}
+
 /// An insertion that is valid on the mesh of this round.
 struct Plan {
     candidate: Candidate,
@@ -116,42 +133,79 @@ struct Batch {
     /// The faces around the cavities, seen from outside, each with what
     /// lies across it.
     faces: Vec<([u32; 3], u32)>,
-    /// The cavity being computed, once it is too long to search.
+    /// The cavity being computed.
+    marks: Marks,
+}
+
+/// A set of tetrahedra with room for the usual cavity in a small table.
+struct Marks {
+    /// Open addressing; [`NONE`] is a free entry.
+    table: [u32; Self::SIZE],
+    len: usize,
+    /// All members, once there are too many for the table.
     large: FastSet<u32>,
 }
 
-/// Longest list that is searched directly.
-const SHORT: usize = 48;
+impl Marks {
+    const SIZE: usize = 256;
 
-impl Batch {
-    /// Add a tetrahedron to the cavity that begins at `start`.
-    fn push(&mut self, start: usize, t: u32) {
-        self.cavity.push(t);
-        match self.cavity.len() - start {
-            0..=SHORT => {}
-            n if n == SHORT + 1 => {
-                self.large.clear();
-                self.large.extend(&self.cavity[start..]);
-            }
-            _ => {
-                self.large.insert(t);
-            }
-        }
+    fn clear(&mut self) {
+        self.table.fill(NONE);
+        self.len = 0;
+        self.large.clear();
     }
 
-    /// Whether the cavity that begins at `start` contains `t`.
+    /// The entry that holds `t`, or where it belongs.
     #[inline]
-    fn contains(&self, start: usize, t: u32) -> bool {
-        let cavity = &self.cavity[start..];
-        if cavity.len() <= SHORT {
-            cavity.contains(&t)
+    fn entry(&self, t: u32) -> usize {
+        let mut i = (t.wrapping_mul(0x9e37_79b1) >> 24) as usize;
+        while self.table[i] != t && self.table[i] != NONE {
+            i = (i + 1) % Self::SIZE;
+        }
+        i
+    }
+
+    fn insert(&mut self, t: u32) {
+        self.len += 1;
+        if self.len <= Self::SIZE / 2 {
+            self.table[self.entry(t)] = t;
+            return;
+        }
+        if self.large.is_empty() {
+            let members = self.table.iter().copied();
+            self.large.extend(members.filter(|&t| t != NONE));
+        }
+        self.large.insert(t);
+    }
+
+    #[inline]
+    fn contains(&self, t: u32) -> bool {
+        if self.len <= Self::SIZE / 2 {
+            self.table[self.entry(t)] == t
         } else {
             self.large.contains(&t)
         }
     }
+}
 
-    /// Keep the tetrahedra of the cavity that begins at `start` that are not
-    /// in `hidden`.
+impl Default for Marks {
+    fn default() -> Self {
+        Self {
+            table: [NONE; Self::SIZE],
+            len: 0,
+            large: FastSet::default(),
+        }
+    }
+}
+
+impl Batch {
+    /// Add a tetrahedron to the current cavity.
+    fn push(&mut self, t: u32) {
+        self.cavity.push(t);
+        self.marks.insert(t);
+    }
+
+    /// Remove `hidden` from the current cavity, which begins at `start`.
     fn remove(&mut self, start: usize, hidden: &[u32]) {
         let mut kept = start;
         for i in start..self.cavity.len() {
@@ -161,8 +215,10 @@ impl Batch {
             }
         }
         self.cavity.truncate(kept);
-        self.large.clear();
-        self.large.extend(&self.cavity[start..]);
+        self.marks.clear();
+        for &t in &self.cavity[start..] {
+            self.marks.insert(t);
+        }
     }
 
     /// Each plan with its cavity and faces.
@@ -231,7 +287,8 @@ fn spread(candidates: &[Candidate]) -> (Vec<(u32, Candidate)>, Vec<u32>) {
 /// The mesh under refinement.
 pub(crate) struct SizedMesh {
     pub points: Vec<[f64; 3]>,
-    sizes: Vec<f64>,
+    /// The element size at each vertex, as bits.
+    sizes: Vec<AtomicU64>,
     tets: Vec<Tet>,
     /// The best rank that wants each tetrahedron in this round.
     claims: Vec<AtomicU32>,
@@ -286,11 +343,12 @@ impl SizedMesh {
         let sizes = sum
             .into_iter()
             .map(|(d, n)| {
-                if n > 0 {
+                let size = if n > 0 {
                     d / f64::from(n)
                 } else {
                     f64::INFINITY
-                }
+                };
+                AtomicU64::new(size.to_bits())
             })
             .collect();
         let claims = (0..tets.len()).map(|_| AtomicU32::new(NONE)).collect();
@@ -300,6 +358,55 @@ impl SizedMesh {
             tets,
             claims,
         }
+    }
+
+    /// The Delaunay tetrahedralization of `points`, whose first four are the
+    /// corners of a tetrahedron around the others. They are inserted in their
+    /// order: successive ones should be close to each other.
+    pub(crate) fn delaunay(points: Vec<[f64; 3]>) -> Self {
+        let sizes = points.iter().map(|_| AtomicU64::new(0)).collect();
+        let mut out = Self {
+            points,
+            sizes,
+            tets: vec![Tet::new([0, 1, 2, 3], [NONE; 4])],
+            claims: vec![AtomicU32::new(NONE)],
+        };
+        let mut open: Vec<u32> = (4..out.points.len() as u32).collect();
+        while !open.is_empty() {
+            let begin = out.tets.len();
+            out.grow(begin + SLOTS * open.len() + BLOCK);
+            let slots = begin as u32..out.tets.len() as u32;
+            // (the size 0 asks for no distance between the points)
+            let host = out.first_tets(&[], 1)[0];
+            let settled = out.insert_block(&open, 0, slots, host, 0.0, None);
+            if settled.is_empty() {
+                break;
+            }
+            let settled: FastSet<u32> = settled.into_iter().collect();
+            open.retain(|i| !settled.contains(i));
+        }
+        out
+    }
+
+    /// The mesh as a complex; `kinds` has the kind of each vertex.
+    pub(crate) fn to_complex(&self, kinds: impl Fn(usize) -> VertexKind) -> TetComplex {
+        let live: Vec<u32> = (0..self.tets.len() as u32)
+            .filter(|&t| self.is_live(t))
+            .collect();
+        let mut index = vec![NONE; self.tets.len()];
+        for (i, &t) in live.iter().enumerate() {
+            index[t as usize] = i as u32;
+        }
+        let tets = live.iter().map(|&t| {
+            let tet = &self.tets[t as usize];
+            let adjacent = [0, 1, 2, 3].map(|i| match tet.adjacent(i) {
+                NONE => None,
+                across => Some(index[(across / 4) as usize]),
+            });
+            (tet.vertices(), adjacent)
+        });
+        let vertices = self.points.iter().enumerate().map(|(i, &p)| (p, kinds(i)));
+        TetComplex::from_parts(vertices, tets)
     }
 
     /// The tetrahedra, as indices into [`Self::points`].
@@ -323,6 +430,11 @@ impl SizedMesh {
     }
 
     #[inline]
+    fn size(&self, x: u32) -> f64 {
+        f64::from_bits(self.sizes[x as usize].load(Relaxed))
+    }
+
+    #[inline]
     fn corners(&self, v: [u32; 4]) -> [[f64; 3]; 4] {
         v.map(|x| self.points[x as usize])
     }
@@ -342,27 +454,183 @@ impl SizedMesh {
         let lo = corners.fold([f64::INFINITY; 3], |lo, p| {
             [0, 1, 2].map(|k| lo[k].min(p[k]))
         });
-        for group in super::lattice::interior_points(&triangles, lo, h) {
-            let mut pending: Vec<Candidate> = group
-                .into_iter()
-                .map(|p| Candidate {
-                    tet: NONE,
-                    p,
-                    radius: 0.0,
-                    clearance: None,
+        for step in super::lattice::interior_points(&triangles, lo, h) {
+            self.insert_blocks(&step, h);
+        }
+    }
+
+    /// Insert points in blocks of neighbours, each on one thread; a point too
+    /// close to a vertex or the boundary is dropped.
+    ///
+    /// This is the scheme of HXT and Gmsh 5: a block is a piece of a
+    /// space-filling curve, and may change only tetrahedra whose vertices all
+    /// lie on its piece. No tetrahedron belongs to two blocks, and neither does
+    /// one across a face of a cavity. Points that need more wait for the
+    /// next round, on a shifted curve. In those codes there are as many blocks
+    /// as threads, which take new slots from a common store; here the points
+    /// determine the blocks, and each has its own slots, so that the mesh does
+    /// not depend on the threads.
+    fn insert_blocks(&mut self, points: &[[f64; 3]], h: f64) {
+        let first = self.points.len();
+        self.points.extend(points);
+        let unknown = || AtomicU64::new(f64::INFINITY.to_bits());
+        self.sizes.resize_with(self.points.len(), unknown);
+        let mut open = vec![true; points.len()];
+        let mut left = points.len();
+        for round in 0.. {
+            if left == 0 {
+                break;
+            }
+            let blocks = match points.len() / BLOCK {
+                n if left > BLOCK && round < MAX_ROUNDS => n.max(1),
+                _ => 1,
+            };
+            let shift = [0.0, 0.37, 0.71].map(|s| (s + 0.29 * f64::from(round)).fract());
+            let curve = Curve::new(&self.points, shift);
+            let place = |p: &[f64; 3]| curve.position(*p);
+            let mut order: Vec<(u64, u32)> = (points.par_iter().enumerate())
+                .map(|(i, p)| (place(p), i as u32))
+                .collect();
+            order.par_sort_unstable();
+            let cut = |b: usize| b * order.len() / blocks;
+            let begins: Vec<u64> = (1..blocks).map(|b| order[cut(b)].0).collect();
+            let block_of: Vec<u32> = if blocks == 1 {
+                Vec::new()
+            } else {
+                (self.points.par_iter())
+                    .map(|p| {
+                        let place = place(p);
+                        begins.partition_point(|&b| b <= place) as u32
+                    })
+                    .collect()
+            };
+            let hosts = self.first_tets(&block_of, blocks);
+            // the open points of each block, and its slots
+            let mut end = self.tets.len();
+            let work: Vec<(Vec<u32>, std::ops::Range<u32>)> = (0..blocks)
+                .map(|b| {
+                    let part = order[cut(b)..cut(b + 1)].iter().map(|o| o.1);
+                    let part: Vec<u32> = part.filter(|&i| open[i as usize]).collect();
+                    let begin = end;
+                    end += SLOTS * part.len() + BLOCK / 4;
+                    (part, begin as u32..end as u32)
                 })
                 .collect();
-            while !pending.is_empty() {
-                let ranked: Vec<(u32, Candidate)> = pending
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &c)| (rank(i), c))
-                    .collect();
-                let batches = self.plan(&ranked, h);
-                pending.clear();
-                self.insert(&batches, &mut pending);
+            self.grow(end);
+            let this = &*self;
+            let settled: Vec<Vec<u32>> = work
+                .into_par_iter()
+                .zip(hosts)
+                .enumerate()
+                .map(|(b, ((part, slots), host))| {
+                    let block = (blocks > 1).then_some((block_of.as_slice(), b as u32));
+                    this.insert_block(&part, first as u32, slots, host, h, block)
+                })
+                .collect();
+            for i in settled.into_iter().flatten() {
+                open[i as usize] = false;
+                left -= 1;
+            }
+            if blocks == 1 {
+                break;
             }
         }
+    }
+
+    /// Make room for tetrahedra up to `end`.
+    fn grow(&mut self, end: usize) {
+        self.tets
+            .resize_with(end, || Tet::new([NONE; 4], [NONE; 4]));
+        self.claims.resize_with(end, || AtomicU32::new(NONE));
+    }
+
+    /// The first tetrahedron inside each block, or [`NONE`].
+    fn first_tets(&self, block_of: &[u32], blocks: usize) -> Vec<u32> {
+        if blocks == 1 {
+            let mut all = 0..self.tets.len() as u32;
+            return vec![all.find(|&t| self.is_live(t)).unwrap_or(NONE)];
+        }
+        let first: Vec<AtomicU32> = (0..blocks).map(|_| AtomicU32::new(NONE)).collect();
+        self.tets.par_iter().enumerate().for_each(|(t, tet)| {
+            let v = tet.vertices();
+            if v[0] != NONE {
+                let b = v.map(|x| block_of[x as usize]);
+                if b[1..].iter().all(|&x| x == b[0])
+                    && first[b[0] as usize].load(Relaxed) > t as u32
+                {
+                    first[b[0] as usize].fetch_min(t as u32, Relaxed);
+                }
+            }
+        });
+        first.into_iter().map(AtomicU32::into_inner).collect()
+    }
+
+    /// Insert the vertices `first + i` for the `i` in `part`, changing
+    /// only tetrahedra with all vertices in `block` (the block of every vertex,
+    /// and this one), or any when there is no other block. Returns the `i`
+    /// that are inserted or dropped.
+    fn insert_block(
+        &self,
+        part: &[u32],
+        first: u32,
+        mut slots: std::ops::Range<u32>,
+        mut host: u32,
+        h: f64,
+        block: Option<(&[u32], u32)>,
+    ) -> Vec<u32> {
+        let inside = |v: u32| block.is_none_or(|(of, b)| of[v as usize] == b);
+        let mut settled = Vec::with_capacity(part.len());
+        if host == NONE {
+            return settled;
+        }
+        let mut free: Vec<u32> = Vec::new();
+        let mut batch = Batch::default();
+        for &i in part {
+            let candidate = Candidate {
+                tet: NONE,
+                p: self.points[(first + i) as usize],
+                radius: 0.0,
+                clearance: None,
+            };
+            match self.locate(host, candidate.p, inside) {
+                Ok(t) => host = t,
+                // The boundary may be in the way of the walk. (With other blocks
+                // at work it is not safe to look elsewhere.)
+                Err(_) if block.is_none() => match self.host(candidate, NONE) {
+                    Some(t) => host = t,
+                    None => continue,
+                },
+                Err(_) => continue,
+            }
+            batch.cavity.clear();
+            batch.faces.clear();
+            match self.cavity(host, &candidate, h, &mut batch, inside) {
+                Ok(size) => {
+                    let missing = batch.faces.len().saturating_sub(batch.cavity.len());
+                    while free.len() < missing {
+                        match slots.next() {
+                            Some(t) => free.push(t),
+                            None => return settled,
+                        }
+                    }
+                    let extra = free.split_off(free.len() - missing);
+                    self.sizes[(first + i) as usize].store(size.to_bits(), Relaxed);
+                    fill(
+                        &self.tets,
+                        &batch.cavity,
+                        &batch.faces,
+                        |k| extra[k],
+                        first + i,
+                    );
+                    host = batch.cavity[0];
+                    free.extend(batch.cavity.iter().skip(batch.faces.len()));
+                    settled.push(i);
+                }
+                Err(Refusal::Dropped) => settled.push(i),
+                Err(Refusal::Conflict) => {}
+            }
+        }
+        settled
     }
 
     /// Insert points until no tetrahedron has room for another vertex at the
@@ -395,7 +663,7 @@ impl SizedMesh {
         let [a, b, c, d] = self.corners(v);
         let p = circumcenter(a, b, c, d)?;
         let radius = dist(p, a);
-        let size = |x: u32| self.sizes[x as usize] + GROWTH * radius;
+        let size = |x: u32| self.size(x) + GROWTH * radius;
         let near = v.iter().fold(h, |s, &x| s.min(size(x)));
         let shortest = || {
             let edges = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)];
@@ -414,34 +682,50 @@ impl SizedMesh {
         })
     }
 
-    /// Walk from `t` to the tetrahedron containing `p`; `None` when the
-    /// boundary is in the way.
-    fn locate(&self, mut t: u32, p: [f64; 3]) -> Option<u32> {
+    /// Walk from `t` to the tetrahedron containing `p`, through tetrahedra with
+    /// all vertices `inside`.
+    fn locate(
+        &self,
+        mut t: u32,
+        p: [f64; 3],
+        inside: impl Fn(u32) -> bool,
+    ) -> Result<u32, Refusal> {
         let mut from = NONE;
         'walk: for _ in 0..MAX_WALK {
             let tet = &self.tets[t as usize];
             let v = tet.vertices();
             if v[0] == NONE {
-                return None;
+                return Err(Refusal::Dropped);
             }
+            let mut blocked = None;
             for i in 0..4 {
                 let across = tet.adjacent(i);
                 if across != NONE && across / 4 == from {
                     continue;
                 }
                 let [a, b, c] = face(v, i).map(|x| self.points[x as usize]);
-                if orient3d(a, b, c, p)? > 0 {
-                    if across == NONE {
-                        return None;
-                    }
+                if orient3d(a, b, c, p).ok_or(Refusal::Dropped)? <= 0 {
+                    continue;
+                }
+                if across == NONE {
+                    blocked = Some(Refusal::Dropped);
+                } else if !inside(self.opposite(across)) {
+                    blocked = Some(Refusal::Conflict);
+                } else {
                     from = t;
                     t = across / 4;
                     continue 'walk;
                 }
             }
-            return Some(t);
+            return blocked.map_or(Ok(t), Err);
         }
-        None
+        Err(Refusal::Dropped)
+    }
+
+    /// The vertex opposite the face that is `across` a face.
+    #[inline]
+    fn opposite(&self, across: u32) -> u32 {
+        self.tets[(across / 4) as usize].v[(across % 4) as usize].load(Relaxed)
     }
 
     /// Plan the insertion of each candidate; those that come too close to a
@@ -460,15 +744,15 @@ impl SizedMesh {
                     candidate.tet = host;
                 }
                 let (cavity_start, faces_start) = (batch.cavity.len(), batch.faces.len());
-                match self.cavity(host, &candidate, h, &mut batch) {
-                    Some(size) => batch.plans.push(Plan {
+                match self.cavity(host, &candidate, h, &mut batch, |_| true) {
+                    Ok(size) => batch.plans.push(Plan {
                         candidate,
                         rank,
                         size,
                         cavity_end: batch.cavity.len(),
                         faces_end: batch.faces.len(),
                     }),
-                    None => {
+                    Err(_) => {
                         batch.cavity.truncate(cavity_start);
                         batch.faces.truncate(faces_start);
                     }
@@ -483,10 +767,10 @@ impl SizedMesh {
     /// was in before, else from `hint`, else from the closest of a sample.
     fn host(&self, Candidate { tet, p, .. }: Candidate, hint: u32) -> Option<u32> {
         if tet != NONE {
-            return self.locate(tet, p);
+            return self.locate(tet, p, |_| true).ok();
         }
         if hint != NONE
-            && let Some(host) = self.locate(hint, p)
+            && let Ok(host) = self.locate(hint, p, |_| true)
         {
             return Some(host);
         }
@@ -501,35 +785,62 @@ impl SizedMesh {
             .map(|t| (distance(t), t))
             .collect();
         sample.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        sample.iter().take(4).find_map(|&(_, t)| self.locate(t, p))
+        sample
+            .iter()
+            .take(4)
+            .find_map(|&(_, t)| self.locate(t, p, |_| true).ok())
     }
 
     /// Append the Bowyer–Watson cavity of a candidate, which `host` contains,
-    /// and its faces to `batch`. Returns the element size there.
-    fn cavity(&self, host: u32, candidate: &Candidate, h: f64, batch: &mut Batch) -> Option<f64> {
+    /// and its faces to `batch`. Returns the element size there. The
+    /// vertices of the cavity must be `inside`; those of `host` are.
+    fn cavity(
+        &self,
+        host: u32,
+        candidate: &Candidate,
+        h: f64,
+        batch: &mut Batch,
+        inside: impl Fn(u32) -> bool,
+    ) -> Result<f64, Refusal> {
         let p = candidate.p;
         let start = batch.cavity.len();
-        batch.push(start, host);
+        batch.marks.clear();
+        batch.push(host);
         let mut size = h;
+        // whether the vertex `x` leaves room; notes its element size
+        let mut has_room = |x: u32| {
+            let (d, s) = (dist(p, self.points[x as usize]), self.size(x));
+            size = size.min(s + GROWTH * d);
+            d >= candidate.clearance.unwrap_or(0.5 * (size + s.min(size)))
+        };
+        if !self.tets[host as usize]
+            .vertices()
+            .into_iter()
+            .all(&mut has_room)
+        {
+            return Err(Refusal::Dropped);
+        }
         let mut next = start;
         while next < batch.cavity.len() {
             let tet = &self.tets[batch.cavity[next] as usize];
             next += 1;
-            for &x in &tet.vertices() {
-                let (d, s) = (dist(p, self.points[x as usize]), self.sizes[x as usize]);
-                size = size.min(s + GROWTH * d);
-                if d < candidate.clearance.unwrap_or(0.5 * (size + s.min(size))) {
-                    return None;
-                }
-            }
             for i in 0..4 {
                 let across = tet.adjacent(i);
-                if across == NONE || batch.contains(start, across / 4) {
+                if across == NONE || batch.marks.contains(across / 4) {
                     continue;
                 }
-                let [a, b, c, d] = self.corners(self.tets[(across / 4) as usize].vertices());
-                if insphere(a, b, c, d, p)? > 0 {
-                    batch.push(start, across / 4);
+                let v = self.tets[(across / 4) as usize].vertices();
+                let [a, b, c, d] = self.corners(v);
+                if insphere(a, b, c, d, p).ok_or(Refusal::Dropped)? > 0 {
+                    // the other vertices are those of the face
+                    let x = v[(across % 4) as usize];
+                    if !inside(x) {
+                        return Err(Refusal::Conflict);
+                    }
+                    if !has_room(x) {
+                        return Err(Refusal::Dropped);
+                    }
+                    batch.push(across / 4);
                 }
             }
         }
@@ -543,26 +854,27 @@ impl SizedMesh {
                 let v = tet.vertices();
                 for i in 0..4 {
                     let across = tet.adjacent(i);
-                    if across != NONE && batch.contains(start, across / 4) {
+                    if across != NONE && batch.marks.contains(across / 4) {
                         continue;
                     }
                     let f = face(v, i);
                     let corners = f.map(|x| self.points[x as usize]);
-                    if orient3d(corners[0], corners[1], corners[2], p)? >= 0 {
+                    if orient3d(corners[0], corners[1], corners[2], p).ok_or(Refusal::Dropped)? >= 0
+                    {
                         hidden.push(t);
                         break;
                     }
                     if across == NONE && encroaches(p, corners, size) {
-                        return None;
+                        return Err(Refusal::Dropped);
                     }
                     batch.faces.push((f, across));
                 }
             }
             if hidden.is_empty() {
-                return Some(size);
+                return Ok(size);
             }
             if hidden.contains(&host) {
-                return None;
+                return Err(Refusal::Dropped);
             }
             batch.faces.truncate(faces_start);
             batch.remove(start, &hidden);
@@ -625,13 +937,11 @@ impl SizedMesh {
                 first
             })
             .collect();
-        self.tets
-            .resize_with(end, || Tet::new([NONE; 4], [NONE; 4]));
-        self.claims.resize_with(end, || AtomicU32::new(NONE));
+        self.grow(end);
         let first_vertex = self.points.len() as u32;
         for s in &winners {
             self.points.push(s.plan.candidate.p);
-            self.sizes.push(s.plan.size);
+            self.sizes.push(AtomicU64::new(s.plan.size.to_bits()));
         }
         let tets = &self.tets;
         winners
@@ -640,7 +950,13 @@ impl SizedMesh {
             .enumerate()
             .with_min_len(CHUNK)
             .flat_map_iter(|(i, (&Sited { cavity, faces, .. }, &extra))| {
-                fill(tets, cavity, faces, extra, first_vertex + i as u32);
+                fill(
+                    tets,
+                    cavity,
+                    faces,
+                    |k| (extra + k) as u32,
+                    first_vertex + i as u32,
+                );
                 (cavity.iter().copied())
                     .chain(extra as u32..)
                     .take(faces.len())
@@ -650,34 +966,25 @@ impl SizedMesh {
 }
 
 /// Join the faces around a cavity to the new vertex `p`, in the slots of the
-/// cavity and then from `extra` on.
-fn fill(tets: &[Tet], cavity: &[u32], faces: &[([u32; 3], u32)], extra: usize, p: u32) {
+/// cavity and then in those of `extra`.
+fn fill(
+    tets: &[Tet],
+    cavity: &[u32],
+    faces: &[([u32; 3], u32)],
+    extra: impl Fn(usize) -> u32,
+    p: u32,
+) {
     let slot = |k: usize| match cavity.get(k) {
         Some(&t) => t,
-        None => (extra + k - cavity.len()) as u32,
+        None => extra(k - cavity.len()),
     };
-    // the directed edges of face k are the entries 3k, 3k + 1 and 3k + 2
-    let edges: Vec<u64> = faces
-        .iter()
-        .flat_map(|&([a, b, c], _)| [(b, c), (c, a), (a, b)])
-        .map(|(a, b)| u64::from(a) << 32 | u64::from(b))
-        .collect();
-    let index: FastMap<u64, usize> = if faces.len() > SHORT {
-        edges.iter().enumerate().map(|(i, &e)| (e, i)).collect()
-    } else {
-        FastMap::default()
-    };
-    let find = |edge: u64| match index.is_empty() {
-        true => edges.iter().position(|&e| e == edge),
-        false => index.get(&edge).copied(),
-    };
+    let edges = EdgeTable::new(faces);
     for (k, &([a, b, c], across)) in faces.iter().enumerate() {
         // the edge opposite each corner, found reversed in the next face
-        let [to_a, to_b, to_c] = [0, 1, 2].map(|e| {
-            let at = find(edges[3 * k + e].rotate_left(32));
-            let at = at.expect("the faces around a cavity are closed");
+        let [to_a, to_b, to_c] = [(k, 0), (k, 1), (k, 2)].map(|(k, corner)| {
+            let (next, corner) = edges.reversed(k, corner);
             // corners b and c trade places in the new tetrahedron
-            4 * slot(at / 3) + [0, 2, 1][at % 3]
+            4 * slot(next) + [0, 2, 1][corner]
         });
         let t = slot(k);
         tets[t as usize].set([a, c, b, p], [to_a, to_c, to_b, across]);
@@ -687,6 +994,81 @@ fn fill(tets: &[Tet], cavity: &[u32], faces: &[([u32; 3], u32)], extra: usize, p
     }
     for &t in cavity.iter().skip(faces.len()) {
         tets[t as usize].set([NONE; 4], [NONE; 4]);
+    }
+}
+
+/// A closed surface of this many triangles has at most 32 vertices, and
+/// `4 * face + corner` fits a byte.
+const MAX_FACES: usize = 60;
+
+/// The directed edges of the closed surface around a cavity.
+struct EdgeTable<'a> {
+    surface: &'a [([u32; 3], u32)],
+    /// The vertices of each face, numbered within this surface.
+    faces: [[u8; 3]; MAX_FACES],
+    /// `4 * face + corner` of the edge from one of these vertices to another.
+    at: [[u8; 32]; 32],
+    /// Face and corner of every edge, used instead for a surface of more than
+    /// [`MAX_FACES`].
+    large: FastMap<[u32; 2], (usize, usize)>,
+}
+
+impl<'a> EdgeTable<'a> {
+    fn new(surface: &'a [([u32; 3], u32)]) -> Self {
+        // the edge opposite each corner
+        const EDGES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
+        let mut out = Self {
+            surface,
+            faces: [[0; 3]; MAX_FACES],
+            at: [[0; 32]; 32],
+            large: FastMap::default(),
+        };
+        if surface.len() > MAX_FACES {
+            let faces = surface.iter().enumerate();
+            out.large.extend(faces.flat_map(|(k, (f, _))| {
+                let edges = EDGES.iter().enumerate();
+                edges.map(move |(corner, &(i, j))| ([f[i], f[j]], (k, corner)))
+            }));
+            return out;
+        }
+        let mut keys = [NONE; 64];
+        let mut numbers = [0u8; 64];
+        let mut count = 0;
+        let mut number = |v: u32| {
+            let mut i = (v.wrapping_mul(0x9e37_79b1) >> 26) as usize;
+            while keys[i] != v {
+                if keys[i] == NONE {
+                    keys[i] = v;
+                    numbers[i] = count;
+                    count += 1;
+                    break;
+                }
+                i = (i + 1) % 64;
+            }
+            numbers[i]
+        };
+        for (k, (f, _)) in surface.iter().enumerate() {
+            let f = f.map(&mut number);
+            out.faces[k] = f;
+            for (corner, &(i, j)) in EDGES.iter().enumerate() {
+                out.at[f[i] as usize][f[j] as usize] = (4 * k + corner) as u8;
+            }
+        }
+        out
+    }
+
+    /// The face on the other side of the edge opposite `corner` of face `k`, and
+    /// the corner opposite the edge there.
+    #[inline]
+    fn reversed(&self, k: usize, corner: usize) -> (usize, usize) {
+        let (from, to) = ((corner + 1) % 3, (corner + 2) % 3);
+        if self.surface.len() > MAX_FACES {
+            let f = self.surface[k].0;
+            return self.large[&[f[to], f[from]]];
+        }
+        let f = self.faces[k];
+        let edge = self.at[f[to] as usize][f[from] as usize];
+        (usize::from(edge / 4), usize::from(edge % 4))
     }
 }
 
@@ -719,11 +1101,21 @@ mod tests {
             .or_else(|_| cx.create_tet([v[0], v[2], v[1], v[3]]))
             .expect("one tetrahedron");
         let mut m = SizedMesh::new(&cx);
-        m.sizes.fill(0.2);
+        m.sizes = m
+            .points
+            .iter()
+            .map(|_| AtomicU64::new(0.2f64.to_bits()))
+            .collect();
         m.seed(0.2);
         m.refine(0.2);
         assert!(m.points.len() > 50, "{} points", m.points.len());
         assert!((m.volume() - 4.0 / 3.0).abs() < 1e-12);
+        check(&m);
+    }
+
+    /// Every tetrahedron is positive and locally Delaunay, and its neighbours
+    /// point back at it.
+    fn check(m: &SizedMesh) {
         for t in (0..m.tets.len() as u32).filter(|&t| m.is_live(t)) {
             let v = m.tets[t as usize].vertices();
             let [a, b, c, d] = m.corners(v);
@@ -745,5 +1137,57 @@ mod tests {
                 assert_ne!(insphere(a, b, c, d, apex), Some(1), "not Delaunay");
             }
         }
+    }
+
+    /// Points in the unit cube that look random, after the corners of a
+    /// tetrahedron around it.
+    fn points(n: usize) -> Vec<[f64; 3]> {
+        let mut state = 1u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let corners = [
+            [9.0, 9.0, 9.0],
+            [-9.0, 9.0, -9.0],
+            [9.0, -9.0, -9.0],
+            [-9.0, -9.0, 9.0],
+        ];
+        let inner = (0..n).map(|_| [next(), next(), next()]);
+        corners.into_iter().chain(inner).collect()
+    }
+
+    #[test]
+    fn points_get_a_delaunay_mesh() {
+        let m = SizedMesh::delaunay(points(500));
+        check(&m);
+        let cx = m.to_complex(|_| VertexKind::Boundary);
+        assert_eq!(cx.alive_count(), m.tets().count());
+        assert!((0..504).all(|v| cx.star(v).next().is_some()));
+    }
+
+    /// Enough points for several blocks.
+    #[test]
+    fn blocks_insert_every_point_on_any_number_of_threads() {
+        const N: usize = 5 * BLOCK;
+        let mesh = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            pool.build().unwrap().install(|| {
+                let all = points(N);
+                let mut m = SizedMesh::delaunay(all[..500].to_vec());
+                m.insert_blocks(&all[500..], 0.0);
+                m
+            })
+        };
+        let one = mesh(1);
+        check(&one);
+        let mut used = vec![false; one.points.len()];
+        for v in one.tets().flatten() {
+            used[v as usize] = true;
+        }
+        assert!(used.into_iter().all(|u| u));
+        assert!(one.tets().eq(mesh(4).tets()), "the threads change the mesh");
     }
 }

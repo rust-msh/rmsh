@@ -527,6 +527,18 @@ fn to_exact(pairs: &[(f64, f64)], out: &mut [Int]) -> Option<u32> {
     Some(53 + max_shift)
 }
 
+/// The largest magnitude; a comparison is cheaper than `f64::max`, which also
+/// handles NaN.
+#[inline(always)]
+fn largest<const N: usize>(values: [f64; N]) -> f64 {
+    let mut largest = 0.0;
+    for v in values {
+        let v = v.abs();
+        largest = if v > largest { v } else { largest };
+    }
+    largest
+}
+
 /// Sign of `(b - a) . ((c - a) x (d - a))` — six times the signed volume of
 /// `(a, b, c, d)`: `+1` when the tetrahedron is positively oriented (`d` is
 /// on the negative side of the right-hand normal of the triangle `(a, b, c)`),
@@ -548,16 +560,7 @@ pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Op
     let det = adx * (cdy * bdz - cdz * bdy)
         + ady * (cdz * bdx - cdx * bdz)
         + adz * (cdx * bdy - cdy * bdx);
-    let x = adx
-        .abs()
-        .max(ady.abs())
-        .max(adz.abs())
-        .max(bdx.abs())
-        .max(bdy.abs())
-        .max(bdz.abs())
-        .max(cdx.abs())
-        .max(cdy.abs())
-        .max(cdz.abs());
+    let x = largest([adx, ady, adz, bdx, bdy, bdz, cdx, cdy, cdz]);
     if x == 0.0 {
         return Some(0);
     }
@@ -624,12 +627,9 @@ pub(crate) fn insphere(
 ) -> Option<i32> {
     let diffs = |p: [f64; 3]| [p[0] - e[0], p[1] - e[1], p[2] - e[2]];
     let (da, db, dc, dd) = (diffs(a), diffs(b), diffs(c), diffs(d));
-    let x = da
-        .iter()
-        .chain(db.iter())
-        .chain(dc.iter())
-        .chain(dd.iter())
-        .fold(0.0f64, |m, v| m.max(v.abs()));
+    let x = largest([
+        da[0], da[1], da[2], db[0], db[1], db[2], dc[0], dc[1], dc[2], dd[0], dd[1], dd[2],
+    ]);
     if x == 0.0 {
         return Some(0);
     }

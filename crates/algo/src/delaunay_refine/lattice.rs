@@ -19,9 +19,8 @@ pub(super) fn points_per_volume(h: f64) -> f64 {
     2.0 / (CELL * h).powi(3)
 }
 
-/// The points of the lattice for the element size `h` inside a closed surface, in groups to be inserted one after the other. The groups go from
-/// coarse to fine, and the points of a group are at least two spacings of the
-/// lattice so far apart from each other.
+/// The points of the lattice for the element size `h` inside a closed
+/// surface, in steps from coarse to fine to be inserted one after the other.
 pub(super) fn interior_points(
     triangles: &[[[f64; 3]; 3]],
     lo: [f64; 3],
@@ -71,14 +70,14 @@ pub(super) fn interior_points(
                     let i = [x, y, z];
                     let shift = jitter(i);
                     let p = [0, 1, 2].map(|k| at(k, i[k]) + JITTER * cell * shift[k]);
-                    (group(i), p)
+                    (step_of(i), p)
                 })
         })
         .collect();
     points.par_sort_by_key(|p| p.0);
     points
         .chunk_by(|a, b| a.0 == b.0)
-        .map(|group| group.iter().map(|p| p.1).collect())
+        .map(|step| step.iter().map(|p| p.1).collect())
         .collect()
 }
 
@@ -97,15 +96,11 @@ fn crossing(tri: &[[f64; 3]; 3], q: [f64; 2]) -> Option<f64> {
     (sum > 0.0).then(|| (w[0] * tri[0][0] + w[1] * tri[1][0] + w[2] * tri[2][0]) / sum)
 }
 
-/// The insertion group of a lattice point. The even points form a cubic
+/// The insertion step of a lattice point. The even points form a cubic
 /// lattice, inserted by halving its spacing; the odd points come at the end.
-/// In each of these steps the group is given by the parities on the grid of
-/// the step and on the next coarser one, so that cavities hardly ever meet.
-fn group(i: [u32; 3]) -> u16 {
-    let parity = |i: [u32; 3], bit: u32| i.iter().fold(0, |g, &x| g << 1 | (x >> bit & 1) as u16);
+fn step_of(i: [u32; 3]) -> u16 {
     let level = (i[0] | i[1] | i[2]).trailing_zeros().min(30);
-    let coarse_first = if i[0] % 2 == 1 { 31 } else { 30 - level as u16 };
-    coarse_first * 64 + parity(i, level) * 8 + parity(i, level + 1)
+    if i[0] % 2 == 1 { 31 } else { 30 - level as u16 }
 }
 
 /// Three numbers in `[-1, 1]` that look random.
@@ -127,7 +122,7 @@ mod tests {
     use crate::vec3::dist;
 
     #[test]
-    fn the_lattice_fills_a_box_and_its_groups_are_sparse() {
+    fn the_lattice_fills_a_box_from_coarse_to_fine() {
         // the box [0, 2] x [0, 1] x [0, 1]
         let p = |i: usize| {
             [
@@ -150,18 +145,19 @@ mod tests {
             .map(|t| t.map(p))
             .collect();
         let h = 0.1;
-        let groups = interior_points(&triangles, [0.0; 3], h);
-        let count: usize = groups.iter().map(Vec::len).sum();
+        let steps = interior_points(&triangles, [0.0; 3], h);
+        let count: usize = steps.iter().map(Vec::len).sum();
         let expected = 2.0 * points_per_volume(h);
         assert!(
             (count as f64 / expected - 1.0).abs() < 0.1,
             "{count} of {expected}"
         );
-        for group in &groups {
-            for (i, a) in group.iter().enumerate() {
+        assert!(steps.windows(2).all(|s| s[0].len() < s[1].len()));
+        for step in &steps {
+            for (i, a) in step.iter().enumerate() {
                 assert!((0..3).all(|k| a[k] > -0.01 && a[k] < [2.01, 1.01, 1.01][k]));
-                for b in &group[i + 1..] {
-                    assert!(dist(*a, *b) > 1.99 * CELL * h);
+                for b in &step[i + 1..] {
+                    assert!(dist(*a, *b) > 0.99 * CELL * h);
                 }
             }
         }

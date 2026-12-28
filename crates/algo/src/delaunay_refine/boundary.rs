@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use rayon::prelude::*;
 use rmsh_model::Mesh;
 
 use crate::tet_complex::{FastMap, FastSet};
@@ -87,7 +88,8 @@ impl Boundary {
                 return Err(format!("two boundary nodes share the position {p:?}"));
             }
         }
-        orient_consistently(&mut tris, points.len())?;
+        let users = edge_users(&tris);
+        orient_consistently(&mut tris, points.len(), &users)?;
         let mut b = Boundary {
             points,
             node_ids,
@@ -96,7 +98,7 @@ impl Boundary {
             patches: Vec::new(),
         };
         b.orient_outward();
-        let (edges, patches) = feature_edges(&b);
+        let (edges, patches) = feature_edges(&b, &users);
         b.edges = edges;
         b.patches = patches;
         Ok(b)
@@ -186,20 +188,23 @@ fn boundary_polygons(mesh: &Mesh) -> Vec<Vec<u64>> {
         .collect()
 }
 
+/// The three edges of every triangle, as sorted keys with the triangle, in
+/// ascending order.
+fn edge_users(tris: &[[u32; 3]]) -> Vec<([u32; 2], usize)> {
+    let mut users: Vec<([u32; 2], usize)> = (tris.iter().enumerate())
+        .flat_map(|(k, &[a, b, c])| {
+            [[a, b], [b, c], [c, a]].map(|[p, q]| ([p.min(q), p.max(q)], k))
+        })
+        .collect();
+    users.par_sort_unstable();
+    users
+}
+
 /// The feature edges of the oriented boundary: every edge whose two
 /// triangles are not exactly coplanar (TetGen's `mergefacets`, at its exact
 /// limit). An edge with other than two triangles is a feature edge. Also
 /// returns the maximal coplanar patches (union-find over the merged edges).
-fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
-    let mut users: FastMap<[u32; 2], Vec<usize>> = FastMap::default();
-    for (k, t) in b.tris.iter().enumerate() {
-        for i in 0..3 {
-            let (p, q) = (t[i], t[(i + 1) % 3]);
-            users.entry([p.min(q), p.max(q)]).or_default().push(k);
-        }
-    }
-    let mut keys: Vec<[u32; 2]> = users.keys().copied().collect();
-    keys.sort_unstable();
+fn feature_edges(b: &Boundary, users: &[([u32; 2], usize)]) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
     let mut out = Vec::new();
     let mut parent: Vec<usize> = (0..b.tris.len()).collect();
     fn find(parent: &mut [usize], mut x: usize) -> usize {
@@ -209,13 +214,13 @@ fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
         }
         x
     }
-    for key in keys {
-        let ts = &users[&key];
-        if ts.len() != 2 {
+    for same in users.chunk_by(|a, b| a.0 == b.0) {
+        let key = same[0].0;
+        let &[(_, k0), (_, k1)] = same else {
             out.push(key);
             continue;
-        }
-        let (t0, t1) = (b.tris[ts[0]], b.tris[ts[1]]);
+        };
+        let (t0, t1) = (b.tris[k0], b.tris[k1]);
         // the apex of each triangle w.r.t. the shared edge
         let apex =
             |t: [u32; 3]| -> u32 { *t.iter().find(|v| **v != key[0] && **v != key[1]).unwrap() };
@@ -230,7 +235,7 @@ fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
         let a = crate::predicates::orient3d(x0, x1, x2, y);
         let c = crate::predicates::orient3d(y0, y1, y2, x);
         if a == Some(0) && c == Some(0) {
-            let (r0, r1) = (find(&mut parent, ts[0]), find(&mut parent, ts[1]));
+            let (r0, r1) = (find(&mut parent, k0), find(&mut parent, k1));
             if r0 != r1 {
                 parent[r0] = r1;
             }
@@ -251,72 +256,59 @@ fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
 /// Make the closed surface consistently oriented: every undirected edge in
 /// exactly two triangles walking it in opposite directions, and a single
 /// fan of triangles around every vertex.
-fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), String> {
-    let mut edge_tris: FastMap<[u32; 2], Vec<usize>> = FastMap::default();
-    for (k, t) in tris.iter().enumerate() {
-        for i in 0..3 {
-            let (a, b) = (t[i], t[(i + 1) % 3]);
-            edge_tris.entry([a.min(b), a.max(b)]).or_default().push(k);
-        }
+fn orient_consistently(
+    tris: &mut [[u32; 3]],
+    nverts: usize,
+    users: &[([u32; 2], usize)],
+) -> Result<(), String> {
+    // across each side, the triangle and whether it walks the side the same way
+    let mut across = vec![[(0, false); 3]; tris.len()];
+    for same in users.chunk_by(|a, b| a.0 == b.0) {
+        let [a, b] = same[0].0;
+        let &[(_, k0), (_, k1)] = same else {
+            return Err(match same.len() {
+                1 => format!("the boundary is not closed (edge {a}-{b} has one triangle)"),
+                n => format!("the boundary is not manifold (edge {a}-{b} has {n} triangles)"),
+            });
+        };
+        let side = |k: usize| {
+            let t: [u32; 3] = tris[k];
+            let forward = (0..3).find(|&i| [t[i], t[(i + 1) % 3]] == [a, b]);
+            let backward = (0..3).find(|&i| [t[i], t[(i + 1) % 3]] == [b, a]);
+            (
+                forward.or(backward).expect("the edge is one of `t`"),
+                forward.is_some(),
+            )
+        };
+        let ((i0, way0), (i1, way1)) = (side(k0), side(k1));
+        across[k0][i0] = (k1, way0 == way1);
+        across[k1][i1] = (k0, way0 == way1);
     }
-    if let Some(([a, b], users)) = edge_tris.iter().find(|(_, u)| u.len() != 2) {
-        return Err(match users.len() {
-            0..=1 => format!("the boundary is not closed (edge {a}-{b} has one triangle)"),
-            _ => format!(
-                "the boundary is not manifold (edge {a}-{b} has {} triangles)",
-                users.len()
-            ),
-        });
-    }
-    // Breadth-first: neighbours traverse the shared edge the other way.
-    let mut flipped = vec![false; tris.len()];
-    let mut visited = vec![false; tris.len()];
+    let mut flipped: Vec<Option<bool>> = vec![None; tris.len()];
     for seed in 0..tris.len() {
-        if visited[seed] {
+        if flipped[seed].is_some() {
             continue;
         }
-        visited[seed] = true;
-        let mut queue = VecDeque::new();
-        queue.push_back(seed);
-        while let Some(k) = queue.pop_front() {
-            let t = if flipped[k] {
-                let mut t = tris[k];
-                t.swap(1, 2);
-                t
-            } else {
-                tris[k]
-            };
-            for i in 0..3 {
-                let (a, b) = (t[i], t[(i + 1) % 3]);
-                let users = &edge_tris[&[a.min(b), a.max(b)]];
-                let j = users[0] ^ users[1] ^ k;
-                // the neighbour must walk b -> a
-                let u = if flipped[j] {
-                    let mut u = tris[j];
-                    u.swap(1, 2);
-                    u
-                } else {
-                    tris[j]
-                };
-                let opposite = (0..3).any(|i| u[i] == b && u[(i + 1) % 3] == a);
-                if visited[j] {
-                    if !opposite {
-                        return Err(format!(
-                            "the boundary is inconsistently oriented at edge {a}-{b}"
-                        ));
-                    }
-                    continue;
+        flipped[seed] = Some(false);
+        let mut queue = vec![seed];
+        while let Some(k) = queue.pop() {
+            for (i, &(j, same_way)) in across[k].iter().enumerate() {
+                let wanted = flipped[k].map(|f| f != same_way);
+                if flipped[j].is_none() {
+                    flipped[j] = wanted;
+                    queue.push(j);
+                } else if flipped[j] != wanted {
+                    return Err(format!(
+                        "the boundary is inconsistently oriented at edge {}-{}",
+                        tris[k][i],
+                        tris[k][(i + 1) % 3]
+                    ));
                 }
-                visited[j] = true;
-                if !opposite {
-                    flipped[j] = true;
-                }
-                queue.push_back(j);
             }
         }
     }
     for (k, f) in flipped.iter().enumerate() {
-        if *f {
+        if *f == Some(true) {
             tris[k].swap(1, 2);
         }
     }

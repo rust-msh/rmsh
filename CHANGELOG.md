@@ -96,12 +96,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   instead of rebuilding it in every pass, and colours nodes without building an
   adjacency list. Flips and edge removals are evaluated in parallel and carried
   out in a fixed order, so the result does not depend on the threads. Meshes
-  differ slightly. A cube with 76 thousand surface triangles is filled with 1.8
-  million tetrahedra in 4.3 s on 8 threads, which is still about five times
-  slower per tetrahedron than Gmsh 5.
+  differ slightly.
+- Filling a volume takes about half the time, after a study of Gmsh 5: points
+  are inserted along a space-filling curve in blocks that do not touch each
+  other, the vertices of the boundary go through the same code, the optimizer
+  remembers the quality of each tetrahedron, and planar faces are matched in
+  parallel. A cube with 76 thousand surface triangles is filled with 1.8 million
+  tetrahedra in 2.2 s on 8 threads and 8.5 s on one, against 4.6 s and 15.4 s
+  before. Meshes differ, with the same quality on average over 54 meshes; the
+  smallest angle of the `sphere` benchmark, which varies between 9 and 16
+  degrees with the order of the points, is now 11 degrees.
 - `volume_mesh_from_surface` optimizes a poor mesh once more before it tries
-  the former mesher: the smallest angle of the `sphere` benchmark goes from 13
-  to 16 degrees in half the time.
+  the former mesher.
 - `HxtParallelOptimizeStats::colors_used` is the most colours that a relocation
   sweep needed; only the nodes that a sweep evaluates are coloured.
 - The constrained Delaunay mesher scales to fine meshes. A planar face with
