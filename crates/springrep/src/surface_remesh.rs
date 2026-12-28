@@ -30,6 +30,7 @@ use springrep::math::{Vec2, Vec3};
 use springrep::topo::FaceId;
 
 use crate::geometry_source::principal_curvatures_of;
+use crate::surface_improve::{self, Patch};
 use crate::{Result, Solid, SpringrepError};
 
 /// How a sphere (a face with degenerate pole edges) is remeshed.
@@ -371,7 +372,9 @@ impl NodeRegistry {
 
     pub(crate) fn into_mesh(self, triangles: Vec<[u64; 3]>) -> Mesh {
         let mut mesh = Mesh::new();
-        for node in self.nodes {
+        // improving a face can leave nodes without a triangle
+        let used: HashSet<u64> = triangles.iter().flatten().copied().collect();
+        for node in self.nodes.into_iter().filter(|n| used.contains(&n.id)) {
             mesh.add_node(node);
         }
         for (i, t) in triangles.into_iter().enumerate() {
@@ -382,6 +385,10 @@ impl NodeRegistry {
             ));
         }
         mesh
+    }
+
+    fn set_position(&mut self, id: u64, [x, y, z]: [f64; 3]) {
+        self.nodes[(id - 1) as usize] = Node::new(id, x, y, z);
     }
 
     pub(crate) fn position(&self, id: u64) -> [f64; 3] {
@@ -474,13 +481,9 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
             .mesh_2d(&boundary.domain, &params)
         {
             Ok(mesh2d) => {
-                triangles.extend(map_face(
-                    &mesh2d,
-                    &surface,
-                    shape.face(face).reversed,
-                    &boundary,
-                    &mut registry,
-                ));
+                let reversed = shape.face(face).reversed;
+                let mapped = map_face(&mesh2d, &surface, reversed, &boundary, &mut registry);
+                triangles.extend(improve_face(mapped, &field, reversed, &mut registry));
                 report.remeshed.push(face.index());
             }
             Err(_) => {
@@ -722,6 +725,69 @@ fn signed_area(poly: &[Vec2]) -> f64 {
     area * 0.5
 }
 
+/// Faces whose smallest angle (degrees) is below this are remeshed again on the
+/// surface itself.
+const POOR_ANGLE_DEG: f64 = 30.0;
+
+/// Remesh a curved face on its surface when the plane it was meshed in left
+/// poor triangles; the face boundary stays.
+fn improve_face(
+    triangles: Vec<[u64; 3]>,
+    field: &FaceSizeField,
+    reversed: bool,
+    registry: &mut NodeRegistry,
+) -> Vec<[u64; 3]> {
+    if matches!(field.surface, Surface::Plane(_)) {
+        return triangles;
+    }
+    let mut ids: Vec<u64> = triangles.iter().flatten().copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let local: HashMap<u64, u32> = ids.iter().copied().zip(0..).collect();
+    let point = |id: &u64| {
+        let [x, y, z] = registry.position(*id);
+        Vec3::new(x, y, z)
+    };
+    let patch = Patch {
+        points: ids.iter().map(point).collect(),
+        triangles: triangles.iter().map(|t| t.map(|id| local[&id])).collect(),
+    };
+    if surface_improve::min_angle(&patch) >= POOR_ANGLE_DEG {
+        return triangles;
+    }
+    // the tip of a cone is a point of the shape, not of the mesh
+    let pinned: Vec<u32> = (0u32..)
+        .zip(&patch.points)
+        .filter(|(_, p)| matches!(&field.surface, Surface::Cone(c) if on_axis(c, **p)))
+        .map(|(v, _)| v)
+        .collect();
+    let size = |p: Vec3| field.length_at(field.surface.project(p));
+    let outward = if reversed { -1.0 } else { 1.0 };
+    let Some(better) = surface_improve::improve(
+        &patch,
+        &field.surface,
+        outward,
+        &pinned,
+        &size,
+        POOR_ANGLE_DEG,
+    ) else {
+        return triangles;
+    };
+    for (i, p) in better.points.iter().enumerate() {
+        match ids.get(i) {
+            Some(&id) => registry.set_position(id, [p.x, p.y, p.z]),
+            None => ids.push(registry.add([p.x, p.y, p.z])),
+        }
+    }
+    let global = better.triangles.iter();
+    global.map(|t| t.map(|v| ids[v as usize])).collect()
+}
+
+fn on_axis(cone: &springrep::geom::Cone, p: Vec3) -> bool {
+    let d = p - cone.frame.origin;
+    (d - cone.frame.z * d.dot(cone.frame.z)).norm() < 1.0e-9 * (1.0 + d.norm())
+}
+
 /// Map a 2-D face mesh to 3-D, reusing the shared boundary nodes and
 /// orienting every triangle against the face's outward normal.
 fn map_face(
@@ -890,6 +956,17 @@ mod tests {
             let (mesh, report) = surface_remesh(&solid, &RemeshOptions::with_size(h)).unwrap();
             assert!(!report.whole_surface_fallback, "{name} fell back");
             assert!(report.fallback.is_empty(), "{name}: {:?}", report.fallback);
+            if name == "block and ball" {
+                let points = mesh
+                    .elements
+                    .iter()
+                    .map(|e| [0, 1, 2].map(|k| mesh.nodes[&e.node_ids[k]].position));
+                for [a, b, c] in points {
+                    for (p, q, r) in [(a, b, c), (b, c, a), (c, a, b)] {
+                        assert!((q - p).angle(&(r - p)).to_degrees() > 20.0);
+                    }
+                }
+            }
             for e in &mesh.elements {
                 for k in 0..3 {
                     let [p, q] = [k, (k + 1) % 3].map(|k| mesh.nodes[&e.node_ids[k]].position);

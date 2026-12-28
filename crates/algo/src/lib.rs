@@ -103,6 +103,7 @@ pub use size_field::{
 // ─── 2-D surface meshing algorithms ──────────────────────────────────────────
 
 /// MeshAdapt 2-D: local edge-split/collapse/swap refinement (Gmsh algo 1).
+mod local_flips;
 pub mod mesh_adapt_2d;
 pub use mesh_adapt_2d::MeshAdapt2D;
 

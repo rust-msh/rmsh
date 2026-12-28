@@ -42,9 +42,8 @@
 //! **Not yet implemented** — this module provides the public API skeleton only.
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
-use std::collections::{HashMap, HashSet};
 
-use crate::mesh_optimize::segment_pierces_triangle;
+use crate::local_flips::optimize_local_face_flips;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
 use crate::traits::{MeshAlgoError, MeshParams, Mesher3D};
 
@@ -401,11 +400,10 @@ fn refine_bad_tetrahedra(
     // and explodes p95 to ~461; end-of-refine convergence converges the
     // p95 from 20.6 to 8.9 instead. The loop stays flip-free.)
     let convergence_budget = mesh.elements.len().saturating_mul(4) + 64;
-    let (face_flips, edge_flips, edge_sliver_flips) =
-        optimize_local_face_flips(&mut mesh, &mut next_elem_id, convergence_budget)?;
-    stats.local_face_flips += face_flips;
-    stats.local_edge_flips += edge_flips;
-    stats.local_edge_sliver_accepts += edge_sliver_flips;
+    let flips = optimize_local_face_flips(&mut mesh, &mut next_elem_id, convergence_budget);
+    stats.local_face_flips += flips.face;
+    stats.local_edge_flips += flips.edge;
+    stats.local_edge_sliver_accepts += flips.edge_sliver;
 
     if should_log_refinement_stats() {
         eprintln!(
@@ -442,480 +440,6 @@ struct RefinementStats {
     local_edge_sliver_accepts: usize,
     exits_no_worst: usize,
     exits_quality_satisfied: usize,
-}
-
-// The 3-D quality card's spindle rework optimizer (best-improving
-// bistellar flip per pass, sliver-pressure phased), wired into the
-// refinement loop: an annealing arm after every split plus a final
-// convergence arm.
-fn optimize_local_face_flips(
-    mesh: &mut Mesh,
-    next_elem_id: &mut u64,
-    max_passes: usize,
-) -> Result<(usize, usize, usize), MeshAlgoError> {
-    let mut accepted_face = 0usize;
-    let mut accepted_edge = 0usize;
-    let mut accepted_edge_sliver = 0usize;
-    // Edges a relaxed 3-2 flip has removed. Such a flip may lower the worst
-    // angle, so a 2-3 flip can bring the edge straight back; accepting the
-    // relaxed flip again would alternate the two until `max_passes`, each
-    // pass scanning the whole mesh.
-    let mut relaxed_edges: HashSet<[u64; 2]> = HashSet::new();
-    for _ in 0..max_passes {
-        let mut face_map: HashMap<[u64; 3], Vec<(usize, u64)>> = HashMap::new();
-        let mut edge_map: HashMap<[u64; 2], Vec<usize>> = HashMap::new();
-        for (ti, e) in mesh.elements.iter().enumerate() {
-            if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
-                continue;
-            }
-            let n = [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]];
-            let faces = [
-                ([n[0], n[1], n[2]], n[3]),
-                ([n[0], n[1], n[3]], n[2]),
-                ([n[0], n[2], n[3]], n[1]),
-                ([n[1], n[2], n[3]], n[0]),
-            ];
-            for (mut f, opp) in faces {
-                f.sort_unstable();
-                face_map.entry(f).or_default().push((ti, opp));
-            }
-            for (mut e2, _) in [
-                ([n[0], n[1]], n[2]),
-                ([n[0], n[2]], n[1]),
-                ([n[0], n[3]], n[1]),
-                ([n[1], n[2]], n[0]),
-                ([n[1], n[3]], n[0]),
-                ([n[2], n[3]], n[0]),
-            ] {
-                e2.sort_unstable();
-                edge_map.entry(e2).or_default().push(ti);
-            }
-        }
-
-        let mut did_flip = false;
-        let prefer_edge_phase = has_sliver_pressure(mesh, 0.30, 0.12);
-        let mut best_face_flip: Option<(usize, usize, [[u64; 4]; 3], (f64, f64, f64))> = None;
-        let mut face_entries: Vec<_> = face_map.into_iter().collect();
-        face_entries.sort_by_key(|(face, _)| *face);
-        for (face, adjacent) in face_entries {
-            if adjacent.len() != 2 {
-                continue;
-            }
-            let (t0, o0) = adjacent[0];
-            let (t1, o1) = adjacent[1];
-            if t0 == t1 || o0 == o1 {
-                continue;
-            }
-            let Some(e0) = mesh.elements.get(t0) else {
-                continue;
-            };
-            let Some(e1) = mesh.elements.get(t1) else {
-                continue;
-            };
-            if e0.etype != ElementType::Tetrahedron4
-                || e1.etype != ElementType::Tetrahedron4
-                || e0.node_ids.len() != 4
-                || e1.node_ids.len() != 4
-            {
-                continue;
-            }
-
-            let old_tets = [
-                [
-                    e0.node_ids[0],
-                    e0.node_ids[1],
-                    e0.node_ids[2],
-                    e0.node_ids[3],
-                ],
-                [
-                    e1.node_ids[0],
-                    e1.node_ids[1],
-                    e1.node_ids[2],
-                    e1.node_ids[3],
-                ],
-            ];
-            let new_tets = [
-                [o0, o1, face[0], face[1]],
-                [o0, o1, face[1], face[2]],
-                [o0, o1, face[2], face[0]],
-            ];
-
-            // Bistellar 2-3 validity: the new edge (o0, o1) must strictly
-            // pierce the interior of the removed shared face, so the three
-            // replacement tets decompose exactly the old pair's region. Same
-            // gate as mesh_optimize::edge_swap_pass.
-            let pierces = (|| {
-                Some(segment_pierces_triangle(
-                    node_xyz_from_mesh(mesh, o0).ok()?,
-                    node_xyz_from_mesh(mesh, o1).ok()?,
-                    [
-                        node_xyz_from_mesh(mesh, face[0]).ok()?,
-                        node_xyz_from_mesh(mesh, face[1]).ok()?,
-                        node_xyz_from_mesh(mesh, face[2]).ok()?,
-                    ],
-                ))
-            })();
-            if pierces != Some(true) {
-                continue;
-            }
-
-            let Some((old_d, old_s, old_r)) = aggregate_tet_quality(mesh, &old_tets) else {
-                continue;
-            };
-            let Some((new_d, new_s, new_r)) = aggregate_tet_quality(mesh, &new_tets) else {
-                continue;
-            };
-
-            let improves = (new_d > old_d + 1e-6)
-                || ((new_d - old_d).abs() < 1e-6
-                    && ((new_s < old_s - 1e-9)
-                        || ((new_s - old_s).abs() < 1e-9 && new_r < old_r - 1e-9)));
-            if !improves {
-                continue;
-            }
-
-            let new_quality = (new_d, new_s, new_r);
-            match best_face_flip {
-                Some((_, _, _, best_q)) if !is_better_quality(new_quality, best_q) => {}
-                _ => best_face_flip = Some((t0, t1, new_tets, new_quality)),
-            }
-        }
-
-        if !prefer_edge_phase {
-            if let Some((t0, t1, new_tets, _)) = best_face_flip {
-                let hi = t0.max(t1);
-                let lo = t0.min(t1);
-                mesh.elements.swap_remove(hi);
-                mesh.elements.swap_remove(lo);
-
-                for tet in new_tets {
-                    mesh.add_element(Element::new(
-                        *next_elem_id,
-                        ElementType::Tetrahedron4,
-                        vec![tet[0], tet[1], tet[2], tet[3]],
-                    ));
-                    *next_elem_id = next_elem_id.saturating_add(1);
-                }
-
-                accepted_face += 1;
-                did_flip = true;
-            }
-        }
-
-        if !did_flip {
-            let mut best_edge_flip: Option<(
-                Vec<usize>,
-                [[u64; 4]; 2],
-                (f64, f64, f64),
-                f64,
-                bool,
-            )> = None;
-            let mut edge_entries: Vec<_> = edge_map.into_iter().collect();
-            edge_entries.sort_by_key(|(edge, _)| *edge);
-            for (edge, adjacent) in edge_entries {
-                if adjacent.len() != 3 {
-                    continue;
-                }
-
-                let Some(e0) = mesh.elements.get(adjacent[0]) else {
-                    continue;
-                };
-                let Some(e1) = mesh.elements.get(adjacent[1]) else {
-                    continue;
-                };
-                let Some(e2) = mesh.elements.get(adjacent[2]) else {
-                    continue;
-                };
-                if e0.etype != ElementType::Tetrahedron4
-                    || e1.etype != ElementType::Tetrahedron4
-                    || e2.etype != ElementType::Tetrahedron4
-                    || e0.node_ids.len() != 4
-                    || e1.node_ids.len() != 4
-                    || e2.node_ids.len() != 4
-                {
-                    continue;
-                }
-
-                let u = edge[0];
-                let v = edge[1];
-                let mut opposite_pairs = Vec::<[u64; 2]>::with_capacity(3);
-                let mut opposite_vertices = Vec::<u64>::with_capacity(3);
-                let mut old_tets = [[0_u64; 4]; 3];
-                let mut valid = true;
-
-                for (slot, &ti) in adjacent.iter().enumerate() {
-                    let Some(e) = mesh.elements.get(ti) else {
-                        valid = false;
-                        break;
-                    };
-                    let n = [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]];
-                    old_tets[slot] = n;
-
-                    let mut opp = Vec::<u64>::with_capacity(2);
-                    for &nid in &n {
-                        if nid != u && nid != v {
-                            opp.push(nid);
-                        }
-                    }
-                    if opp.len() != 2 {
-                        valid = false;
-                        break;
-                    }
-                    if !n.contains(&u) || !n.contains(&v) {
-                        valid = false;
-                        break;
-                    }
-                    opp.sort_unstable();
-                    opposite_pairs.push([opp[0], opp[1]]);
-                    opposite_vertices.push(opp[0]);
-                    opposite_vertices.push(opp[1]);
-                }
-                if !valid {
-                    continue;
-                }
-
-                opposite_vertices.sort_unstable();
-                opposite_vertices.dedup();
-                if opposite_vertices.len() != 3 {
-                    continue;
-                }
-                let a = opposite_vertices[0];
-                let b = opposite_vertices[1];
-                let c = opposite_vertices[2];
-                let mut need = vec![[a, b], [b, c], [a, c]];
-                for p in &mut need {
-                    p.sort_unstable();
-                }
-                let mut got = opposite_pairs.clone();
-                got.sort_unstable();
-                need.sort_unstable();
-                if got != need {
-                    continue;
-                }
-
-                // Bistellar 3-2 validity: the removed edge must pierce the
-                // interior of the opposite triangle, so the replacement pair
-                // decomposes exactly the three ring tets' region. Same gate
-                // as mesh_optimize::edge_removal_pass_3_2.
-                let pierces = (|| {
-                    Some(segment_pierces_triangle(
-                        node_xyz_from_mesh(mesh, u).ok()?,
-                        node_xyz_from_mesh(mesh, v).ok()?,
-                        [
-                            node_xyz_from_mesh(mesh, a).ok()?,
-                            node_xyz_from_mesh(mesh, b).ok()?,
-                            node_xyz_from_mesh(mesh, c).ok()?,
-                        ],
-                    ))
-                })();
-                if pierces != Some(true) {
-                    continue;
-                }
-
-                let new_tets = [[a, b, c, u], [a, b, c, v]];
-                let Some((old_d, old_s, old_r)) = aggregate_tet_quality(mesh, &old_tets) else {
-                    continue;
-                };
-                let Some((new_d, new_s, new_r)) = aggregate_tet_quality(mesh, &new_tets) else {
-                    continue;
-                };
-
-                let strict_improves = (new_d > old_d + 1e-6)
-                    || ((new_d - old_d).abs() < 1e-6
-                        && ((new_s < old_s - 1e-9)
-                            || ((new_s - old_s).abs() < 1e-9 && new_r < old_r - 1e-9)));
-                let sliver_delta = old_s - new_s;
-                let strong_sliver_reduction = old_s >= 0.66 && new_s <= 0.34;
-                let sliver_relaxed_improves = !relaxed_edges.contains(&edge)
-                    && (sliver_delta > 0.08 || strong_sliver_reduction)
-                    && new_d >= old_d * 0.70
-                    && new_r <= old_r * 1.35;
-                if !strict_improves && !sliver_relaxed_improves {
-                    continue;
-                }
-
-                let new_quality = (new_d, new_s, new_r);
-                let mut remove = vec![adjacent[0], adjacent[1], adjacent[2]];
-                remove.sort_unstable();
-                remove.reverse();
-
-                let used_sliver_relaxed = !strict_improves && sliver_relaxed_improves;
-
-                match best_edge_flip {
-                    Some((_, _, best_q, best_sliver_delta, best_relaxed)) => {
-                        let prefer = if sliver_delta > best_sliver_delta + 1e-9 {
-                            true
-                        } else if (sliver_delta - best_sliver_delta).abs() < 1e-9 {
-                            if used_sliver_relaxed != best_relaxed {
-                                !used_sliver_relaxed
-                            } else {
-                                is_better_quality(new_quality, best_q)
-                            }
-                        } else {
-                            false
-                        };
-                        if prefer {
-                            best_edge_flip = Some((
-                                remove,
-                                new_tets,
-                                new_quality,
-                                sliver_delta,
-                                used_sliver_relaxed,
-                            ));
-                        }
-                    }
-                    _ => {
-                        best_edge_flip = Some((
-                            remove,
-                            new_tets,
-                            new_quality,
-                            sliver_delta,
-                            used_sliver_relaxed,
-                        ))
-                    }
-                }
-            }
-
-            if let Some((remove, new_tets, _q, _d, used_sliver_relaxed)) = best_edge_flip {
-                for idx in remove {
-                    mesh.elements.swap_remove(idx);
-                }
-
-                for tet in new_tets {
-                    mesh.add_element(Element::new(
-                        *next_elem_id,
-                        ElementType::Tetrahedron4,
-                        vec![tet[0], tet[1], tet[2], tet[3]],
-                    ));
-                    *next_elem_id = next_elem_id.saturating_add(1);
-                }
-
-                accepted_edge += 1;
-                if used_sliver_relaxed {
-                    relaxed_edges.insert(removed_edge(&new_tets));
-                    accepted_edge_sliver += 1;
-                }
-                did_flip = true;
-            }
-        }
-
-        if !did_flip && prefer_edge_phase {
-            if let Some((t0, t1, new_tets, _)) = best_face_flip {
-                let hi = t0.max(t1);
-                let lo = t0.min(t1);
-                mesh.elements.swap_remove(hi);
-                mesh.elements.swap_remove(lo);
-
-                for tet in new_tets {
-                    mesh.add_element(Element::new(
-                        *next_elem_id,
-                        ElementType::Tetrahedron4,
-                        vec![tet[0], tet[1], tet[2], tet[3]],
-                    ));
-                    *next_elem_id = next_elem_id.saturating_add(1);
-                }
-
-                accepted_face += 1;
-                did_flip = true;
-            }
-        }
-
-        if !did_flip {
-            break;
-        }
-    }
-    Ok((accepted_face, accepted_edge, accepted_edge_sliver))
-}
-
-/// The edge a 3-2 flip removed: the apexes of its two tetrahedra, sorted.
-fn removed_edge(new_tets: &[[u64; 4]; 2]) -> [u64; 2] {
-    let (u, v) = (new_tets[0][3], new_tets[1][3]);
-    [u.min(v), u.max(v)]
-}
-
-fn is_better_quality(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
-    (a.0 > b.0 + 1e-6)
-        || ((a.0 - b.0).abs() < 1e-6
-            && ((a.1 < b.1 - 1e-9) || ((a.1 - b.1).abs() < 1e-9 && a.2 < b.2 - 1e-9)))
-}
-
-fn has_sliver_pressure(
-    mesh: &Mesh,
-    sliver_fraction_threshold: f64,
-    min_dihedral_threshold: f64,
-) -> bool {
-    let mut total = 0usize;
-    let mut sliver_like = 0usize;
-    let mut global_min_d = f64::MAX;
-
-    for e in &mesh.elements {
-        if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
-            continue;
-        }
-        let Ok(a) = node_xyz_from_mesh(mesh, e.node_ids[0]) else {
-            continue;
-        };
-        let Ok(b) = node_xyz_from_mesh(mesh, e.node_ids[1]) else {
-            continue;
-        };
-        let Ok(c) = node_xyz_from_mesh(mesh, e.node_ids[2]) else {
-            continue;
-        };
-        let Ok(d) = node_xyz_from_mesh(mesh, e.node_ids[3]) else {
-            continue;
-        };
-        let v = tetra_volume(a, b, c, d);
-        if v <= 1e-15 {
-            continue;
-        }
-
-        total += 1;
-        let dmin = min_dihedral_points(a, b, c, d);
-        let r = radius_edge_ratio_points(a, b, c, d);
-        if !dmin.is_finite() || !r.is_finite() {
-            continue;
-        }
-        global_min_d = global_min_d.min(dmin);
-        if dmin < 6.0 && r > 1.8 {
-            sliver_like += 1;
-        }
-    }
-
-    if total == 0 {
-        return false;
-    }
-
-    let sliver_frac = sliver_like as f64 / total as f64;
-    sliver_frac >= sliver_fraction_threshold || global_min_d <= min_dihedral_threshold
-}
-
-fn aggregate_tet_quality(mesh: &Mesh, tets: &[[u64; 4]]) -> Option<(f64, f64, f64)> {
-    let mut min_d = f64::MAX;
-    let mut max_r = 0.0_f64;
-    let mut sliver_like = 0usize;
-    for tet in tets {
-        let a = node_xyz_from_mesh(mesh, tet[0]).ok()?;
-        let b = node_xyz_from_mesh(mesh, tet[1]).ok()?;
-        let c = node_xyz_from_mesh(mesh, tet[2]).ok()?;
-        let d = node_xyz_from_mesh(mesh, tet[3]).ok()?;
-        let v = tetra_volume(a, b, c, d);
-        if v <= 1e-15 {
-            return None;
-        }
-
-        let dmin = min_dihedral_points(a, b, c, d);
-        let r = radius_edge_ratio_points(a, b, c, d);
-        if !dmin.is_finite() || !r.is_finite() {
-            return None;
-        }
-
-        min_d = min_d.min(dmin);
-        max_r = max_r.max(r);
-        if dmin < 6.0 && r > 1.8 {
-            sliver_like += 1;
-        }
-    }
-    Some((min_d, sliver_like as f64 / (tets.len() as f64), max_r))
 }
 
 fn should_log_refinement_stats() -> bool {
@@ -984,7 +508,7 @@ fn tetra_centroid_from_mesh(mesh: &Mesh, tet: &[u64]) -> Result<[f64; 3], MeshAl
     Ok([sum[0] * 0.25, sum[1] * 0.25, sum[2] * 0.25])
 }
 
-fn node_xyz_from_mesh(mesh: &Mesh, node_id: u64) -> Result<[f64; 3], MeshAlgoError> {
+pub(crate) fn node_xyz_from_mesh(mesh: &Mesh, node_id: u64) -> Result<[f64; 3], MeshAlgoError> {
     let node = mesh
         .nodes
         .get(&node_id)
@@ -1149,7 +673,7 @@ fn point_in_tetrahedron(
     v0 > eps && v1 > eps && v2 > eps && v3 > eps
 }
 
-fn min_dihedral_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+pub(crate) fn min_dihedral_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
     [
         dihedral(a, b, c, d),
         dihedral(a, c, b, d),
@@ -1162,7 +686,7 @@ fn min_dihedral_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f6
     .fold(f64::MAX, f64::min)
 }
 
-fn radius_edge_ratio_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+pub(crate) fn radius_edge_ratio_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
     let nodes = [a, b, c, d];
     radius_edge_ratio(&nodes, [0, 1, 2, 3])
 }
@@ -1418,7 +942,7 @@ fn select_fallback_refinement_point(
     best_strict.or(best).map(|(p, _, _, _)| p)
 }
 
-fn tetra_volume(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+pub(crate) fn tetra_volume(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
     let ad = [a[0] - d[0], a[1] - d[1], a[2] - d[2]];
     let bd = [b[0] - d[0], b[1] - d[1], b[2] - d[2]];
     let cd = [c[0] - d[0], c[1] - d[1], c[2] - d[2]];
@@ -1753,7 +1277,7 @@ mod tests {
         let before_volume = total_volume(&mesh);
 
         let mut next_elem_id = 10_u64;
-        optimize_local_face_flips(&mut mesh, &mut next_elem_id, 4).expect("flip pass");
+        optimize_local_face_flips(&mut mesh, &mut next_elem_id, 4);
 
         let after_volume = total_volume(&mesh);
         let drift = (after_volume - before_volume).abs();
@@ -2025,12 +1549,11 @@ mod tests {
 
         let before_tets = mesh.elements_by_dimension(3).len();
         let mut next_elem_id = 10_u64;
-        let (face_flips, edge_flips, _edge_sliver_flips) =
-            optimize_local_face_flips(&mut mesh, &mut next_elem_id, 2).expect("flip pass");
+        let flips = optimize_local_face_flips(&mut mesh, &mut next_elem_id, 2);
         let after_tets = mesh.elements_by_dimension(3).len();
 
         assert!(
-            face_flips + edge_flips > 0,
+            flips.face + flips.edge > 0,
             "expected at least one local flip to activate"
         );
         assert_eq!(before_tets, 3);
@@ -2057,9 +1580,12 @@ mod tests {
             mesh.add_element(Element::new(id, ElementType::Tetrahedron4, nodes.to_vec()));
         }
         let mut next_elem_id = 10_u64;
-        let (face, edge, relaxed) =
-            optimize_local_face_flips(&mut mesh, &mut next_elem_id, 200).expect("flip pass");
-        assert_eq!(relaxed, 1, "the fixture must exercise the relaxed flip");
+        let flips = optimize_local_face_flips(&mut mesh, &mut next_elem_id, 200);
+        let (face, edge) = (flips.face, flips.edge);
+        assert_eq!(
+            flips.edge_sliver, 1,
+            "the fixture must exercise the relaxed flip"
+        );
         assert!(face + edge <= 3, "{face} 2-3 and {edge} 3-2 flips");
     }
 
@@ -2097,16 +1623,16 @@ mod tests {
         let before_volume = total_volume(&mesh);
 
         let mut next_elem_id = 10_u64;
-        let (face_flips, edge_flips, _edge_sliver_flips) =
-            optimize_local_face_flips(&mut mesh, &mut next_elem_id, 2).expect("flip pass");
+        let flips = optimize_local_face_flips(&mut mesh, &mut next_elem_id, 2);
 
-        assert_eq!(edge_flips, 0, "invalid 3-2 flip must not be applied");
+        assert_eq!(flips.edge, 0, "invalid 3-2 flip must not be applied");
         let after_volume = total_volume(&mesh);
         let drift = (after_volume - before_volume).abs();
         assert!(
             drift <= 1e-12 * before_volume,
             "invalid flip corrupted the union volume: before={before_volume:e}, \
-             after={after_volume:e}, drift={drift:e}, face_flips={face_flips}"
+             after={after_volume:e}, drift={drift:e}, face_flips={}",
+            flips.face
         );
     }
 

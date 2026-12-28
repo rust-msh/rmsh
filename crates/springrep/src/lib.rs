@@ -26,6 +26,7 @@ pub mod mesh;
 pub mod primitives;
 pub mod sphere_patches;
 pub mod step;
+mod surface_improve;
 pub mod surface_remesh;
 pub mod transform;
 

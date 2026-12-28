@@ -54,6 +54,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are now unrolled, sphere patches projected stereographically, other faces
   scaled to length, and the boundary is kept
   (`FrontalDelaunay2D::with_fixed_boundary`).
+- Curved faces left with angles below 30 degrees are remeshed on the surface
+  (split, collapse, flip, smooth, after Botsch and Kobbelt): a block joined
+  with a ball goes from 5.6 to 29 degrees.
+- The flips after the legacy 3-D refinement re-evaluate only what the last
+  flip touched, with the same result: a torus of 34,000 tetrahedra takes 0.9 s
+  instead of 9.
 - The 2-D point triangulation repairs its neighbour links after every change;
   about half were wrong, which made large faces up to ten times slower.
 - Both volume optimizers remove interior edges with rings of four to seven
