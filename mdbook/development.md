@@ -52,8 +52,8 @@ cargo xtask-release bench
 - `audit.yml`：依赖变更和每日 `cargo audit`。`Cargo.lock` 有意不入库，workflow 里用 `cargo generate-lockfile` 生成后再审计。
 - `release.yml`：tag 触发的发布流水线。
 - `docs.yml`：mdBook 构建，main 推送时部署到 GitHub Pages。
-- `bench.yml`：每个 PR/推送跑 rmsh 实现并做质量门禁（`--quality-only --reps 1`），每周/手动安装发行版 `gmsh`、`tetgen` 跑完整外部工具矩阵；报告作为 artifact 上传。
-- `bench-docker.yml`：手动/每周构建固定版本的五工具 Docker 镜像并跑完整矩阵；见 `benchmarks/docker/Dockerfile`。
+- `bench.yml`：每个 PR/推送跑 rmsh 快速子集并做质量门禁（`--quality-only --reps 1`），每周/手动用发行版 `gmsh`、`tetgen` 跑快速 smoke；报告作为 artifact 上传。
+- `bench-docker.yml`：手动/每周构建固定版本的五工具 Docker 镜像并跑完整矩阵（已验证 gmsh 4.14.0 / TetGen 1.6.3 / MMG 5.8.0 / Netgen 6.2.2608 / Triangle 2005）；见 `benchmarks/docker/Dockerfile`。
 
 ## 发布
 

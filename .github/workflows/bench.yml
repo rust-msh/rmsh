@@ -86,8 +86,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gmsh tetgen
 
-      - name: Run the full matrix
-        run: cargo xtask-release bench --reps 2 --verbose --out target/bench-tools
+      - name: Run a distro smoke matrix
+        # Fast cases only: the curved candidate cases can spend a long time
+        # in a distro Gmsh/TetGen invocation. The pinned full matrix runs in
+        # bench-docker.yml; this job only checks the apt adapters.
+        run: >-
+          cargo xtask-release bench
+          --reps 1 --timeout 60
+          --case cube --case cube_h --case plate_with_hole
+          --verbose --out target/bench-tools
 
       - name: Upload report
         if: always()

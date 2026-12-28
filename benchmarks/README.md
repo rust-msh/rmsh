@@ -214,7 +214,10 @@ uses a fast subset (`cube_h`, `cube_remeshed`, `plate_with_hole`, `l_shape`)
 with `--reps 1`: quality is deterministic, and only time needs repetitions
 (which CI does not gate). The curved/bracket cases are slow on the 2-core
 public runner, so they run in the weekly `external-tools` and Docker jobs,
-which use `--verbose` and upload the full report.
+which use `--verbose` and upload the full report. The weekly
+`external-tools` job is a distro smoke on three fast cases (Gmsh/TetGen from
+apt); the full five-tool matrix runs in `bench-docker.yml` with the pinned
+image.
 
 ### Docker toolchain
 

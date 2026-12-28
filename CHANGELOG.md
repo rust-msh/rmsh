@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `benchmarks/docker/Dockerfile`: pinned Gmsh 4.14.0, TetGen 1.6.3,
   MMG 5.8.0, Netgen 6.2.2608 and Triangle 2005/32-bit on Ubuntu 24.04,
   built and run by `bench-docker.yml` on a weekly schedule or manually.
+  The first full run exercised all five adapters on all ten cases.
 
 ### Changed
 
