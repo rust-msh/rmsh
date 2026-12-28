@@ -49,6 +49,8 @@ The benchmark and real product path use `Delaunay3D::with_quality_gate()`. When 
 2. Run the TetGen-style constrained Delaunay candidate.
 3. If the candidate passes the hard gate (**minimum dihedral ≥ 5°, p95 radius-edge ≤ 2.0, sliver fraction ≤ 0.1%**) while the legacy mesh does not, take the candidate; if both pass or both fail, take the higher quality score. The score is `min_dihedral - 2·p95_radius_edge - 100·sliver_fraction`.
 
+`volume_mesh_from_surface`, the entry point for solids, uses `Hxt3D::with_quality_gate()`: this mesh followed by the parallel volume optimizer, whose result is kept when its score is higher.
+
 The "raw" variants (`rmsh-delaunay-3d-raw` etc.) are the pure algorithm output with the gate off; their quality is poor on dense curved boundaries. Comparisons against external tools use the product path.
 
 The cost is here too: the candidate runs the constrained Delaunay and two quality evaluations, so the product path is much slower than raw on small meshes. The benchmark reports both, so raw timings are never presented as product timings.

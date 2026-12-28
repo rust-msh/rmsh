@@ -10,8 +10,8 @@
 //! an improvement, and their cost grows with the cube of the length.
 
 use super::{
-    Incidence, QualityMetric, TetMesh, affected_quality, quality_tuple_better, signed_volume_tet,
-    tet_edge_map,
+    Incidence, QualityMetric, TetMesh, affected_quality, poor_edges, quality_tuple_better,
+    signed_volume_tet,
 };
 
 /// The longest ring considered.
@@ -29,20 +29,16 @@ pub(crate) struct EdgeRemovals {
     pub(crate) tets_added: usize,
 }
 
-/// Remove every interior edge whose ring can be re-triangulated with a
+/// Remove every interior edge of a poor tetrahedron whose ring can be re-triangulated with a
 /// strictly better worst tetrahedron. An edge is tried again only after the
 /// tetrahedra at both of its end points have changed.
 pub(crate) fn edge_removal_pass(tm: &mut TetMesh, metric: QualityMetric) -> EdgeRemovals {
     let mut out = EdgeRemovals::default();
     let mut touched = vec![true; tm.nodes.len()];
     for _ in 0..MAX_SWEEPS {
-        let candidates: Vec<[u32; 2]> = tet_edge_map(tm)
+        let candidates: Vec<[u32; 2]> = poor_edges(tm, metric)
             .into_iter()
-            .filter(|(edge, ring)| {
-                (MIN_RING..=MAX_RING).contains(&ring.len())
-                    && edge.iter().all(|&n| touched[n as usize])
-            })
-            .map(|(edge, _)| edge)
+            .filter(|edge| edge.iter().all(|&n| touched[n as usize]))
             .collect();
         touched.fill(false);
         let mut incidence = Incidence::new(tm);

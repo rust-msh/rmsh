@@ -3,7 +3,8 @@
 //! This is the kernel-neutral half the old kernel bridge carried. It starts
 //! from an [`rmsh_model::Mesh`] of triangles (any kernel integration can
 //! produce one), validates that it is a closed manifold shell, and fills it
-//! with tetrahedra through [`Delaunay3D`].
+//! with tetrahedra through [`Hxt3D`]: quality-gated Delaunay meshing and
+//! volume optimization.
 //!
 //! [`inspect_volume_mesh`] is the no-solver validation: total volume and the
 //! tetrahedral quality statistics, so a consumer can assert volume
@@ -15,7 +16,7 @@ use rmsh_model::{Element, ElementType, Mesh};
 use thiserror::Error;
 
 use crate::corpus::{TetQualityStats, tet_quality_stats};
-use crate::delaunay_3d::Delaunay3D;
+use crate::hxt_3d::Hxt3D;
 use crate::traits::{MeshParams, Mesher3D};
 
 /// A volume-meshing failure, with the reason a consumer needs to act on.
@@ -74,6 +75,10 @@ impl VolumeMeshReport {
 ///
 /// The surface must be a closed manifold triangle shell; anything else is a
 /// typed error rather than a partial volume mesh.
+///
+/// The input triangles are the boundary of the result.
+/// [`MeshParams::optimize_passes`] bounds the rounds of the volume optimizer;
+/// `0` turns it off.
 pub fn volume_mesh_from_surface(
     surface: &Mesh,
     params: &MeshParams,
@@ -88,7 +93,7 @@ pub fn volume_mesh_from_surface(
     }
     check_closed_shell(surface).map_err(VolumeMeshError::NotClosed)?;
 
-    Delaunay3D::new()
+    Hxt3D::new()
         .with_quality_gate()
         .mesh_3d(surface, params)
         .map_err(|e| VolumeMeshError::Meshing(e.to_string()))

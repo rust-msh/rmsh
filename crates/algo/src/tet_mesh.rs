@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use rayon::prelude::*;
 use rmsh_model::{ElementType, Mesh};
 
 // ─── Structs ─────────────────────────────────────────────────────────────────
@@ -95,24 +96,21 @@ impl TetMesh {
             tet.neighbors = [u32::MAX; 4];
         }
 
-        // Build face → [(tet_idx, face_idx)] map with sorted keys.
-        let mut face_map: HashMap<[u32; 3], Vec<(u32, u32)>> =
-            HashMap::with_capacity(self.tets.len() * 2);
-        for (ti, _tet) in self.tets.iter().enumerate() {
-            for fi in 0..4u32 {
-                let mut face = self.face_nodes(ti, fi as usize);
+        let mut faces: Vec<([u32; 3], u32, u32)> = Vec::with_capacity(self.tets.len() * 4);
+        for ti in 0..self.tets.len() {
+            for fi in 0..4 {
+                let mut face = self.face_nodes(ti, fi);
                 face.sort_unstable();
-                face_map.entry(face).or_default().push((ti as u32, fi));
+                faces.push((face, ti as u32, fi as u32));
             }
         }
-
-        // Link exactly-2 entries (interior faces).
-        for entries in face_map.values() {
-            if entries.len() != 2 {
-                continue;
-            }
-            let (t0, f0) = entries[0];
-            let (t1, f1) = entries[1];
+        faces.par_sort_unstable();
+        // a face of exactly two tets is an interior one
+        for pair in faces
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter(|run| run.len() == 2)
+        {
+            let ((_, t0, f0), (_, t1, f1)) = (pair[0], pair[1]);
             self.tets[t0 as usize].neighbors[f0 as usize] = t1;
             self.tets[t1 as usize].neighbors[f1 as usize] = t0;
         }

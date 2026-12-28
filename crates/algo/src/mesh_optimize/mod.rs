@@ -57,8 +57,9 @@ mod edge_removal;
 
 pub(crate) use edge_removal::edge_removal_pass;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
+use rayon::prelude::*;
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::tet_mesh::{Tet, TetMesh};
@@ -841,36 +842,59 @@ fn boundary_node_set(tm: &TetMesh) -> HashSet<u32> {
     set
 }
 
-/// Unique edges as sorted `[min, max]` keys in ascending order.
-fn tet_edge_map(tm: &TetMesh) -> BTreeMap<[u32; 2], Vec<u32>> {
-    let mut map: BTreeMap<[u32; 2], Vec<u32>> = BTreeMap::new();
-    for (ti, tet) in tm.tets.iter().enumerate() {
-        let n = tet.nodes;
-        for (a, b) in [
-            (n[0], n[1]),
-            (n[0], n[2]),
-            (n[0], n[3]),
-            (n[1], n[2]),
-            (n[1], n[3]),
-            (n[2], n[3]),
-        ] {
-            map.entry([a.min(b), a.max(b)]).or_default().push(ti as u32);
-        }
-    }
-    map
+/// The edges of the mesh as sorted `[min, max]` keys in ascending order.
+fn mesh_edges(tm: &TetMesh) -> Vec<[u32; 2]> {
+    let mut edges: Vec<[u32; 2]> = tm.tets.iter().flat_map(|t| tet_edges(t.nodes)).collect();
+    edges.par_sort_unstable();
+    edges.dedup();
+    edges
+}
+
+/// The six edges of a tetrahedron as sorted keys.
+fn tet_edges([a, b, c, d]: [u32; 4]) -> [[u32; 2]; 6] {
+    [[a, b], [a, c], [a, d], [b, c], [b, d], [c, d]].map(|[a, b]| [a.min(b), a.max(b)])
+}
+
+/// Which tetrahedra are worth changing the connectivity for: those with an angle
+/// below [`FLIP_ANGLE_DEG`] or a radius-edge ratio above [`FLIP_RATIO`] (Gmsh has
+/// an `OptimizeThreshold` too), or all of them when the metric is not the angle.
+fn poor_tets(tm: &TetMesh, metric: QualityMetric) -> Vec<bool> {
+    let good = |t: &Tet| {
+        worst_angle_and_ratio(std::iter::once(t.nodes.map(|n| tm.nodes[n as usize])))
+            .is_some_and(|(angle, ratio)| angle >= FLIP_ANGLE_DEG && -ratio <= FLIP_RATIO)
+    };
+    tm.tets
+        .par_iter()
+        .map(|t| metric != QualityMetric::MinAngle || !good(t))
+        .collect()
+}
+
+/// The edges of the poor tetrahedra, sorted.
+fn poor_edges(tm: &TetMesh, metric: QualityMetric) -> Vec<[u32; 2]> {
+    let poor = poor_tets(tm, metric);
+    let mut edges: Vec<[u32; 2]> = tm
+        .tets
+        .iter()
+        .zip(poor)
+        .filter(|(_, poor)| *poor)
+        .flat_map(|(t, _)| tet_edges(t.nodes))
+        .collect();
+    edges.par_sort_unstable();
+    edges.dedup();
+    edges
 }
 
 /// Mean edge length over the unique edges.
 pub(crate) fn mean_edge_length(tm: &TetMesh) -> f64 {
-    let map = tet_edge_map(tm);
-    if map.is_empty() {
+    let edges = mesh_edges(tm);
+    if edges.is_empty() {
         return 0.0;
     }
     let mut sum = 0.0;
-    for key in map.keys() {
+    for key in &edges {
         sum += norm(sub(tm.nodes[key[0] as usize], tm.nodes[key[1] as usize]));
     }
-    sum / map.len() as f64
+    sum / edges.len() as f64
 }
 
 /// Global worst lexicographic quality tuple over all tets — the driver's
@@ -998,7 +1022,7 @@ pub(crate) fn edge_collapse_pass(
     let mut out = CollapseOutcome::default();
     for _sweep in 0..16 {
         let bnd = boundary_node_set(tm);
-        let edge_keys: Vec<[u32; 2]> = tet_edge_map(tm).into_keys().collect();
+        let edge_keys: Vec<[u32; 2]> = mesh_edges(tm);
         let mut incidence = Incidence::new(tm);
         let mut accepted = 0usize;
 
@@ -1179,12 +1203,13 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
     let mut swaps = 0usize;
     for _sweep in 0..8 {
         tm.build_neighbors();
+        let poor = poor_tets(tm, metric);
         // Candidate snapshot (deterministic: tet index, then face index).
         let mut candidates: Vec<([u32; 3], u32, u32)> = Vec::new();
         for ti in 0..tm.tets.len() {
             for fi in 0..4 {
                 let tj = tm.tets[ti].neighbors[fi];
-                if tj == u32::MAX || ti as u32 >= tj {
+                if tj == u32::MAX || ti as u32 >= tj || !(poor[ti] || poor[tj as usize]) {
                     continue;
                 }
                 let Some(fj) = (0..4).find(|&f| tm.tets[tj as usize].neighbors[f] == ti as u32)
@@ -1278,14 +1303,7 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
 pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> usize {
     let mut flips = 0usize;
     for _sweep in 0..8 {
-        // Candidate edges with exactly three incident tets (deterministic
-        // order via the sorted edge map).
-        let mut candidates: Vec<[u32; 2]> = Vec::new();
-        for (key, ring) in tet_edge_map(tm) {
-            if ring.len() == 3 {
-                candidates.push(key);
-            }
-        }
+        let candidates = poor_edges(tm, metric);
         let mut incidence = Incidence::new(tm);
         let mut any = false;
         for [u, v] in candidates {
@@ -1414,6 +1432,11 @@ fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
 /// degrees is not relocated: the search takes most of the optimizer's time, and
 /// on such stars it has next to nothing to gain.
 const GOOD_ANGLE_DEG: f64 = 30.0;
+/// Flips are cheaper than relocation, and are tried up to a larger angle: with 30
+/// degrees here too, small meshes stay visibly worse.
+const FLIP_ANGLE_DEG: f64 = 40.0;
+/// The radius-edge ratio the quality gate allows at the 95th percentile.
+const FLIP_RATIO: f64 = 2.0;
 
 /// The position a free node should move to: a golden-section search along each
 /// axis over the quality of its star (as in Gmsh `optimizeMeshGRegion`). `None`

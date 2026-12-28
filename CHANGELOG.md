@@ -64,6 +64,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `volume_mesh_from_surface`, and with it the solid meshing of
+  `rmsh-springrep`, runs the parallel volume optimizer
+  after the quality-gated Delaunay mesher. The smallest dihedral angle goes
+  from 6 to 21-31 degrees on the solids tested, with the boundary unchanged.
+  `MeshParams::optimize_passes = 0` turns it off.
+- The volume optimizer is about twice as fast: edge and face tables are
+  sorted arrays instead of maps, and flips are tried on poor tetrahedra only
+  (an angle below 40 degrees or a radius-edge ratio above 2). Meshes differ
+  slightly; the worst angle of the `sphere` benchmark drops from 15.8 to 13.3
+  degrees with HXT and rises from 8.3 to 13.3 with Delaunay.
 - Planar faces with a fine rim (a small hole, the end of a thin cylinder) are
   graded from the rim inwards, as in Gmsh, instead of meeting it with needles:
   the smallest angle of a block with a small hole goes from 7 to 34 degrees,

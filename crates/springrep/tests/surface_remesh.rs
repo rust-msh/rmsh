@@ -198,3 +198,20 @@ fn planar_faces_with_fine_rims_have_no_needles() {
         assert!(angle > 30.0, "{name}: {angle:.1} degrees");
     }
 }
+
+#[test]
+fn volume_meshes_are_optimized_by_default() {
+    use rmsh_algo::{MeshParams, inspect_volume_mesh};
+    let block = primitives::box_solid([-1.0, -1.0, 0.0], [2.0, 2.0, 0.5]).unwrap();
+    let hole = primitives::cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 3.0], 0.3).unwrap();
+    let solid = rmsh_springrep::boolean::difference(&block, &hole).unwrap();
+    let (surface, _) = surface_remesh(&solid, &RemeshOptions::with_size(0.3)).unwrap();
+    let mesh = rmsh_algo::volume_mesh_from_surface(&surface, &MeshParams::with_size(0.3)).unwrap();
+    let report = inspect_volume_mesh(&mesh);
+    // 6 degrees without the optimizer
+    assert!(report.min_dihedral_deg > 15.0, "{report:?}");
+    assert!(report.p95_radius_edge < 2.0, "{report:?}");
+    // the surface, and with it the volume, is kept
+    assert!((report.volume - surface_volume(&surface)).abs() < 1e-9);
+    assert!(surface.nodes.keys().all(|id| mesh.nodes.contains_key(id)));
+}

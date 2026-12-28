@@ -93,32 +93,38 @@ impl Hxt3D {
         params: &OptimizeParams,
         mesh_params: &MeshParams,
     ) -> Result<HxtParallelOptimizeStats, MeshAlgoError> {
-        let pool = rayon::ThreadPoolBuilder::new()
+        let mut run = || {
+            let mut colors_used = 0;
+            let ops = {
+                optimize_rounds(
+                    mesh,
+                    config,
+                    params,
+                    mesh_params.optimize_passes,
+                    mesh_params.min_size,
+                    |tm, free| {
+                        let groups = color_groups(tm, free);
+                        colors_used = groups.len();
+                        relocate_until_stable(tm, |tm, state| {
+                            relocate_by_color(tm, &groups, config.metric, state)
+                        })
+                    },
+                )
+            }?;
+            Ok(HxtParallelOptimizeStats {
+                ops,
+                colors_used,
+                thread_pool_size: rayon::current_num_threads(),
+            })
+        };
+        if self.num_threads == 0 {
+            return run();
+        }
+        rayon::ThreadPoolBuilder::new()
             .num_threads(self.num_threads)
             .build()
-            .map_err(|e| MeshAlgoError::Generation(format!("rayon thread pool: {e}")))?;
-        let mut colors_used = 0;
-        let ops = pool.install(|| {
-            optimize_rounds(
-                mesh,
-                config,
-                params,
-                mesh_params.optimize_passes,
-                mesh_params.min_size,
-                |tm, free| {
-                    let groups = color_groups(tm, free);
-                    colors_used = groups.len();
-                    relocate_until_stable(tm, |tm, state| {
-                        relocate_by_color(tm, &groups, config.metric, state)
-                    })
-                },
-            )
-        })?;
-        Ok(HxtParallelOptimizeStats {
-            ops,
-            colors_used,
-            thread_pool_size: pool.current_num_threads(),
-        })
+            .map_err(|e| MeshAlgoError::Generation(format!("rayon thread pool: {e}")))?
+            .install(run)
     }
 }
 
@@ -138,16 +144,17 @@ impl Mesher3D for Hxt3D {
             CentroidStarMesher3D.mesh_3d(surface, params)?
         };
         let mut mesh = base.clone();
-        self.parallel_optimize_mesh(
+        let optimized = self.parallel_optimize_mesh(
             &mut mesh,
             &OptimizeConfig::default(),
             &OptimizeParams::default(),
             params,
-        )?;
-        if self.quality_gate && quality_score(&mesh) < quality_score(&base) {
+        );
+        if self.quality_gate && (optimized.is_err() || quality_score(&mesh) < quality_score(&base))
+        {
             return Ok(base);
         }
-        Ok(mesh)
+        optimized.map(|_| mesh)
     }
 }
 
