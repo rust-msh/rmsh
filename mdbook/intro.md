@@ -1,45 +1,45 @@
-# 简介
+# Introduction
 
-rmsh 是一个用 Rust 编写的网格生成与优化框架，核心设计目标是**不依赖任何 CAD 内核**。
+rmsh is a Rust mesh generation and optimization framework whose core design goal is to **not depend on any CAD kernel**.
 
-核心 crate（`rmsh-model`、`rmsh-geo`、`rmsh-io`、`rmsh-algo`、`rmsh-cli`）不包含任何内核代码。需要处理真实几何时，使用者通过一个内核集成 crate 接入；本仓库自带 `rmsh-springrep`，它基于 [springrep](https://github.com/springcraft-ai/springrep) 精确 B-rep 内核。
+The core crates (`rmsh-model`, `rmsh-geo`, `rmsh-io`, `rmsh-algo`, `rmsh-cli`) contain no kernel code. When real geometry is needed, a consumer plugs in through a kernel integration crate; this repository ships `rmsh-springrep`, built on the [springrep](https://github.com/springcraft-ai/springrep) exact B-rep kernel.
 
-当前版本是 **0.1.0（alpha）**，许可证为 MIT。
+The current version is **0.1.0 (alpha)** and the license is MIT.
 
-## 组件
+## Components
 
-| crate | 职责 | 依赖内核 |
+| crate | responsibility | kernel-dependent |
 |---|---|---|
-| `rmsh-model` | 网格数据模型（`Mesh` / `Node` / `Element` / `GModel`） | 否 |
-| `rmsh-geo` | 几何处理与拓扑分类 | 否 |
-| `rmsh-io` | Gmsh MSH v2.2 / v4.1（ASCII 与二进制）、VTK 读写 | 否 |
-| `rmsh-algo` | 2D/3D 网格生成、优化、尺寸场、曲面→体网格桥接 | 否 |
-| `rmsh-cli` | 命令行工具 `rmsh` | 否 |
-| `rmsh-py` | Python 绑定（PyO3），对外名字为 `rmsh` | 是（springrep） |
-| `rmsh-springrep` | springrep 内核集成（可选，默认集成） | 是（springrep） |
+| `rmsh-model` | Mesh data model (`Mesh` / `Node` / `Element` / `GModel`) | no |
+| `rmsh-geo` | Geometry processing and topology classification | no |
+| `rmsh-io` | Gmsh MSH v2.2 / v4.1 (ASCII and binary), VTK I/O | no |
+| `rmsh-algo` | 2D/3D mesh generation, optimization, size fields, surface→volume bridge | no |
+| `rmsh-cli` | Command-line tool `rmsh` | no |
+| `rmsh-py` | Python bindings (PyO3), published as `rmsh` | yes (springrep) |
+| `rmsh-springrep` | springrep kernel integration (optional, default) | yes (springrep) |
 
-## 设计原则
+## Design principles
 
-1. **内核独立**：网格算法只通过 `GeometrySource` 和“闭合曲面 → 体网格”桥接访问几何真值；内核集成 crate 依赖 rmsh，而不是反过来。
-2. **Gmsh 兼容**：Python API 的命名空间和方法名模仿 Gmsh（`rmsh.model.occ.addBox`、`rmsh.model.mesh.generate`），MSH 单元类型号使用 Gmsh 的编号。
-3. **诚实报告**：质量门槛、基准方法和已知缺陷都写进文档和基准报告，不用未经验证的性能或质量数字。
+1. **Kernel independence**: mesh algorithms access geometry truth only through `GeometrySource` and the closed-surface → volume-mesh bridge; kernel integrations depend on rmsh, never the other way around.
+2. **Gmsh compatibility**: the Python API mirrors Gmsh's namespace and method names (`rmsh.model.occ.addBox`, `rmsh.model.mesh.generate`), and MSH element type numbers use Gmsh's numbering.
+3. **Honest reporting**: quality gates, benchmark methodology and known defects are documented and reported; no unverified performance or quality numbers.
 
-## 状态一览
+## Status
 
-已经可用：
+Available today:
 
-- Gmsh MSH 读写（v2.2/v4.1，ASCII/二进制）、VTK 读写
-- 2D：Frontal-Delaunay、MeshAdapt、BAMG 度量框架、多边形三角化、四边形重组
-- 3D：Delaunay（含 TetGen 风格候选）、Frontal、HXT、质心星兜底
-- 网格优化：Laplacian 平滑、质量优化、曲面细化/平滑
-- 尺寸场框架、多材料剖分、边界层
-- Python 绑定与 `convert` / `refine` / `quality` 三个 CLI 动词
-- 与 Gmsh、TetGen、MMG、Netgen、Triangle 的统一基准
+- Gmsh MSH I/O (v2.2/v4.1, ASCII/binary) and VTK I/O
+- 2D: Frontal-Delaunay, MeshAdapt, BAMG metric framework, polygon triangulation, quad recombination
+- 3D: Delaunay (with a TetGen-style candidate), Frontal, HXT, centroid-star fallback
+- Mesh optimization: Laplacian smoothing, quality optimization, surface refinement/smoothing
+- Size-field framework, multi-material carving, boundary layers
+- Python bindings and the `convert` / `refine` / `quality` CLI verbs
+- A unified benchmark against Gmsh, TetGen, MMG, Netgen and Triangle
 
-还在推进的（详见[已知限制](limitations.md)）：弯曲边界上的 p95 质量、h=0.2 的边界 sliver、HXT raw 的退化四面体、部分算法骨架中的 `todo!()`。
+Still in progress (see [Known limitations](limitations.md)): p95 quality on curved boundaries, the h=0.2 boundary sliver, the HXT-raw degenerate tetrahedron, and the `todo!()` sites in a few algorithm skeletons.
 
-## 下一步
+## Next
 
-- [快速开始](getting-started.md)
-- [架构](architecture.md)
-- [算法](algorithms.md)
+- [Getting started](getting-started.md)
+- [Architecture](architecture.md)
+- [Algorithms](algorithms.md)

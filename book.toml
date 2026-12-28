@@ -1,8 +1,8 @@
 [book]
 title = "rmsh"
 authors = ["The rmsh contributors"]
-description = "rmsh 网格生成与优化框架文档"
-language = "zh"
+description = "Documentation for the rmsh mesh generation and optimization framework"
+language = "en"
 src = "mdbook"
 
 [build]

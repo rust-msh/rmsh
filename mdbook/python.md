@@ -1,16 +1,16 @@
-# Python 绑定
+# Python bindings
 
-`rmsh-py` 是 PyO3 扩展，Python 包名为 `rmsh`，原生模块是 `rmsh._rmsh`。Python 侧的 `crates/py/python/rmsh/__init__.py` 把原生函数组织成 Gmsh 风格的命名空间。
+`rmsh-py` is a PyO3 extension. The Python package is named `rmsh` and the native module is `rmsh._rmsh`. The Python-side `crates/py/python/rmsh/__init__.py` organizes the native functions into a Gmsh-shaped namespace.
 
-## 安装
+## Install
 
-发布后：
+After publication:
 
 ```sh
 pip install rmsh
 ```
 
-本地开发：
+For local development:
 
 ```sh
 cd crates/py
@@ -18,11 +18,11 @@ maturin develop --release
 python -c "import rmsh; print(rmsh.__version__)"
 ```
 
-`maturin develop` 需要当前 Python 环境；构建配置是 abi3（Python 3.9+）。
+`maturin develop` needs the current Python environment; the build is abi3 (Python 3.9+).
 
-## API 布局
+## API layout
 
-与 Gmsh 对应：把 `import gmsh` 换成 `import rmsh`。
+Mirrors Gmsh: replace `import gmsh` with `import rmsh`.
 
 ```text
 rmsh
@@ -34,13 +34,13 @@ rmsh
 │   ├── getBoundingBox / getEntityName / setEntityName
 │   ├── addPhysicalGroup / getPhysicalGroups
 │   ├── setPhysicalName / getPhysicalName
-│   ├── occ.*    CAD 建模（primitives、布尔、变换、STEP、同步）
-│   └── mesh.*   网格生成与查询
+│   ├── occ.*    CAD construction (primitives, booleans, transforms, STEP, synchronize)
+│   └── mesh.*   meshing and queries
 ├── option.setNumber / getNumber / setString / getString / setColor / getColor
 └── logger.start / stop / get
 ```
 
-## 快速示例
+## Quick example
 
 ```python
 import rmsh
@@ -56,7 +56,7 @@ rmsh.write("demo.msh")
 rmsh.finalize()
 ```
 
-带孔零件：
+A part with a through-hole:
 
 ```python
 import rmsh
@@ -77,7 +77,7 @@ rmsh.finalize()
 
 ## `model.occ`
 
-原始几何：
+Primitives:
 
 - `addBox(x, y, z, dx, dy, dz)`
 - `addSphere(x, y, z, r)`
@@ -95,14 +95,14 @@ rmsh.finalize()
 - `addSurfaceLoop(surfaceTags)`
 - `addVolume(shellTags)`
 
-布尔与修改：
+Booleans and modifications:
 
 - `cut` / `fuse` / `intersect` / `fragment`
 - `copy` / `remove`
 - `translate` / `rotate` / `dilate` / `mirror`
 - `extrude` / `revolve` / `fillet` / `chamfer` / `healShapes`
 
-导入导出与同步：
+Import/export and synchronization:
 
 - `importShapes(fileName, highestDimOnly=True, format="")`
 - `synchronize()`
@@ -111,7 +111,7 @@ rmsh.finalize()
 ## `model.mesh`
 
 - `setSize(dimTags, size)`
-- `generate(dim)`：2 或 3
+- `generate(dim)`: 2 or 3
 - `setOrder(order)`
 - `getNodes(dim=-1, tag=-1, includeBoundary=False, returnParametricCoord=False)`
 - `getElements(dim=-1, tag=-1)`
@@ -120,22 +120,22 @@ rmsh.finalize()
 - `refine()`
 - `recombine(dim=2, tag=-1, angle=45.0)`
 
-`getElements` 返回 `{elementType: [nodeTags...]}`，`elementType` 是 Gmsh MSH 类型号（`Tri3 = 2`、`Tet4 = 4`）。`getNodes` 返回 Gmsh 的 `(nodeTags, coord, parametricCoord)` 布局。
+`getElements` returns `{elementType: [nodeTags...]}` where `elementType` is the Gmsh MSH type id (`Tri3 = 2`, `Tet4 = 4`). `getNodes` returns Gmsh's `(nodeTags, coord, parametricCoord)` layout.
 
-## 与 Gmsh 的差异
+## Differences from Gmsh
 
-- 没有 `gui.*` 和 `plugin.*`：rmsh 产品 charter 不包含 GUI/viewer。
-- 没有 `model.geo.*`（Gmsh 内置 CAD 内核）：建模走 `model.occ.*`。
-- 尚未接线的函数会抛出 `NotImplementedError`，并给出原因，不会静默返回。
-- `addCone` 只支持整锥；部分角度会抛 `NotImplementedError`。
-- 选项和日志是 gmsh 命名的薄封装；不是所有 gmsh 选项名都有后端语义，未实现的选项不会被假装生效。
+- No `gui.*` and no `plugin.*`: the rmsh product charter excludes a GUI/viewer.
+- No `model.geo.*` (Gmsh's built-in CAD kernel): build geometry through `model.occ.*`.
+- Functions without a backend raise `NotImplementedError` with the reason instead of silently returning.
+- `addCone` supports full cones only; a partial angle raises `NotImplementedError`.
+- Options and logging are thin wrappers with Gmsh names; not every Gmsh option has backend semantics, and unimplemented options are not pretended to work.
 
-## 测试
+## Tests
 
-绑定验收在 `crates/py/tests/e2e.py`，覆盖 primitives、布尔、STEP、曲面/体网格和 `getNodes`/`getElements` 布局。CI 只检查扩展能编译；行为测试在发布流程或本地运行：
+The binding acceptance test is `crates/py/tests/e2e.py`, covering primitives, booleans, STEP, surface/volume meshing, and the `getNodes`/`getElements` layout. CI only checks that the extension compiles; run the behavioral test in the release workflow or locally:
 
 ```sh
 cargo build -p rmsh-py
-# 把 <target>/debug/rmsh_py.dll（Linux 为 .so）复制为 crates/py/python/rmsh/_rmsh.pyd
+# copy <target>/debug/rmsh_py.dll (Linux: .so) to crates/py/python/rmsh/_rmsh.pyd
 python crates/py/tests/e2e.py
 ```

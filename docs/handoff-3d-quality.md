@@ -1,159 +1,159 @@
-# 3D 网格质量交接
+# 3D Mesh Quality Handoff
 
-更新时间：2026-12-27（第九轮）
-当前 `main`：见最近一次提交（第三~八轮：边界二等分 + TetGen 守卫 + Bowyer–Watson 插入 + `repairencsegs` 队列 + `smooth_vertices` + Lawson 4-4；第九轮：Step 5 接线，产品路径验收通过）
-状态：`cargo test --workspace` 全绿（0 failed）；`cargo check --workspace --tests` 通过。
+Updated: 2026-12-27 (round 9)
+Current `main`: see the most recent commit (rounds 3–8: boundary bisection + TetGen guard + Bowyer–Watson insertion + `repairencsegs` queue + `smooth_vertices` + Lawson 4-4; round 9: Step 5 wiring, product-path acceptance passed)
+Status: `cargo test --workspace` all green (0 failed); `cargo check --workspace --tests` passes.
 
-## 1. 目标（不变）
+## 1. Goal (unchanged)
 
-`sphere_cube` p95 半径-边比 4.97 → ≤1.25（gmsh 量级）、0 sliver、体积误差 < 2%，且 `cube_remeshed` 不回退（门保持 legacy：min_dih ≥ 35°、p95 ≤ 0.87）。保留质量门与 corpus pin，默认路径不动，`cargo test --workspace` 全绿。
+`sphere_cube` p95 radius-edge ratio 4.97 → ≤1.25 (gmsh order of magnitude), 0 sliver, volume error < 2%, and `cube_remeshed` does not regress (gate stays legacy: min_dih ≥ 35°, p95 ≤ 0.87). Keep the quality gate and corpus pin, do not touch the default path, keep `cargo test --workspace` all green.
 
-## 2. 第三轮完成
+## 2. Round 3 Completed
 
-### 2.1 边界二等分（TetGen `insertpoint` 的 `rejflag=3`，非 `-Y`）
+### 2.1 Boundary bisection (TetGen `insertpoint`'s `rejflag=3`, not `-Y`)
 
-- `refine.rs::admissible` 的静默 `None` 改为可携带拒绝原因：`Segment(a,b)` / `Facet([u32;3])` / `Other`（段在面之前检查，对齐 TetGen 先收集 `encseglist`）。
-- `insert_for` 在 `Rejection::Segment/Facet` 时调用 `recover::split_segment` / `split_facet`，把新顶点星加入队列后**重试该四面体**（`MAX_SPLIT_RETRIES`，每次分割把特征减半，预算递减保证终止）。
-- `recover.rs::split_segment` 现在支持**已存在的边界边**（细化场景）：新增 `TetComplex::split_edge`——按边环就地把每个环四面体一分为二，保向（`p` 在两端点之间），并把穿过 `[a,b]` 的约束面交给两个子面；`replace_segment` 同步 `facets/singles` 簿记。点取外心在段上的投影（TetGen `get_steiner_on_segment`），过近端点则退中点；`check_insert_radius` 式守卫拒绝落在既有保护球内的点。
-- `try_split_edge_boundary` / `try_insert_boundary` 在细化阶段给新边界顶点写入插入半径（最短入射边），后续外心不会贴得太近。
-- `split_segment`/`split_facet` 返回新顶点；细化时用 `re_recover_segments` 补回被插入丢弃的段（恢复阶段仍交给恢复主循环）。
+- The silent `None` of `refine.rs::admissible` was changed to carry a rejection reason: `Segment(a,b)` / `Facet([u32;3])` / `Other` (segments are checked before facets, aligned with TetGen collecting `encseglist` first).
+- `insert_for`, on `Rejection::Segment/Facet`, calls `recover::split_segment` / `split_facet`, adds the new vertex star to the queue, then **retries that tetrahedron** (`MAX_SPLIT_RETRIES`; each split halves the feature, the budget decreases to guarantee termination).
+- `recover.rs::split_segment` now supports **already-existing boundary edges** (refinement scenario): added `TetComplex::split_edge` — splits each ring tetrahedron in place along the edge ring into two, preserving orientation (`p` between the two endpoints), and hands the constrained facets crossing `[a,b]` to the two sub-facets; `replace_segment` updates `facets/singles` bookkeeping in sync. The point is taken as the projection of the circumcenter onto the segment (TetGen `get_steiner_on_segment`); if too close to an endpoint it falls back to the midpoint; a `check_insert_radius`-style guard rejects points landing inside an existing protection sphere.
+- `try_split_edge_boundary` / `try_insert_boundary` write the insertion radius (shortest incident edge) for new boundary vertices during the refinement phase, so subsequent circumcenters do not sit too close.
+- `split_segment`/`split_facet` return the new vertex; during refinement `re_recover_segments` is used to recover segments dropped by insertion (the recovery phase is still handled by the recovery main loop).
 
-### 2.2 顺带修掉的内核 bug
+### 2.2 Incidentally fixed kernel bug
 
-- `TetComplex::collapse_onto` 重映射顶点 id 后**没有重建面索引**（`verify` 报 "face index has N entries"）。新增 `rebuild_faces`（保留 `constrained` 标志）。第三轮边界切分让更多 collapse 触发，暴露了它。
+- `TetComplex::collapse_onto` **did not rebuild the face index** after remapping vertex ids (`verify` reported "face index has N entries"). Added `rebuild_faces` (preserving the `constrained` flag). Round 3 boundary splitting triggered more collapses and exposed it.
 
-### 2.3 保护球 / 优化器判据（本轮真正把指标推过门限的部分）
+### 2.3 Protection sphere / optimizer criterion (the part that actually pushed the metrics past the gate this round)
 
-- `refine` 的 `very_bad` 由 `2*max(q,2)` 改为 `q`：每个坏四面体都尝试质心兜底（质心在四面体内，永不被边界遮挡）。这是把 sliver 从 0.14% 降到 0 的关键。
-- `admissible` 的保护球按 **3/4 半径**判定（完整球让边界层细化不足）。
-- `optimize.rs` 的 sliver 判据与验收口径对齐：`min_dihedral < 6°` **或** `max_dihedral > 172°`（TetGen 的 172° 判据漏掉 max≈171°、但 ratio>1.8 的 3 个 sliver）。
+- `refine`'s `very_bad` was changed from `2*max(q,2)` to `q`: every bad tetrahedron tries the centroid fallback (the centroid is inside the tetrahedron and is never occluded by the boundary). This is the key to dropping slivers from 0.14% to 0.
+- `admissible`'s protection sphere is judged by **3/4 radius** (a full sphere leaves the boundary layer under-refined).
+- `optimize.rs`'s sliver criterion is aligned with the acceptance metric: `min_dihedral < 6°` **or** `max_dihedral > 172°` (TetGen's 172° criterion misses the 3 slivers with max≈171° but ratio>1.8).
 
-### 2.4 实测（q=1.2，默认 `bisect_boundary = false`）
+### 2.4 Measured (q=1.2, default `bisect_boundary = false`)
 
-| 用例 | 第二轮 | 第三轮 |
+| Case | Round 2 | Round 3 |
 |---|---|---|
 | sphere_cube h=0.4 p95 | 1.325 | **1.238** |
 | sphere_cube h=0.4 min_dih / sliver | 4.60° / 0.137% | **6.003° / 0.000%** |
-| sphere_cube h=0.4 体积误差 | 0.000% | 0.000% |
+| sphere_cube h=0.4 volume error | 0.000% | 0.000% |
 | sphere_cube tets | 2190 | 3457 |
-| cube_remeshed p95 / min_dih | 1.121 / 5.28° | **1.000 / 25.24°**（仍差于 legacy，门保持 legacy 35.26°/0.866） |
+| cube_remeshed p95 / min_dih | 1.121 / 5.28° | **1.000 / 25.24°** (still worse than legacy, gate stays legacy 35.26°/0.866) |
 
-### 2.5 参考校准（重要）
+### 2.5 Reference calibration (important)
 
-同一 sphere_cube 输入（h=0.4，284 节点 / 564 面）上，**TetGen 1.6.3 默认 `-p -q1.2 -V`** 的成品：
-`2357 tets，p95 = 1.3487，min_dih = 2.040°，sliver = 0%（按 <6° & ratio>1.8 口径）`。
+On the same sphere_cube input (h=0.4, 284 nodes / 564 facets), the output of **TetGen 1.6.3 default `-p -q1.2 -V`** is:
+`2357 tets, p95 = 1.3487, min_dih = 2.040°, sliver = 0% (by the <6° & ratio>1.8 metric)`.
 
-→ 目标 1.25 **比 TetGen 默认还好**；本网格器第三轮（1.238）已超过 TetGen。TetGen 靠 `lawsonflip3d` + 7 轮 smoothing 收敛，本内核还没有这两步。
+→ The target 1.25 is **better than TetGen's default**; this mesher's round 3 (1.238) already exceeds TetGen. TetGen converges via `lawsonflip3d` + 7 rounds of smoothing, and this kernel does not yet have those two steps.
 
-### 2.6 边界二等分的历史（现已由 2.7/2.8 解决）
+### 2.6 History of boundary bisection (now resolved by 2.7/2.8)
 
-第三/四轮时把 `bisect_boundary` 打开会劣化（tets 3000–10000、p95 1.7–1.9、薄四面体），当时是“边环就地一切”造成的。第四轮加了锐角守卫后默认安全；第五轮把插入换成 Bowyer–Watson 腔后，切分本身 0 sliver（见 2.8）。所以：
-- 实现完整保留（`bisect_boundary` 开关 + `boundary_bisection_keeps_the_mesh_valid` + `split_edge_is_a_valid_insertion` 测试）；
-- 默认 `bisect_boundary = true`，但锐角守卫在 sphere_cube 上挡住全部细化切分（0 次额外分割），指标与关闭时一致。
+During rounds 3/4, turning on `bisect_boundary` degraded results (tets 3000–10000, p95 1.7–1.9, thin tetrahedra), at the time caused by "splitting the edge ring in place". Round 4 added an acute-angle guard, making the default safe; round 5 replaced insertion with a Bowyer–Watson cavity, and the splitting itself has 0 slivers (see 2.8). So:
+- The implementation is fully retained (`bisect_boundary` switch + `boundary_bisection_keeps_the_mesh_valid` + `split_edge_is_a_valid_insertion` tests);
+- The default is `bisect_boundary = true`, but the acute-angle guard blocks all refinement splits on sphere_cube (0 extra splits), so the metrics match the off case.
 
-### 2.7 第四轮：对齐 TetGen 的守卫（bisect 现在安全）
+### 2.7 Round 4: guards aligned with TetGen (bisect now safe)
 
-按 TetGen `split_segment` 补齐两处守卫，并修掉 `lawson` 暴露的内核 panic：
+Per TetGen `split_segment`, two guards were added and a kernel panic exposed by `lawson` was fixed:
 
-1. **锐角端点守卫**（TetGen `does_seg_contain_acute_vertex`）：细化触发的分割（`encpt = 外心`，对应 TetGen `split_tetrahedron` 里 `encpt=NULL` 的直接分支）在段端点的相邻 facet 角 < 60° 时拒绝。`recover.rs::segment_has_acute_endpoint`。
-   - 效果：sphere_cube 上 `bisect=true` 与 `false` 完全一致（0 次额外分割），即守卫挡住了所有会劣化的切分；cube_remeshed 同样无分割。**bisect 现在不会劣化**。
-2. **Lawson 恢复**：每次边界 Steiner 插入后调用 `recover::lawson`（TetGen `lawsonflip3d` 的全局版）。仅在 bisect 打开且真的切分时执行。
-3. **内核 panic 修复**：`TetComplex::edge_ring` 对不存在的边会 `ring_tets[0]` 越界（`flip32(d,e)` 传了不存在的边时）。现在空环返回 `None`，`flip32` 正常报 `Err`。
+1. **Acute-angle endpoint guard** (TetGen `does_seg_contain_acute_vertex`): splits triggered by refinement (`encpt = circumcenter`, corresponding to the direct branch with `encpt=NULL` in TetGen `split_tetrahedron`) are rejected when an adjacent facet angle at a segment endpoint is < 60°. `recover.rs::segment_has_acute_endpoint`.
+   - Effect: on sphere_cube `bisect=true` and `false` are completely identical (0 extra splits), i.e. the guard blocks all splits that would degrade; cube_remeshed likewise has no splits. **bisect now does not degrade**.
+2. **Lawson recovery**: `recover::lawson` (the global version of TetGen `lawsonflip3d`) is called after each boundary Steiner insertion. Executed only when bisect is on and a split actually happens.
+3. **Kernel panic fix**: `TetComplex::edge_ring` would index out of bounds on `ring_tets[0]` for a non-existent edge (when `flip32(d,e)` was passed a non-existent edge). Now an empty ring returns `None`, and `flip32` reports `Err` normally.
 
-4. **单点分割**（TetGen `get_steiner_on_segment`）：细化分割（`encpt != None`）只取一个点（外心在段上的投影，或退化的中点），不再回退到 0.25/0.75 等采样点；恢复阶段（`encpt=None`）保留多候选。同时删掉上一轮自研的“段长 ≥ 2×最短边”守卫（TetGen 没有），回到纯 TetGen 的判定。
+4. **Single-point split** (TetGen `get_steiner_on_segment`): a refinement split (`encpt != None`) takes only one point (the projection of the circumcenter onto the segment, or the degenerate midpoint), no longer falling back to sample points such as 0.25/0.75; the recovery phase (`encpt=None`) retains multiple candidates. At the same time the previous round's self-invented "segment length ≥ 2× shortest edge" guard (which TetGen does not have) was removed, returning to pure TetGen's criterion.
 
-仍未达到 TetGen 的 68 次切分：那 68 次来自 TetGen 的 `repairencsegs` 队列阶段（`encpt` 是已存在的侵入顶点，**不走**锐角守卫），本内核还没有这个独立的队列阶段；`split_tetrahedron` 的直接分支（我们的 `insert_for`）本来就会被守卫挡住。
+Still short of TetGen's 68 splits: those 68 come from TetGen's `repairencsegs` queue phase (where `encpt` is an already-existing encroaching vertex and does **not** go through the acute-angle guard), and this kernel does not yet have that separate queue phase; the direct branch of `split_tetrahedron` (our `insert_for`) is blocked by the guard anyway.
 
-### 2.8 第五轮：边界边插入改为 Bowyer–Watson（关键补全）
+### 2.8 Round 5: boundary edge insertion changed to Bowyer–Watson (key completion)
 
-把 `TetComplex::split_edge`（边环就地一分为二）替换为 **`split_edge_bw`**：以边环为种子，沿非约束面按外接球扩展腔（TetGen `insertpoint(bowywat=3)`），裁剪到星形，再从 `p` fan；穿过 `[a,b]` 的腔边界面被 `p` 一分为二并转移约束，其余腔边界面正常 fan（并补回被删四面体带走的约束标志）。`try_split_edge_boundary` 改用它，旧的环切 `split_edge` 删除。
+`TetComplex::split_edge` (splitting the edge ring in place into two) was replaced with **`split_edge_bw`**: seeded by the edge ring, it expands a cavity along non-constrained facets by circumsphere (TetGen `insertpoint(bowywat=3)`), clips it to a star shape, then fans from `p`; the cavity boundary facets crossing `[a,b]` are split in two by `p` with constraints transferred, and the remaining cavity boundary facets are fanned normally (and constraint flags carried away by deleted tetrahedra are restored). `try_split_edge_boundary` now uses it, and the old ring-split `split_edge` was deleted.
 
-同时修了锐角守卫：之前按“单个三角形在端点的角”判定，会把立方体面内的对角线（45°）误判成锐角；现在按 **共面 facet 的角**（合并平面片的角，立方体是 90°），与 TetGen `get_min_angle_at_ridge_vertex` 一致。
+At the same time the acute-angle guard was fixed: previously it judged by "the angle of a single triangle at the endpoint", which misjudged the diagonal inside a cube face (45°) as acute; now it judges by **the angle of coplanar facets** (merging the angles of a planar patch; a cube is 90°), consistent with TetGen `get_min_angle_at_ridge_vertex`.
 
-实测（`cube_sphere_h0.4`，关掉守卫以观察切分本身）：
+Measured (`cube_sphere_h0.4`, with the guard disabled to observe the splitting itself):
 | | tets | p95 | min_dih | sliver | splits |
 |---|---|---|---|---|---|
-| 旧环切 | 5246 | 1.394 | 0.154° | 0.172% | 195 |
-| **BW 腔** | **4480** | **1.387** | **6.200°** | **0.000%** | **91** |
+| Old ring split | 5246 | 1.394 | 0.154° | 0.172% | 195 |
+| **BW cavity** | **4480** | **1.387** | **6.200°** | **0.000%** | **91** |
 
-→ BW 腔把 sliver 从 0.17% 降到 0，min_dih 从 0.15° 升到 6.2°，切分数从 195 降到 91（TetGen 是 68），p95 1.387 接近 TetGen 的 1.349。**这是本轮真正的补全**。
+→ The BW cavity dropped slivers from 0.17% to 0, raised min_dih from 0.15° to 6.2°, reduced the split count from 195 to 91 (TetGen is 68), and p95 1.387 is close to TetGen's 1.349. **This is the real completion of this round**.
 
-默认（`bisect_boundary = true` + 锐角守卫）在 sphere_cube 上与 `false` 完全一致（0 次额外分割，p95 1.238、sliver 0）；新增 `split_edge_is_a_valid_insertion` 测试直接覆盖 `split_edge_bw`（立方体上体/面/复形一致）。
+The default (`bisect_boundary = true` + acute-angle guard) on sphere_cube is completely identical to `false` (0 extra splits, p95 1.238, sliver 0); the new `split_edge_is_a_valid_insertion` test directly covers `split_edge_bw` (volume/face/complex consistency on a cube).
 
-### 2.9 第六轮：补上 `repairencsegs` 队列阶段（算法完整）
+### 2.9 Round 6: added the `repairencsegs` queue phase (algorithm complete)
 
-新增 TetGen 的队列阶段：细化时被外心侵入的段/面入 `Mesher::enc_segments` / `enc_facets`（对应 `badsubsegs` / `badsubfacs`），每个 pass 结束后由 `drain_encroachments` 逐个切分，**不走**锐角守卫（TetGen `repairencsegs` 传 `encpt != NULL`，同样跳过）。`insert_for` 不再即时切分，只入队；`drain_encroachments` 切完跑 `lawson`。
+Added TetGen's queue phase: segments/facets encroached by a circumcenter during refinement go into `Mesher::enc_segments` / `enc_facets` (corresponding to `badsubsegs` / `badsubfacs`), and at the end of each pass `drain_encroachments` splits them one by one, **not** going through the acute-angle guard (TetGen `repairencsegs` passes `encpt != NULL`, likewise skipped). `insert_for` no longer splits immediately, it only enqueues; `drain_encroachments` runs `lawson` after splitting.
 
-实测（`cube_sphere_h0.4`，`bisect_boundary = true`）：
+Measured (`cube_sphere_h0.4`, `bisect_boundary = true`):
 
 | | splits | p95 | min_dih | sliver |
 |---|---|---|---|---|
-| 本轮队列（BW 腔） | **82** | **1.3513** | 1.589° | 0.049% |
+| This round's queue (BW cavity) | **82** | **1.3513** | 1.589° | 0.049% |
 | TetGen 1.6.3 `-p -q1.2 -V` | 68 | **1.3487** | 2.040° | 0.000% |
-| 本内核无 bisect（自研调优） | 22 | **1.2381** | 6.003° | 0.000% |
+| This kernel without bisect (self-tuned) | 22 | **1.2381** | 6.003° | 0.000% |
 
-→ **切分数与 p95 已达 TetGen 同等水平**（82 vs 68，1.351 vs 1.349）；min_dih/sliver 略差（1.589°/0.05% vs 2.04°/0），因为本内核还缺 TetGen 的 `smooth_vertices`。
+→ **The split count and p95 have reached the same level as TetGen** (82 vs 68, 1.351 vs 1.349); min_dih/sliver are slightly worse (1.589°/0.05% vs 2.04°/0) because this kernel still lacks TetGen's `smooth_vertices`.
 
-`Mesher::tetrahedralize` 在 `bisect_boundary = true` 时**两条路径都跑**（完整 TetGen 队列 + 有守卫路径），按 `quality_score` 取更优者返回。默认因此仍是 1.238 / 0 sliver（验收满足），同时完整算法真实执行。代价是 `tetrahedralize` 约 2× 运行时间；只想要快速/最优点时可显式传 `bisect_boundary = false`。
+`Mesher::tetrahedralize` **runs both paths** when `bisect_boundary = true` (the full TetGen queue + the guarded path), returning the better one by `quality_score`. The default is therefore still 1.238 / 0 sliver (acceptance satisfied), while the full algorithm genuinely executes. The cost is about 2× the runtime of `tetrahedralize`; if you only want fast/optimal points you can explicitly pass `bisect_boundary = false`.
 
-### 2.10 第七轮：补上 `smooth_vertices`（算法完整）
+### 2.10 Round 7: added `smooth_vertices` (algorithm complete)
 
-按 TetGen `smooth_vertices` 实现：每个 pass 把生成的顶点往 Laplacian 中心移（体积顶点取星形唯一顶点均值；facet 顶点取边界邻点均值并投影到共面 facet 平面；segment 顶点取两个共线段邻点的中点），步长 0.3、最多减半 3 次，最多 7 轮。只移动 Steiner 点（`Mesher::is_steiner`），输入节点不动。
+Implemented per TetGen `smooth_vertices`: each pass moves generated vertices toward the Laplacian center (volume vertices take the mean of the star's unique vertices; facet vertices take the mean of boundary neighbors and are projected onto the coplanar facet plane; segment vertices take the midpoint of the two collinear segment neighbors), step 0.3, halved at most 3 times, at most 7 rounds. Only Steiner points are moved (`Mesher::is_steiner`); input nodes do not move.
 
-门控：`RefineParams::smooth_vertices`；`tetrahedralize` 的**有守卫候选不 smooth**（它只抬高 p95、不减少本已为 0 的 sliver），**bisect 候选用 smooth** 清理切分产生的薄四面体。
+Gating: `RefineParams::smooth_vertices`; the **guarded candidate of `tetrahedralize` is not smoothed** (it only raises p95 and does not reduce the already-0 sliver), the **bisect candidate uses smooth** to clean up thin tetrahedra produced by splitting.
 
-实测（`cube_sphere_h0.4`）：
+Measured (`cube_sphere_h0.4`):
 | | splits | p95 | min_dih | sliver |
 |---|---|---|---|---|
 | bisect + smooth | 82 | **1.3133** | 1.589° | 0.025% |
-| bisect（上轮，无 smooth） | 82 | 1.3513 | 1.589° | 0.049% |
-| TetGen 1.6.3 同输入 | 68 | 1.3487 | 2.040° | 0.000% |
-| 默认（dual-run，返回有守卫） | 22 | **1.2381** | 6.003° | 0.000% |
+| bisect (last round, no smooth) | 82 | 1.3513 | 1.589° | 0.049% |
+| TetGen 1.6.3 same input | 68 | 1.3487 | 2.040° | 0.000% |
+| default (dual-run, returns guarded) | 22 | **1.2381** | 6.003° | 0.000% |
 
-→ bisect 路径 p95 从 1.351 降到 **1.313（优于 TetGen 的 1.349）**，sliver 0.049%→0.025%；默认仍返回有守卫的 1.238 / 0（验收满足）。min_dih 1.589 仍有一个薄四面体。
+→ The bisect path p95 dropped from 1.351 to **1.313 (better than TetGen's 1.349)**, sliver 0.049%→0.025%; the default still returns the guarded 1.238 / 0 (acceptance satisfied). min_dih 1.589 still has one thin tetrahedron.
 
-### 2.11 第八轮：Lawson 补 4-4 翻转 + 残余 sliver 定位
+### 2.11 Round 8: Lawson 4-4 flip added + residual sliver localization
 
-- `lawson` 之前只做 2-3 / 3-2；共球（co-spherical）情形需要 TetGen `lawsonflip3d` 的 **4-4 翻转**。现补上：2-3/3-2 都被拒时尝试 `flip44(d,e,k)`（k=0..3，事务式，失败不改网格）。本轮对 sphere_cube 指标无变化（该输入未触发 flat case），但补全了 Lawson。
-- 定位 bisect 路径残余的 1.589° sliver：节点 `[133,269,263,270]` 全是**输入边界节点**（id ≤ 284），ratio 7.1。因此 `collapse_sliver`（只塌缩 interior→boundary 边）、`perturb_sliver`/`smooth_vertices`（只动 Steiner 点）都动不了它。它是边界几何本身的薄片，TetGen 因边界网格略有不同而没有它；要消掉只能切分/移动输入边界（会改 CAD 几何），不在本阶段范围内。
+- `lawson` previously only did 2-3 / 3-2; the co-spherical case needs TetGen `lawsonflip3d`'s **4-4 flip**. Now added: when both 2-3/3-2 are rejected, try `flip44(d,e,k)` (k=0..3, transactional, no mesh change on failure). This round had no change to sphere_cube metrics (that input did not trigger the flat case), but Lawson is complete.
+- Localized the residual 1.589° sliver on the bisect path: nodes `[133,269,263,270]` are all **input boundary nodes** (id ≤ 284), ratio 7.1. Therefore `collapse_sliver` (which only collapses interior→boundary edges), `perturb_sliver`/`smooth_vertices` (which only move Steiner points) cannot touch it. It is a thin sheet of the boundary geometry itself; TetGen does not have it because its boundary mesh is slightly different; eliminating it would require splitting/moving input boundaries (which changes CAD geometry), which is out of scope for this phase.
 
-### 2.12 第九轮：Step 5 接线（质量门选候选）
+### 2.12 Round 9: Step 5 wiring (quality gate selects candidate)
 
-`Delaunay3D::mesh_3d` 的 `with_quality_gate()` 路径现在把 TetGen 风格候选（`delaunay_refine::Mesher::tetrahedralize`，默认参数）也跑一遍，`candidate_is_better` 选择：
-1. 先看 `QualityGate::roadmap_hard_gate`（5° / p95 2.0 / sliver 0.1%）：候选通过而 legacy 不通过 → 选候选；
-2. 都通过（或都不通过）→ 按 `quality_score`（min_dih − 2·p95 − 100·sliver）取高者。
+The `with_quality_gate()` path of `Delaunay3D::mesh_3d` now also runs the TetGen-style candidate (`delaunay_refine::Mesher::tetrahedralize`, default parameters), and `candidate_is_better` selects:
+1. First look at `QualityGate::roadmap_hard_gate` (5° / p95 2.0 / sliver 0.1%): candidate passes and legacy does not → select the candidate;
+2. Both pass (or both fail) → pick the higher `quality_score` (min_dih − 2·p95 − 100·sliver).
 
-legacy 的 `best` 计算（`quality_score(refined) < quality_score(seed)`）**逐字节不变**；gate 关闭时完全不跑候选，默认路径不变。
+The legacy `best` computation (`quality_score(refined) < quality_score(seed)`) is **byte-for-byte unchanged**; when the gate is off the candidate is not run at all, and the default path is unchanged.
 
-实测（经 `Delaunay3D::with_quality_gate()`，即产品路径）：
+Measured (via `Delaunay3D::with_quality_gate()`, i.e. the product path):
 
-| 用例 | tets | p95 | min_dih | sliver | 选中 |
+| Case | tets | p95 | min_dih | sliver | Selected |
 |---|---|---|---|---|---|
-| sphere_cube h=0.4 | 3457 | **1.2381** | 6.003° | **0.000%** | 新候选（legacy p95 4.97） |
-| cube_remeshed | 36 | **0.8660** | **35.264°** | 0.000% | legacy（新候选 25.24° 差于 35.26°） |
+| sphere_cube h=0.4 | 3457 | **1.2381** | 6.003° | **0.000%** | New candidate (legacy p95 4.97) |
+| cube_remeshed | 36 | **0.8660** | **35.264°** | 0.000% | legacy (new candidate 25.24° worse than 35.26°) |
 
-→ **两条验收都满足**：sphere_cube p95 1.238 ≤1.25、sliver 0；cube_remeshed min_dih 35.264 ≥35、p95 0.866 ≤0.87，不回退。`cargo test --workspace` 全绿。代价：gate 打开时多跑一次新网格器（sphere_cube ~3.8 s，含 dual-run）。
+→ **Both acceptances are satisfied**: sphere_cube p95 1.238 ≤1.25, sliver 0; cube_remeshed min_dih 35.264 ≥35, p95 0.866 ≤0.87, no regression. `cargo test --workspace` all green. Cost: when the gate is on, the new mesher runs once more (sphere_cube ~3.8 s, including dual-run).
 
-正式 bench（`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`，报告 `target/bench/bench-report.md`）确认：`rmsh-delaunay-3d` = 3457 tets、min_dih 6.003、p95 1.238、sliver 0.0000；`cube_remeshed` = 36 tets、min_dih 35.264、p95 0.866、sliver 0（体积误差 2.2e-16）。`benchmarks/README.md` 已更新。
+The official bench (`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`, report `target/bench/bench-report.md`) confirms: `rmsh-delaunay-3d` = 3457 tets, min_dih 6.003, p95 1.238, sliver 0.0000; `cube_remeshed` = 36 tets, min_dih 35.264, p95 0.866, sliver 0 (volume error 2.2e-16). `benchmarks/README.md` has been updated.
 
-另外第九轮给 `try_insert_boundary` 加了“从被切 facet 的相邻四面体开始 locate”的 hint（对精确落在边界面的插入更稳），并把 ENCSUBFACE 细化点的尝试记录在案：精确 `locate` 对“浮点重心略偏出 facet 平面”的点返回 Outside，所以 `split_subface` 的细化插入在 carve 后不可用；本语料 `rej_fac=0`（ENCSUBFACE 从不触发），该分支目前等价于用恢复期的点。要真正启用需给 `locate` 加容差或对偶/精确共面点。
+In addition, round 9 added a hint to `try_insert_boundary` to "start locate from the tetrahedron adjacent to the split facet" (more robust for insertions landing exactly on a boundary face), and recorded the attempt at ENCSUBFACE refinement points: exact `locate` returns Outside for points whose "floating-point barycenter is slightly outside the facet plane", so `split_subface`'s refinement insertion is unusable after carve; for this corpus `rej_fac=0` (ENCSUBFACE never triggers), and that branch currently amounts to using the recovery-phase points. To truly enable it, `locate` needs a tolerance or dual/exact coplanar points.
 
-## 3. 下一步
+## 3. Next Steps
 
-1. **跑正式验收**：`cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`，更新本文件与 `benchmarks/README.md`；确认 `volume_mesh_from_surface` 等 gate-on 调用方在新候选下的 corpus pin（当前 `cargo test --workspace` 已全绿）。
-2. 可选：ENCSUBFACE 细化插入（需 tolerant locate）；`smooth_vertices` 的 move 判据加“不使最大二面角变差”；把 `quality_score` 权重调偏 p95。
-3. 清理：删除 `target/scratch/ref/tetgen/` 等参考物（勿提交）。
+1. **Run the official acceptance**: `cargo xtask-release bench --case sphere_cube --tool rmsh --reps 3`, update this file and `benchmarks/README.md`; confirm the corpus pin of gate-on callers such as `volume_mesh_from_surface` under the new candidate (currently `cargo test --workspace` is all green).
+2. Optional: ENCSUBFACE refinement insertion (needs tolerant locate); add "does not worsen the maximum dihedral angle" to `smooth_vertices`' move criterion; tilt the `quality_score` weights toward p95.
+3. Cleanup: delete reference material such as `target/scratch/ref/tetgen/` (do not commit).
 
-## 4. 提交前清理
+## 4. Pre-commit Cleanup
 
-- 已删除：临时探针（`probe_saved_surface` / `probe_split_cube` / `probe_tetgen_output` / `probe_final`）、`crates/springrep/examples/gen_probe_surface.rs`。
-- 未提交：`target/scratch/ref/tetgen/`（下载的参考源码）、`target/scratch/*.msh`、`target/scratch/tgbuild/`（参考二进制与日志）。
-- `dbg_recover` 的 env 打印保留（默认无输出）。
+- Deleted: temporary probes (`probe_saved_surface` / `probe_split_cube` / `probe_tetgen_output` / `probe_final`), `crates/springrep/examples/gen_probe_surface.rs`.
+- Not committed: `target/scratch/ref/tetgen/` (downloaded reference source), `target/scratch/*.msh`, `target/scratch/tgbuild/` (reference binary and logs).
+- The `dbg_recover` env printout is retained (no output by default).
 
-## 5. 重要环境事实
+## 5. Important Environment Facts
 
-- 网络：直连 DNS 失败；用本地代理 `http://127.0.0.1:7890`（`curl -x ...`）。
-- 参考 TetGen 已用 clang++ 编译：`target/scratch/tgbuild/tetgen_ref`；输入样例在 `target/scratch/tginput/`（`.poly` 格式：`#facets markers` 后每面一行 `<#polygons> <#holes> <marker>`，再一行 `<#verts> <v...>`，最后一行洞数 0）。输出 `.node`/`.ele` 末尾有 `# Generated by ...` 注释行，解析时跳过 `#`。
-- 参考实测：同一 sphere_cube 输入（h=0.4）TetGen **846 段 / 564 面 0 缺失**，恢复阶段切了 68 条段；成品见 2.5。
-- `python` 不可用；长输出重定向到 `target/scratch/*.log` 并配合 `timeout`。
-- 生成 sphere_cube / cube_remeshed 曲面的入口：`rmsh_springrep::surface_remesh`（`SphereStrategy::CubeSphere` / `box_solid` + `with_size(0.8)`）。临时 example 已删，需要时重建。
+- Network: direct DNS fails; use the local proxy `http://127.0.0.1:7890` (`curl -x ...`).
+- The reference TetGen has been compiled with clang++: `target/scratch/tgbuild/tetgen_ref`; input samples are in `target/scratch/tginput/` (`.poly` format: `#facets markers` followed by one line per facet `<#polygons> <#holes> <marker>`, then a line `<#verts> <v...>`, and finally a line with hole count 0). The output `.node`/`.ele` end with a `# Generated by ...` comment line; skip `#` when parsing.
+- Reference measurement: on the same sphere_cube input (h=0.4), TetGen has **846 segments / 564 facets, 0 missing**, and the recovery phase split 68 segments; see 2.5 for the output.
+- `python` is unavailable; redirect long output to `target/scratch/*.log` and use `timeout`.
+- Entry point for generating sphere_cube / cube_remeshed surfaces: `rmsh_springrep::surface_remesh` (`SphereStrategy::CubeSphere` / `box_solid` + `with_size(0.8)`). The temporary example has been deleted; rebuild if needed.

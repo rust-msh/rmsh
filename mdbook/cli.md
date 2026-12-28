@@ -1,21 +1,21 @@
-# 命令行
+# Command line
 
-`rmsh-cli` 提供二进制 `rmsh`，内核无关，只有三个动词：`convert`、`refine`、`quality`。参数解析是手写的（不依赖 clap），保持依赖 charter。
+`rmsh-cli` provides the `rmsh` binary. It is kernel-independent and has three verbs: `convert`, `refine`, `quality`. Argument parsing is hand-written (no clap) to keep the dependency charter.
 
-## 安装
+## Install
 
 ```sh
 cargo install rmsh-cli
 ```
 
-或者在本仓库内构建：
+Or build in this repository:
 
 ```sh
 cargo build --release -p rmsh-cli
-# 二进制在 <target>/release/rmsh(.exe)
+# binary at <target>/release/rmsh(.exe)
 ```
 
-## 顶层帮助
+## Top-level help
 
 ```text
 rmsh - mesh toolchain CLI (convert / refine / quality)
@@ -41,9 +41,9 @@ Options:
 rmsh convert <in> <out> [--v2|--v4] [--ascii|--binary]
 ```
 
-读取 MSH v2/v4、ASCII 或二进制（从内容自动识别），按标志写出。默认输出 **MSH v4.1 ASCII**。版本和编码不会从输出文件名推断：`.msh` 本身不携带这两个信息。
+Reads MSH v2/v4, ASCII or binary (auto-detected from the payload) and writes according to the flags. The default output is **MSH v4.1 ASCII**. Version and encoding are never inferred from the output filename: `.msh` carries neither.
 
-示例：
+Examples:
 
 ```sh
 rmsh convert in.msh out.msh --v4 --ascii
@@ -56,7 +56,7 @@ rmsh convert in.msh out_v2.msh --v2 --binary
 rmsh refine <in> <out> [--passes N] [--min S] [--max S] [--size S] [--v2|--v4] [--ascii|--binary]
 ```
 
-对输入中的 `Tetrahedron4` 运行 `rmsh-algo` 的 `MeshQualityOptimizer`（边折叠、2-3/3-2 翻转、质量门控的 relocation），写出优化后的网格，并在 stdout 打印优化前后质量表：
+Runs `rmsh-algo`'s `MeshQualityOptimizer` (edge collapse, 2-3/3-2 flips, quality-gated relocation) over the input's `Tetrahedron4` elements, writes the optimized mesh, and prints before/after quality stats to stdout:
 
 ```text
 Quality stats (before)
@@ -66,13 +66,13 @@ Quality stats (before)
   tet_count        : <integer>
 ```
 
-参数：
+Options:
 
-- `--passes N`：优化轮数，默认 3；`0` 跳过优化
-- `--min S`：折叠阈值/最小尺寸，默认自动（平均边长的 0.5 倍）
-- `--max S`：最大单元尺寸，默认自动
-- `--size S`：目标尺寸；未显式给出时填充 `--min S/10` 和 `--max 2S`
-- `--v2/--v4`、`--ascii/--binary`：输出格式，默认 MSH v4.1 ASCII
+- `--passes N`: optimization rounds, default 3; `0` skips optimization
+- `--min S`: collapse threshold / minimum size, default automatic (0.5x mean edge)
+- `--max S`: maximum element size, default automatic
+- `--size S`: target size; fills unset `--min` with `S/10` and `--max` with `2S`
+- `--v2/--v4`, `--ascii/--binary`: output flavor, default MSH v4.1 ASCII
 
 ## `quality`
 
@@ -80,31 +80,31 @@ Quality stats (before)
 rmsh quality <in>
 ```
 
-读取 MSH v2/v4（ASCII/二进制自动识别），运行 `rmsh-geo` 的水密性审计（孔洞、非流形边、朝向、重复、退化、自交）和四面体质量统计。输出判定、每类缺陷计数、每条缺陷的可操作提示和质量表。
+Reads MSH v2/v4 (ASCII/binary auto-detected), runs `rmsh-geo`'s watertightness audit (holes, non-manifold edges, orientation, duplicates, degenerates, self-intersections) and tetrahedral quality stats. It prints the verdict, per-defect counts, one actionable hint per defect and the quality table.
 
-退出码本身就是信号：
+The exit code is the signal:
 
-- `0`：网格水密
-- `1`：网格**不**水密（便于脚本判断）
-- `2`：用法错误
-- `3`：读取/解析错误
+- `0`: watertight
+- `1`: **not** watertight (script-friendly)
+- `2`: usage error
+- `3`: read/parse error
 
-## 退出码
+## Exit codes
 
-| 动词 | 0 | 1 | 2 | 3 |
+| verb | 0 | 1 | 2 | 3 |
 |---|---|---|---|---|
-| `convert` | 成功 | — | 用法错误 | 读/写/解析错误 |
-| `refine` | 成功 | — | 用法错误 | 读/写/解析/优化错误 |
-| `quality` | 水密 | 不水密 | 用法错误 | 读/解析错误 |
+| `convert` | success | — | usage error | read/write/parse error |
+| `refine` | success | — | usage error | read/write/parse/optimizer error |
+| `quality` | watertight | not watertight | usage error | read/parse error |
 
-## 示例
+## Examples
 
 ```sh
-# 快速检查一个网格
+# quick check
 rmsh quality mesh.msh || echo "mesh is not watertight"
 
-# 优化并转换格式
+# optimize and convert the flavor
 rmsh refine coarse.msh refined.msh --passes 5 --size 0.2 --v4 --binary
 ```
 
-`refine` 和 `quality` 的质量统计使用同一套四面体质量定义（最小二面角、p95 半径边比、sliver 比例），与[基准测试](benchmarks.md)一致。
+`refine` and `quality` use the same tetrahedral quality definitions (minimum dihedral, p95 radius-edge, sliver fraction) as the [benchmarks](benchmarks.md).

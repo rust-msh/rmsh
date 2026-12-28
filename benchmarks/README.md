@@ -81,9 +81,7 @@ external (discovered via env var, `PATH`, or a known install root):
 - `gmsh-frontal` — 3-D Frontal (`Mesh.Algorithm3D = 4`), verified.
 - `gmsh-hxt` — 3-D HXT (`Mesh.Algorithm3D = 10`), verified.
 - `tetgen` (`TETGEN_EXE`) — verified against TetGen 1.6.3; writes the closed
-  surface as a PLC and runs `-pq1.414 -o1 -a<h³/6√2>`. The reference build in
-  `target/scratch/tgbuild/tetgen_ref` is a working binary (copy it to a
-  `tetgen.exe` and point `TETGEN_EXE` at it).
+  surface as a PLC and runs `-pq1.414 -o1 -a<h³/6√2>`.
 - `mmg` (`MMG_EXE`, `mmg3d`) — verified against MMG 5.8.0, built from the
   upstream source. MMG is a **volume remesher**: the adapter first builds a
   coarse **quality-gated** rmsh volume, writes it as MEDIT, and runs
@@ -107,7 +105,12 @@ needs CGAL/Eigen.
 
 ## Building the external tools
 
-The tools are not shipped with the repo. The verified local setup is:
+The tools are not shipped with the repo. Two verified setups exist:
+
+- **Pinned Linux image**: `benchmarks/docker/Dockerfile` builds Gmsh 4.14.0,
+  TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608 and Triangle 2005/32-bit on Ubuntu
+  24.04. This is the reference toolchain for the weekly full matrix.
+- **Local Windows/MSVC** (the setup used for the numbers below):
 
 ```sh
 # MMG 5.8.0 (source -> MSVC x64)
@@ -204,8 +207,9 @@ implementations only and no external tools. That is what
 external meshers are absent. CI uses `--quality-only`: element counts and
 quality are deterministic enough to compare across machines, wall time is
 not. The scheduled/manual `external-tools` job installs `gmsh` and `tetgen`
-from the distro and runs the full matrix without a gate; `mmg`, `netgen` and
-`triangle` remain locally supplied tools and are skipped when absent.
+from the distro and runs a three-case smoke without a gate; `mmg`, `netgen`
+and `triangle` are skipped when absent. The full five-tool matrix runs in
+`bench-docker.yml` with the pinned image.
 
 The checked-in baseline was produced by
 `cargo xtask-release bench --tool rmsh --reps 3 --update-baseline` on
@@ -213,11 +217,13 @@ The checked-in baseline was produced by
 uses a fast subset (`cube_h`, `cube_remeshed`, `plate_with_hole`, `l_shape`)
 with `--reps 1`: quality is deterministic, and only time needs repetitions
 (which CI does not gate). The curved/bracket cases are slow on the 2-core
-public runner, so they run in the weekly `external-tools` and Docker jobs,
-which use `--verbose` and upload the full report. The weekly
-`external-tools` job is a distro smoke on three fast cases (Gmsh/TetGen from
-apt); the full five-tool matrix runs in `bench-docker.yml` with the pinned
-image.
+public runner, so they run in the weekly Docker job with `--verbose`, which
+uploads the full report.
+
+The gate flags a time regression above `--time-tol` (default 1.25x), a
+min-angle drop below 0.9x, a min-dihedral drop below 1 degree, a
+p95 radius-edge above `--quality-tol` (default 1.10x), or a sliver fraction
+above `1.5x + 1e-3`. `--strict` also fails on runs missing from the baseline.
 
 ### Docker toolchain
 
@@ -240,11 +246,6 @@ docker run --rm \
 
 The repository is mounted at run time, so the image measures the checked-out
 code rather than a snapshot. Reports land in `bench-out/`.
-
-The gate flags a time regression above `--time-tol` (default 1.25x), a
-min-angle drop below 0.9x, a min-dihedral drop below 1 degree, a
-p95 radius-edge above `--quality-tol` (default 1.10x), or a sliver fraction
-above `1.5x + 1e-3`. `--strict` also fails on runs missing from the baseline.
 
 ## What the numbers say (release, 2026-12-27, reps 3)
 
@@ -377,11 +378,11 @@ The fair polyhedral comparison: the boundary is remeshed at the target size
 - **sphere_cube** is the boundary-identical quality comparison. The raw
   Delaunay is again unusable (p95 2466); the gate selects the TetGen-style
   candidate and produces 3457 tets at **p95 1.238 / 6.00° / 0 slivers**,
-  slightly better than TetGen's 2314 tets at **1.350 / 2.37°**. Quality is
-  competitive; speed is not: 734.6 ms vs TetGen's 26.8 ms of meshing
-  (**27× slower**, 18× per element). The gate runs both the legacy and the
-  candidate path and selects by score, so this is the cost of the quality
-  guarantee.
+  better p95 than TetGen's 2314 tets at **1.350 / 2.37°** but a lower minimum
+  dihedral. Quality is competitive; speed is not: 734.6 ms vs TetGen's
+  26.8 ms of meshing (**27× slower**, 18× per element). The gate runs both the
+  legacy and the candidate path and selects by score, so this is the cost of
+  the quality guarantee.
 - **sphere_band / sphere_equator** are the strongest curved results: 900
   tets at p95 1.256–1.263, equal to TetGen on the same PLC (1.217–1.271).
   gmsh's exact-CAD sphere has a lower p95 (1.113) but a coarser boundary
@@ -474,11 +475,9 @@ to 1980 faces; the plate's triangle count grows ~6×.
 - **sphere_cube quality at h=0.2**: the candidate has `min_dih 1.748° /
   p95 1.192 / sliver 0.089%`; the legacy has `min_dih 21.78° / p95 9.624`.
   Both fail the hard gate (the candidate on min_dih, the legacy on p95).
-  The candidate's p95 is 8× better, so the gate's new fallback (candidate
-  p95 < ½ legacy p95 and sliver ≤ 0.1%) selects it: the h=0.2 mesh is now
-  13448 tets at p95 1.192 instead of 1980 tets at p95 9.624. The cost is
-  7.28 s (the candidate was already being run; the fallback only changes what
-  is returned). The remaining blocker is the single 1.748° sliver
+  The current gate has no p95 fallback: the candidate's lower score keeps the
+  legacy mesh (1980 tets, p95 9.624) while the candidate time is still paid
+  (7.28 s). The remaining blocker is the single 1.748° sliver
   (`nodes [801, 1019, 437, 2407]`: two input boundary nodes + one boundary
   Steiner + one interior Steiner). Moving the boundary Steiner along its
   facet plane only improves it to ~1.86°, so the fix needs a topology change
@@ -522,17 +521,18 @@ to 1980 faces; the plate's triangle count grows ~6×.
 
 ### Quality summary
 
-- **2-D**: equal to gmsh (p95 ratio 1.00 on plate_with_hole); Triangle is
+- **2-D**: equal to gmsh (p95 0.692 vs 0.689 on plate_with_hole); Triangle is
   lower (0.884 vs 0.692).
 - **Polyhedral 3-D**: the gate is the best in the matrix on cube_remeshed
   (0.866 vs 1.049–1.488) and slightly better than TetGen on cube
   (0.707 vs 0.754). On the boundary-matched cube_h it is third on p95
   (1.121 vs gmsh-frontal 0.984, Netgen 1.073), ahead of MMG/TetGen/gmsh, but
   its min_dih (7.74°) is lower than Netgen/gmsh/MMG.
-- **Curved 3-D**: p95 ratio vs TetGen is 1.09 on sphere_cube (rmsh better),
-  0.96 / 1.01 on sphere_band / equator (equal within 4%), and 0.39 on sphere
-  (rmsh worse). Slivers are 0 on the three remeshed sphere cases and 0 on the
-  cube cases; MMG's gated input leaves 0–0.05% slivers on the curved cases.
+- **Curved 3-D**: on sphere_cube rmsh's p95 is 1.238 vs TetGen's 1.350 (rmsh
+  better); sphere_band/equator are equal within 4% (1.263 vs 1.217, 1.256 vs
+  1.271); on sphere rmsh's 6.068 is worse than TetGen's 2.362. Slivers are 0
+  on the three remeshed sphere cases and 0 on the cube cases; MMG's gated
+  input leaves 0–0.05% slivers on the curved cases.
 - **Volume error**: 2.6–4.1% on the sphere cases for rmsh/TetGen, which is
   the chordal error of the input shell at h=0.4; 1.1–1.2% for MMG (its
   remesher moves boundary vertices); **4.0–5.9% for Netgen's calibrated STL
@@ -612,8 +612,7 @@ correctness.
   warns in debug.
 - Verified adapters: gmsh 4.14.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608
   (`nglib` batch driver), Triangle (2005 source, 32-bit build).
-- TetGen's reference binary is `target/scratch/tgbuild/tetgen_ref`; copy it to
-  a `tetgen.exe` and set `TETGEN_EXE`. Netgen's driver needs `nglib.dll` and
-  `ngcore.dll` next to it.
+- The pinned Docker image is the reference Linux toolchain; the Windows/MSVC
+  setup above is the one used for the tables.
 - Per ROADMAP §4, builds on this machine use
   `CARGO_TARGET_DIR=D:/tmp/rmsh-target`.
