@@ -1,65 +1,13 @@
-//! Geometry-source abstraction: the dependency-inversion seam through which
-//! rmsh meshing algorithms query geometry truth (closest point, normal,
-//! curvature) without depending on any CAD kernel.
+//! The geometry queries the meshers need: closest point, normal, curvature.
 //!
-//! # Layering
+//! [`GeometrySource`] is defined here and implemented by CAD kernel integrations
+//! such as `rmsh-springrep`, so that this crate depends on no kernel.
 //!
-//! The trait is DEFINED here in rmsh-algo, a kernel-independent crate, and
-//! IMPLEMENTED by kernel integration crates (for example `rmsh-springrep`
-//! wraps the springrep kernel). The dependency direction is always
-//! kernel → rmsh: the core rmsh crates never implement this trait against a
-//! concrete kernel, so they stay kernel-free. Purely mathematical sources
-//! (distance to a point cloud, analytic fields) live in rmsh itself and do
-//! not need this trait's kernel half.
-//!
-//! # v1 surface (minimal, P2 card P2a)
-//!
-//! Two queries, both optional-answer:
-//!
-//! - [`GeometrySource::closest_hit`] — the projection of a query point onto
-//!   the source's geometry, with the surface normal and surface parameters
-//!   at the hit. `None` means "this source has no geometry to answer"; an
-//!   empty source is legal, not an error.
-//! - [`GeometrySource::principal_curvatures`] — the principal curvature
-//!   magnitudes at the hit nearest `query`, ordered `|k1| <= |k2|`. `None`
-//!   means "not answerable for that region or surface family" (a kernel that
-//!   cannot differentiate a family answers `None` for it — honest absence,
-//!   not a zero).
-//!
-//! The size-field framework (next P2 card: curvature field, distance field,
-//! composition, gradient limiting) consumes exactly this surface and nothing
-//! else.
-//!
-//! # Adjudications recorded for the main line
-//!
-//! - Points are [`glam::DVec3`]: the meshing-facing query layer aligns with
-//!   the math type the kernel integrations convert from so adapters convert
-//!   nothing. The rmsh core model/geo crates keep nalgebra and are untouched
-//!   by this (rmsh-io already uses glam; glam is plain open-source math, not
-//!   a kernel crate).
-//! - `uv` IS carried in v1: (point, normal, uv) is the triple a surface
-//!   local-property evaluation answers in one shot (GeomLProp_SLProps
-//!   semantics), and the size-field framework needs the hit parameters to
-//!   re-query in the neighbourhood of the hit.
-//! - Normals are the answering SURFACE's natural normal (the parametrization
-//!   normal dU × dV), not the use-oriented normal of a topology occurrence:
-//!   a shared face TShape can appear several times with different
-//!   orientations, and an occurrence-independent source cannot compose them.
-//!   Callers needing face-oriented normals compose the orientation where
-//!   they know it.
-//! - There is deliberately NO feature-size / edge query in v1. The ROADMAP
-//!   names feature-size queries under this trait's umbrella; they land with
-//!   the feature-capture card that first needs them, not speculatively.
-//!
-//! # Contract
-//!
-//! - `closest_hit` / `principal_curvatures` must be pure (no observable
-//!   mutation): size fields call them per candidate point and rely on
-//!   repeatable answers.
-//! - A source answers in world coordinates (the same frame its geometry is
-//!   published in); adapters owning located geometry do the lifting.
-//! - Curvature ordering is by MAGNITUDE (`|k1| <= |k2|`), signs preserved:
-//!   adaptive sizing keys on the largest bend, which is `k2`.
+//! * Queries are pure and use world coordinates.
+//! * `None` means the source has no answer; it is not an error.
+//! * Normals are those of the surface parametrization (`dU × dV`), not of the
+//!   face that uses the surface.
+//! * Curvatures are ordered by magnitude, `|k1| <= |k2|`, and keep their signs.
 
 use glam::DVec3;
 

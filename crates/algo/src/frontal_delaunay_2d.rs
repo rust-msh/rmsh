@@ -1,55 +1,27 @@
-//! Frontal-Delaunay 2-D — advancing-front constrained Delaunay triangulation
-//! (Gmsh algorithm 6).
+//! Frontal-Delaunay 2-D mesher (Gmsh algorithm 6).
 //!
-//! # Algorithm overview
+//! 1. The boundary points are triangulated with the boundary edges as
+//!    constraints (`crate::cdt_2d`).
+//! 2. The active triangle (one with a finished neighbour) of largest normalized
+//!    circumradius gets a new point by Bowyer-Watson insertion, until all are
+//!    small enough. The point lies on the ray from the middle of the front edge
+//!    to the circumcentre, at the height of an equilateral triangle of the local
+//!    size or at the circumcentre when that is nearer.
+//! 3. Interior nodes are relocated and edges swapped (`crate::mesh_quality_2d`).
 //!
-//! The Frontal-Delaunay method by Rebay (1993) / Frey & George (2000) builds
-//! the mesh on a LIVE Delaunay connectivity, exactly like Gmsh's
-//! `bowyerWatsonFrontal`:
+//! A rejected insertion leaves a valid triangle, so the mesh never has holes, and
+//! boundary vertices are never dropped.
 //!
-//! 1. **Initial mesh** — the boundary discretization alone is triangulated
-//!    into a constrained Delaunay mesh ([`crate::cdt_2d`]: Sloan constraint
-//!    recovery + exterior flood-fill classification).
-//! 2. **Frontal insertion** — the "active" triangle with the largest
-//!    normalized circumradius (an active triangle has an edge on the front:
-//!    its neighbour across that edge is already finished) is popped, and its
-//!    *optimal frontal point* is inserted through a Bowyer-Watson cavity
-//!    retriangulation. The optimal point lies on the ray from the active
-//!    edge midpoint toward the triangle's circumcenter at distance
-//!    `L = min(rho*sqrt(3)/2, |circumcenter - mid|)`, where `rho` is the
-//!    smaller of the mesh-implied local size (mean of the edge endpoints'
-//!    shortest incident edges) and the size-field value: a near-equilateral
-//!    triangle on the local scale, or a Delaunay refinement point when the
-//!    circumcenter is closer.
-//! 3. **Smoothing** — Gmsh's quality-gain-checked Laplacian relocation
-//!    ([`crate::mesh_quality_2d`]) and a Delaunay-restore swap pass.
-//!
-//! The connectivity is never destroyed: a rejected insertion leaves a valid
-//! (if coarse) triangle, so the mesh is hole-free by construction.
+//! The target size is `0.9 * element_size` within `[min_size, max_size]`. With a
+//! size field ([`FrontalDelaunay2D::with_size_field`]) `element_size` is replaced
+//! by the field value, and long boundary edges are subdivided to it.
 //!
 //! # Reference
 //!
-//! S. Rebay, "Efficient Unstructured Mesh Generation…", *J. Comput. Phys.* 106,
-//! 1993.
-//! Gmsh source: `Mesh/meshGFaceDelaunay.cpp` (`bowyerWatsonFrontal`,
-//! `optimalPointFrontal`, `insertVertexB`), `Mesh/meshGFaceOptimize.cpp`
-//! (`laplaceSmoothing`).
-//!
-//! # Status (P3)
-//!
-//! The mesher comes in two modes:
-//!
-//! - **Uniform** (default): every target size is the legacy conditioned
-//!   `MeshParams` value `(element_size * 0.9).clamp(min_size, max_size)`.
-//! - **Size-field** ([`FrontalDelaunay2D::with_size_field`]): every target
-//!   size query routes through `size_field.size_at(world_point)` (z = 0
-//!   plane) with the SAME conditioning, so a `UniformField` reproduces the
-//!   uniform mode bit-for-bit. Adaptive mode also discretizes caller boundary
-//!   edges by the local field size (long input edges are subdivided; short
-//!   edges are never subdivided).
-//!
-//! Feature preservation is structural: every input boundary vertex is a
-//! constraint-chain vertex of the CDT and can never be dropped.
+//! S. Rebay, "Efficient Unstructured Mesh Generation by Means of Delaunay
+//! Triangulation and Bowyer-Watson Algorithm", *J. Comput. Phys.* 106, 1993.
+//! Gmsh source: `Mesh/meshGFaceDelaunayInsertion.cpp` (`bowyerWatsonFrontal`,
+//! `optimalPointFrontal`), `Mesh/meshGFaceOptimize.cpp` (`laplaceSmoothing`).
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
@@ -60,6 +32,7 @@ use crate::mesh_quality_2d::{gamma_swap_pass, relocate_pass};
 use crate::planar_meshing::{mesh_domain_triangles, point_in_domain, validate_domain};
 use crate::size_field::SizeField;
 use crate::traits::{Domain2D, MeshAlgoError, MeshParams, Mesher2D};
+use crate::vec2::dist;
 
 // ─── Public struct ────────────────────────────────────────────────────────────
 
@@ -70,7 +43,7 @@ use crate::traits::{Domain2D, MeshAlgoError, MeshParams, Mesher2D};
 /// smoothing.
 #[derive(Debug, Clone, Default)]
 pub struct FrontalDelaunay2D<'a> {
-    /// The optional size field (P3a). `None` (the default) keeps the legacy
+    /// The optional size field. `None` (the default) keeps the legacy
     /// uniform `MeshParams` path.
     size_field: Option<&'a dyn SizeField>,
     /// Keep the input boundary edges as they are, whatever their length.
@@ -82,7 +55,7 @@ impl<'a> FrontalDelaunay2D<'a> {
         Self::default()
     }
 
-    /// Adaptive mode (P3a): take every front-vertex target size from
+    /// Take every front-vertex target size from
     /// `field`. The mesher stores a shared borrow, so the borrow-heavy P2b
     /// field types compose directly (`CurvatureField<'src>`,
     /// `DistanceField<'src>`, `GradientLimitedField<'src>`, compositions).
@@ -118,13 +91,8 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
     fn mesh_2d(&self, domain: &Domain2D, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
         validate_domain(domain, params.element_size)?;
 
-        // Target size (P3a): the uniform value without a field, or the size
-        // field conditioned exactly like the uniform path (multiply by 0.9,
-        // then clamp by [params.min_size, params.max_size]) so a
-        // UniformField(params.element_size) reproduces the uniform sizes
-        // bit-for-bit. A field answer violating the size contract (finite,
-        // positive) is refused loudly: the contract is the field's, the
-        // mesher defends its output.
+        // a field value is conditioned like `element_size`, so a uniform field
+        // gives the uniform mesh bit for bit
         let uniform_h = (params.element_size * 0.9)
             .max(params.min_size)
             .min(params.max_size);
@@ -407,7 +375,7 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-/// Boundary preparation (P3a): flatten the domain boundaries into the node
+/// Flatten the domain boundaries into the node
 /// list (original vertices first, in input order — with no size field the
 /// node order is exactly the legacy order) and subdivide boundary edges
 /// longer than the local target size into `round(len / h)` segments (Gmsh's
@@ -435,7 +403,7 @@ fn prepare_boundaries(
             }
             let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
             let h = target_size(mid)?;
-            let len = distance(a, b);
+            let len = dist(a, b);
             if len > h {
                 let n_sub = (len / h).round().max(1.0) as usize; // >= 1
                 for k in 1..n_sub {
@@ -563,90 +531,11 @@ fn push_neighborhood(
     }
 }
 
-// geometry helpers (the mesher itself uses cdt_2d/mesh_quality_2d)
-#[cfg(test)]
-fn oriented_area2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    (dx * dx + dy * dy).sqrt()
-}
-
-#[cfg(test)]
-fn min_angle_triangle_deg(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1]];
-    let ac = [c[0] - a[0], c[1] - a[1]];
-    let bc = [c[0] - b[0], c[1] - b[1]];
-    let ba = [-ab[0], -ab[1]];
-    let cb = [-bc[0], -bc[1]];
-    let ca = [-ac[0], -ac[1]];
-
-    vec2_angle(ab, ac)
-        .min(vec2_angle(ba, bc))
-        .min(vec2_angle(ca, cb))
-        .to_degrees()
-}
-
-#[cfg(test)]
-fn vec2_angle(u: [f64; 2], v: [f64; 2]) -> f64 {
-    let dot = u[0] * v[0] + u[1] * v[1];
-    let lu = (u[0] * u[0] + u[1] * u[1]).sqrt();
-    let lv = (v[0] * v[0] + v[1] * v[1]).sqrt();
-    if lu < 1e-15 || lv < 1e-15 {
-        return 0.0;
-    }
-    (dot / (lu * lv)).clamp(-1.0, 1.0).acos()
-}
-
-#[cfg(test)]
-fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
-    let o1 = orient(a, b, c);
-    let o2 = orient(a, b, d);
-    let o3 = orient(c, d, a);
-    let o4 = orient(c, d, b);
-    let eps = 1e-12;
-
-    if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
-        && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
-    {
-        return true;
-    }
-
-    if o1.abs() <= eps && on_segment(a, b, c, eps) {
-        return true;
-    }
-    if o2.abs() <= eps && on_segment(a, b, d, eps) {
-        return true;
-    }
-    if o3.abs() <= eps && on_segment(c, d, a, eps) {
-        return true;
-    }
-    if o4.abs() <= eps && on_segment(c, d, b, eps) {
-        return true;
-    }
-
-    false
-}
-
-#[cfg(test)]
-fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-#[cfg(test)]
-fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2], eps: f64) -> bool {
-    p[0] >= a[0].min(b[0]) - eps
-        && p[0] <= a[0].max(b[0]) + eps
-        && p[1] >= a[1].min(b[1]) - eps
-        && p[1] <= a[1].max(b[1]) + eps
-}
-
 #[cfg(test)]
 mod tests {
     use crate::corpus::{circle_ring, rim_distance, square_ring};
+    use crate::mesh_quality_2d::{angle_rad, min_angle_deg};
+    use crate::vec2::orient;
 
     use super::*;
     use crate::geometry_source::{GeometryHit, GeometrySource};
@@ -659,9 +548,9 @@ mod tests {
     }
 
     fn tri_aspect_ratio(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-        let lab = distance(a, b);
-        let lbc = distance(b, c);
-        let lca = distance(c, a);
+        let lab = dist(a, b);
+        let lbc = dist(b, c);
+        let lca = dist(c, a);
         let lmax = lab.max(lbc).max(lca);
         let lmin = lab.min(lbc).min(lca).max(1e-15);
         lmax / lmin
@@ -695,11 +584,11 @@ mod tests {
             let b = [pb.x, pb.y];
             let c = [pc.x, pc.y];
 
-            let area2 = oriented_area2(a, b, c).abs();
+            let area2 = orient(a, b, c).abs();
             if area2 < 1e-12 {
                 continue;
             }
-            min_angle = min_angle.min(min_angle_triangle_deg(a, b, c));
+            min_angle = min_angle.min(min_angle_deg(a, b, c));
             aspects.push(tri_aspect_ratio(a, b, c));
         }
 
@@ -762,22 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn segment_intersection_detects_crossing() {
-        assert!(segments_intersect(
-            [0.0, 0.0],
-            [1.0, 1.0],
-            [0.0, 1.0],
-            [1.0, 0.0]
-        ));
-        assert!(!segments_intersect(
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [0.0, 1.0],
-            [1.0, 1.0]
-        ));
-    }
-
-    #[test]
     fn frontal_quality_stays_close_to_planar_fallback() {
         let domain = Domain2D::from_outer(vec![[0.0, 0.0], [5.0, 0.0], [5.0, 3.0], [0.0, 3.0]])
             .with_hole(vec![[1.8, 1.0], [3.2, 1.0], [3.2, 2.0], [1.8, 2.0]]);
@@ -809,7 +682,7 @@ mod tests {
         assert!(qf.p95_aspect_ratio < 3.2);
     }
 
-    // ─── P3a: size-field mode, feature preservation, acceptance ──────────────
+    // ─── size-field mode, feature preservation, acceptance ──────────────
 
     // ── stats helpers ─────────────────────────────────────────────────────
 
@@ -819,9 +692,7 @@ mod tests {
 
     /// Canonical geometry: the sorted node-coordinate multiset and the
     /// sorted set of triangles as sorted coordinate triples. Immune to node
-    /// ID permutations (IDs are assigned in triangle iteration order, which
-    /// inherits pre-existing per-instance HashMap ordering in
-    /// — that predates P3a and is left untouched).
+    /// ID permutations.
     fn canonical_geometry(mesh: &Mesh) -> (Vec<[f64; 2]>, Vec<[f64; 6]>) {
         let mut nodes: Vec<[f64; 2]> = mesh
             .nodes
@@ -881,7 +752,7 @@ mod tests {
                 let kb = (b[0].to_bits(), b[1].to_bits());
                 let key = if ka <= kb { (ka, kb) } else { (kb, ka) };
                 if seen.insert(key) {
-                    let len = distance(a, b);
+                    let len = dist(a, b);
                     let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
                     out.push((len, mid));
                 }
@@ -905,13 +776,13 @@ mod tests {
             let a = pos(elem.node_ids[0]);
             let b = pos(elem.node_ids[1]);
             let c = pos(elem.node_ids[2]);
-            let area2 = oriented_area2(a, b, c).abs();
+            let area2 = orient(a, b, c).abs();
             if area2 < 1e-12 {
                 continue;
             }
-            let la = distance(b, c);
-            let lb = distance(c, a);
-            let lc = distance(a, b);
+            let la = dist(b, c);
+            let lb = dist(c, a);
+            let lc = dist(a, b);
             let l_min = la.min(lb).min(lc);
             let circumradius = (la * lb * lc) / (2.0 * area2);
             out.push(circumradius / l_min);
@@ -954,7 +825,7 @@ mod tests {
             }
             let a = [f64::from_bits(ka[0]), f64::from_bits(ka[1])];
             let b = [f64::from_bits(kb[0]), f64::from_bits(kb[1])];
-            let len = distance(a, b);
+            let len = dist(a, b);
             let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
             out.push((len, mid));
         }
@@ -1002,9 +873,6 @@ mod tests {
 
     /// A regular n-gon ring approximating a circle (clockwise when `cw`).
 
-    /// Distance from a point to the nearest point of the radius-1 rim
-    /// circle at the origin (the corpus scenario geometry).
-
     // ── feature preservation helpers (test-visible) ───────────────────────
 
     /// Turn angle at a boundary vertex relative to a straight continuation
@@ -1013,7 +881,7 @@ mod tests {
     fn turn_angle(prev: [f64; 2], at: [f64; 2], next: [f64; 2]) -> f64 {
         let d0 = [at[0] - prev[0], at[1] - prev[1]];
         let d1 = [next[0] - at[0], next[1] - at[1]];
-        vec2_angle(d0, d1)
+        angle_rad([0.0, 0.0], d0, d1)
     }
 
     /// Feature-corner detection on one closed boundary ring: the ring-local
@@ -1368,9 +1236,9 @@ mod tests {
         assert_eq!(nodes_on_ring(&mesh, &ring), 24);
     }
 
-    // ── adaptive corpus: plate with a circular hole (P2b field) ───────────
+    // ── plate with a circular hole, graded field ──
 
-    /// The P2b acceptance fake, reused verbatim (kernel-free): a rim circle
+    /// A rim circle
     /// of radius `radius` in the z=0 plane answering [1/r, 1/r] within
     /// `delta` of the rim, None elsewhere.
     #[derive(Debug)]
@@ -1407,20 +1275,9 @@ mod tests {
         }
     }
 
-    /// The P3a adaptive corpus domain: 10x10 plate (outer boundary at the
-    /// far-field size, 1.667 per edge — no subdivision drag), 5-gon hole
-    /// at r=1 (~1.176 per edge — coarser than the field's rim size 0.9, so
-    /// the field drives the rim density: the Gmsh-faithful mesher takes
-    /// min(boundary-implied size, field) per vertex, and a rim finer than
-    /// the field would saturate the rim band in the uniform reference too).
-    ///
-    /// The P3 tail card's field-discretization prescription (7-gon at the
-    /// rim size 0.8976, matching the graded Gmsh fixture's own 1D
-    /// discretization) was PROBED and REFUTED (2026-10-13): the finer ring
-    /// worsens the graded p95 radius-edge from 0.758 to 0.818 against the
-    /// x1.15 bar 0.787 — the coarser 5-gon chords smooth the rim-to-far-
-    /// field transition instead of steepening it. Kept at 5; evidence over
-    /// prescription.
+    /// A 10x10 plate with a pentagon hole at r = 1. The pentagon is coarser
+    /// than the rim size of the field, so the field decides the density there; a
+    /// heptagon gives a worse p95 radius-edge ratio (0.818 against 0.758).
     fn corpus_domain() -> Domain2D {
         Domain2D::from_outer(square_ring(5.0, 6)).with_hole(circle_ring(1.0, 5, true))
     }
@@ -1588,12 +1445,8 @@ Mesh.Algorithm = 6;
         Domain2D::from_outer(square_ring(5.0, segs)).with_hole(circle_ring(1.0, n_circle, true))
     }
 
-    // Runs in the default flow (2026-10-13, the last two workspace
-    // ignores retired): the local real Gmsh 4.14 is the acceptance oracle
-    // (GMSH_EXE override or C:/tools/gmsh-4.14.0-Windows64). A present CLI
-    // fails the test honestly on a Gmsh error; an absent CLI skips with a
-    // printed reason so CI (no Gmsh) stays green.
-    // Artifacts regenerate out-of-repo (D:/tmp/rmsh-p3a).
+    // Compares with Gmsh 4.14 (`GMSH_EXE` or the default install path); skipped
+    // when it is not installed.
     #[test]
     fn gmsh_cli_uniform_radius_edge_closed_loop() {
         if !require_gmsh() {
@@ -1631,15 +1484,9 @@ Mesh.Algorithm = 6;
                     .collect::<Vec<_>>()
             ),
         );
-        // THE P3 acceptance bar (rmsh p95 radius-edge <= Gmsh p95 x 1.15,
-        // ~0.81 here) — MET. The boundary-anchored flat-triangle tail the
-        // P3 quality card left at a provisional 1.07 (ceiling pinned 1.15)
-        // closed with the triangulator root fix (P3 tail card, 2026-10-13):
-        // the exact-predicate Lawson initial mesh no longer poisons the
-        // front with overlapping initial triangles, and the measured p95
-        // dropped 1.07 -> 0.7058 against Gmsh's own 0.7032 (2026-10-13).
+        // measured 0.7058 against 0.7032 for Gmsh
         eprintln!(
-            "[p3a-gap] uniform: rmsh p95 {p95_rmsh:.4} vs gmsh p95 {p95_gmsh:.4} (bar: {:+.4})",
+            "uniform: rmsh p95 {p95_rmsh:.4} vs gmsh p95 {p95_gmsh:.4} (bar: {:+.4})",
             p95_gmsh * 1.15
         );
         assert!(
@@ -1696,10 +1543,7 @@ Mesh.Algorithm = 6;
         )
     }
 
-    // Runs in the default flow like the uniform pin (2026-10-13): the
-    // graded-field acceptance oracle needs the local Gmsh 4.14 CLI
-    // (GMSH_EXE or the default install path). A present CLI fails honestly
-    // on a Gmsh error; an absent CLI skips with a printed reason.
+    // Skipped without Gmsh, like the uniform comparison.
     #[test]
     fn gmsh_cli_graded_field_comparison() {
         if !require_gmsh() {
@@ -1736,15 +1580,9 @@ Mesh.Algorithm = 6;
             triangle_count(&gmsh_mesh),
             triangle_count(&rmsh_mesh),
         );
-        // THE P3 bar, graded field: rmsh p95 <= Gmsh p95 x 1.15 (~0.787) —
-        // MET. The rewrite-era tail (old pipeline 0.98, live-CDT rewrite
-        // 1.27, provisional ceiling 1.35) closed with the triangulator
-        // root fix (P3 tail card, 2026-10-13): measured 0.7582 against
-        // Gmsh's own 0.6840. The card's hole-ring field-discretization
-        // prescription was probed and refuted on the way (7-gon rim: p95
-        // 0.818, worse — see corpus_domain).
+        // measured 0.7582 against 0.6840 for Gmsh
         eprintln!(
-            "[p3a-gap] graded: rmsh p95 {p95_rmsh:.4} vs gmsh p95 {p95_gmsh:.4} (bar: {:+.4})",
+            "graded: rmsh p95 {p95_rmsh:.4} vs gmsh p95 {p95_gmsh:.4} (bar: {:+.4})",
             p95_gmsh * 1.15
         );
         assert!(

@@ -1,12 +1,6 @@
-// 3-D mesher quality regression baselines (cube / stretched box / slender
-// box across Delaunay3D / Frontal3D / Hxt3D). The quality statistics and
-// the box geometry are the corpus module's single source (the local copies
-// this file used to carry were deduplicated into `rmsh_algo::corpus`).
-//
-// These bounds are the raw-mesher regression baselines (measured levels
-// with headroom, NOT the ROADMAP post-optimization hard gate — that gate
-// is carried by `corpus::QualityGate::roadmap_hard_gate` and reported as
-// a distance in the corpus tests; the quality card owns the gap).
+// Quality bounds of the raw 3-D meshers on three boxes, at their measured levels
+// with some headroom. The target after optimization is
+// `corpus::QualityGate::roadmap_hard_gate`.
 
 use rmsh_algo::{
     Delaunay3D, Frontal3D, Hxt3D, MeshParams, Mesher3D, TetQualityStats, box_surface,
@@ -16,9 +10,6 @@ use rmsh_algo::{
 fn assert_quality_baseline(name: &str, stats: TetQualityStats) {
     eprintln!("{}", format_tet_stats(name, &stats));
 
-    // Cube-family regression bound at the measured levels (re-pinned by
-    // the 3-D quality card: the wired flip-convergence arm moved the
-    // cube from p95 20.6 / sliver 3.3% to p95 8.9 / sliver 2.6%).
     assert!(stats.tet_count > 0, "{} produced no tets", name);
     assert!(
         stats.min_dihedral_deg > 5.0,

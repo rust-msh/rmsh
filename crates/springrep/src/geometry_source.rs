@@ -4,7 +4,7 @@
 //! # Query mapping
 //!
 //! - Faces: the solid's face table (`Solid::face_ids` / `face`).
-//! - Surfaces: each face's analytic [`Surface`](springrep::geom::Surface),
+//! - Surfaces: each face's analytic [`Surface`],
 //!   world-placed, projected onto with the kernel's closed-form projection.
 //! - Projection / normal: the query is projected onto every face's unbounded
 //!   surface and the nearest hit wins. The normal is the surface's natural

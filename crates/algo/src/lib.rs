@@ -12,6 +12,12 @@ pub(crate) mod predicates;
 /// Fixed-width exact integer behind the predicates' exact fallback (internal).
 pub(crate) mod exact_int;
 
+/// Helpers on `[f64; 2]` points (internal).
+pub(crate) mod vec2;
+
+/// Helpers on `[f64; 3]` points (internal).
+pub(crate) mod vec3;
+
 /// Tetrahedral complex kernel: exact Bowyer–Watson insertion, bistellar
 /// flips, relocation (internal machinery of the constrained Delaunay
 /// pipeline).
@@ -26,8 +32,6 @@ pub(crate) mod intersect;
 /// quality gate; internal).
 pub(crate) mod delaunay_refine;
 
-/// Convex polyhedron clipping / plane-split machinery (internal machinery of
-/// the multi-material conforming carve).
 /// The conforming multi-material carve (internal machinery of
 /// `multi_material`).
 pub(crate) mod multi_material_v2;
@@ -55,7 +59,7 @@ pub use traits::{
     Domain2D, MeshAlgoError, MeshOptimizer, MeshParams, Mesher2D, Mesher3D, OptimizeParams,
 };
 
-// ─── Geometry-source abstraction (dependency inversion, P2) ───────────────────
+// ─── Geometry-source abstraction (dependency inversion) ───────────────────
 
 /// The meshing-oriented geometry abstraction: closest-point / normal /
 /// curvature queries, defined here in the kernel-independent core and
@@ -88,12 +92,12 @@ pub use surface_refine::{refine_faces, refine_faces_with};
 pub mod surface_smooth;
 pub use surface_smooth::smooth_surface;
 
-// ─── Size-field framework (adaptive sizing, P2) ───────────────────────────────
+// ─── Size-field framework (adaptive sizing) ───────────────────────────────
 
 /// The size-field framework: uniform / analytic-closure / curvature-derived /
 /// distance-derived element-size fields, min-max composition, and gradient
 /// limiting over a background lattice (the sizing ground for adaptive
-/// meshing, P3+).
+/// meshing).
 pub mod size_field;
 pub use size_field::{
     ComposedField, Composition, CurvatureField, DistanceField, FieldFn, GradientLimitedField,
@@ -102,8 +106,7 @@ pub use size_field::{
 
 // ─── 2-D surface meshing algorithms ──────────────────────────────────────────
 
-/// MeshAdapt 2-D: local edge-split/collapse/swap refinement (Gmsh algo 1).
-mod local_flips;
+/// MeshAdapt-style 2-D mesher (Gmsh algo 1).
 pub mod mesh_adapt_2d;
 pub use mesh_adapt_2d::MeshAdapt2D;
 
@@ -111,32 +114,35 @@ pub use mesh_adapt_2d::MeshAdapt2D;
 pub mod frontal_delaunay_2d;
 pub use frontal_delaunay_2d::FrontalDelaunay2D;
 
-/// BAMG: bidimensional anisotropic mesh generator (Gmsh algo 7).
+/// BAMG-style 2-D mesher driven by a metric field (Gmsh algo 7).
 pub mod bamg_2d;
 pub use bamg_2d::{Bamg2D, Metric2, MetricField2D, UniformMetricField};
 
-/// Triangle-to-quadrilateral recombination (P3b): Blossom-style pairing of
+/// Triangle-to-quadrilateral recombination: Blossom-style pairing of
 /// adjacent triangle pairs scored by quality.
 pub mod quad_recombine;
 
-/// Quad Paving 2-D: packing of parallelograms / cross-field quads (Gmsh algo 9/11).
+/// Structured quads on rectangles (Gmsh algo 9/11).
 pub mod quad_paving_2d;
 pub use quad_paving_2d::{QuadPaving2D, QuadStrategy};
 
 // ─── 3-D volume meshing algorithms ───────────────────────────────────────────
 
-/// Delaunay 3-D: incremental Bowyer-Watson + Delaunay refinement (Gmsh algo 1).
+/// Delaunay 3-D: refined centroid star or constrained Delaunay mesh (Gmsh algo 1).
 pub mod delaunay_3d;
 pub use delaunay_3d::Delaunay3D;
 
-/// Compact tetrahedral mesh with neighbor tables (used internally by Delaunay3D).
+/// Best-improving bistellar flips that settle a refined mesh (internal).
+mod local_flips;
+
+/// Compact tetrahedral mesh with neighbor tables, used by the volume optimizer.
 pub mod tet_mesh;
 
-/// Frontal-Delaunay 3-D: advancing-front tetrahedralization (Gmsh algo 4).
+/// Frontal 3-D: Delaunay mesh with its flattest tetrahedra split (Gmsh algo 4).
 pub mod frontal_3d;
 pub use frontal_3d::Frontal3D;
 
-/// HXT: high-performance parallel Delaunay tetrahedralization (Gmsh algo 10).
+/// HXT: Delaunay mesh with a parallel optimizer (Gmsh algo 10).
 pub mod hxt_3d;
 pub use hxt_3d::Hxt3D;
 
@@ -150,11 +156,11 @@ pub use mmg_remesh::{Metric3, MetricField3D, MmgRemesh, UniformMetricField3D};
 pub mod laplacian_smooth;
 pub use laplacian_smooth::{LaplacianSmooth, LaplacianVariant};
 
-/// Mesh quality optimizer: edge swaps, node insertion/collapse, smoothing.
+/// Mesh quality optimizer: edge swaps and collapses, node relocation.
 pub mod mesh_optimize;
 pub use mesh_optimize::{MeshQualityOptimizer, OptimizeConfig, QualityMetric};
 
-// ─── 2-D boundary layers (P3c) ────────────────────────────────────────────────
+// ─── 2-D boundary layers ────────────────────────────────────────────────
 
 /// 2-D boundary layers: structured quad/tri rows grown inward from a domain
 /// boundary with local collision clamping (Gmsh boundary-layer architecture,
@@ -164,7 +170,7 @@ pub use boundary_layer_2d::{
     BoundaryLayer2D, BoundaryLayerError, cumulative_height, insert_boundary_layers,
 };
 
-/// 3-D boundary layers (P4): structured prism columns grown inward from a
+/// 3-D boundary layers: structured prism columns grown inward from a
 /// closed triangle surface with per-vertex ray-cap collision clamping, the
 /// remaining cavity filled by the centroid-star tetrahedralizer (Gmsh
 /// boundary-layer architecture, re-implemented; see the module docs for
@@ -172,7 +178,7 @@ pub use boundary_layer_2d::{
 pub mod boundary_layer_3d;
 pub use boundary_layer_3d::{BoundaryLayer3D, BoundaryLayer3DError, insert_boundary_layers_3d};
 
-/// Multi-material / partitioned volumes (P4): material classification and
+/// Multi-material / partitioned volumes: material classification and
 /// cavity subtraction over closed surface meshes (v1 — see the module docs
 /// for the interface-conformity limitation and the 3-D CDT upgrade path).
 pub mod multi_material;
@@ -181,7 +187,7 @@ pub use multi_material::{
     tetrahedralize_multi_material, tetrahedralize_region,
 };
 
-/// The a posteriori adaptive loop (P6): error estimate → size-field
+/// The a posteriori adaptive loop: error estimate → size-field
 /// update → re-mesh, closed over the size-field framework and
 /// Frontal-Delaunay-2D.
 pub mod adaptive;
@@ -190,7 +196,7 @@ pub use adaptive::{
     ErrorEstimator, GradientRecovery,
 };
 
-/// The golden corpus (P6): named scenario families, quality statistics
+/// The golden corpus: named scenario families, quality statistics
 /// and gates — the shared source behind the corpus pins and the public
 /// benchmark run.
 pub mod corpus;
@@ -201,7 +207,7 @@ pub use corpus::{
     tri_quality_stats,
 };
 
-/// Curved high-order element geometry (P5): probe-pinned Gmsh reference
+/// Curved high-order element geometry: Gmsh reference
 /// layouts, isoparametric maps, sampled Jacobian validity and the
 /// evaluation primitive behind the geometric-error contract.
 pub mod high_order;

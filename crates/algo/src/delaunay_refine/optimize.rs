@@ -18,9 +18,9 @@ use super::recover::{FLIP_ATTEMPT_BUDGET, FlipCtx, remove_edge_by_flips, remove_
 use super::{Mesher, RefineParams};
 use crate::predicates::orient3d;
 use crate::tet_complex::{
-    TetId, VertexKind, circumcenter, cross, dihedral_cosines, dist, dot, face_key,
-    max_dihedral_cos, sub,
+    TetId, VertexKind, circumcenter, dihedral_cosines, face_key, max_dihedral_cos,
 };
+use crate::vec3::{cross, dist, dot, sub};
 
 /// Tetrahedra with a dihedral angle at least this large are flat
 /// (TetGen's sliver criterion: `max(165 - 5, 172)` degrees).
@@ -308,7 +308,7 @@ fn insert_improving(m: &mut Mesher, p: [f64; 3], cos_in: f64) -> bool {
         return false;
     }
     let id = m.next_node_id;
-    let Ok(out) = m.cx.commit_insertion(p, VertexKind::Interior, id, &plan) else {
+    let Ok(out) = m.cx.commit_insertion(p, VertexKind::Interior, &plan) else {
         return false;
     };
     m.next_node_id += 1;

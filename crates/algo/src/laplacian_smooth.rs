@@ -32,8 +32,8 @@
 //!
 //! # Status
 //!
-//! The basic (unweighted) Laplacian smoother is trivially implementable.
-//! The weighted and Taubin variants are left as stubs.
+//! Only [`LaplacianVariant::Uniform`] is implemented; the other variants return
+//! [`MeshAlgoError::NotImplemented`].
 
 use rmsh_model::{Mesh, Node};
 

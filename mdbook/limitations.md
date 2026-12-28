@@ -18,13 +18,9 @@ This page records the real boundaries of the current version. Performance and qu
 
 ## Algorithm completeness
 
-The following `todo!()` sites are skeletons outside the callable paths but are still unfinished features:
-
-- `frontal_3d.rs`: `Front3D::from_surface` / `pop_worst` / `update`
-- `bamg_2d.rs`: `Metric2::intersect`
-- `mesh_adapt_2d.rs`: `split_edge` / `collapse_edge`
-
-`MeshAdapt2D` and `Bamg2D` main entries are usable, but do not assume those helper paths are implemented. The "Not yet implemented — skeleton only" comment at the top of `delaunay_3d.rs` is historical; the module actually has a complete implementation. Trust the code and the benchmark.
+- `LaplacianSmooth`: only the uniform weighting is implemented; the cotangent and Taubin variants return `NotImplemented`.
+- `boundary_layer_2d`: the boundary must be a single loop; meshes with holes are refused.
+- `QuadPaving2D` and the frontal and HXT meshers are named after the Gmsh algorithm they stand in for: quads are made on axis-aligned rectangles only, and `Frontal3D` and `Hxt3D` run the Delaunay pipeline before their own optimization.
 
 ## Feature boundaries
 

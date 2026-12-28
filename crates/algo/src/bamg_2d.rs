@@ -1,35 +1,12 @@
-//! BAMG 2-D — Bidimensional Anisotropic Mesh Generator (Gmsh algorithm 7).
+//! BAMG-style 2-D mesher (Gmsh algorithm 7), driven by a metric field.
 //!
-//! # Algorithm overview
-//!
-//! BAMG, originally developed by Frédéric Hecht at INRIA, generates **anisotropic**
-//! triangular meshes driven by a Riemannian metric field *M(x, y)*.  Where an
-//! isotropic mesher produces roughly equilateral triangles, BAMG can produce
-//! highly stretched elements aligned with the principal directions of the metric,
-//! yielding far fewer elements in regions of anisotropic variation (e.g., boundary
-//! layers in CFD, shock fronts, or highly directional features).
-//!
-//! The algorithm proceeds in three stages:
-//!
-//! 1. **Metric construction**: build the target metric field *M* either from
-//!    an explicit user-supplied field, from a solution's Hessian (interpolation
-//!    error equidistribution), or from a background mesh.
-//!
-//! 2. **Anisotropic Delaunay triangulation**: generate an initial triangulation
-//!    whose edge lengths are unit-length in the metric *M* (i.e., the edge
-//!    `(u, v)` satisfies `(v-u)^T M (v-u) ≈ 1`).
-//!
-//! 3. **Metric-conforming adaptation**: iteratively split, collapse, and swap
-//!    edges in metric space until all edges are unit-length (within tolerances).
+//! [`Bamg2D`] samples the metric once, at the centre of the outer boundary, and
+//! meshes with the two axis-aligned sizes it asks for. The metric-space
+//! adaptation of the original is not implemented.
 //!
 //! # Reference
 //!
 //! F. Hecht, "BAMG: bidimensional anisotropic mesh generator", INRIA draft, 1998.
-//! Gmsh source: `contrib/bamg/`.
-//!
-//! # Status
-//!
-//! **Not yet implemented** — this module provides the public API skeleton only.
 
 use rmsh_model::Mesh;
 
@@ -90,15 +67,6 @@ impl Metric2 {
         let val = self.m11 * vx * vx + 2.0 * self.m12 * vx * vy + self.m22 * vy * vy;
         val.max(0.0).sqrt()
     }
-
-    /// Intersect two metrics (take the most constraining — smaller elements).
-    ///
-    /// The intersection metric is the one that requires the finer mesh at a
-    /// given point.  Used when combining multiple size fields.
-    pub fn intersect(_m1: Self, _m2: Self) -> Self {
-        // TODO: compute metric intersection via simultaneous diagonalization
-        todo!("Metric2::intersect")
-    }
 }
 
 // ─── Metric sampler trait ─────────────────────────────────────────────────────
@@ -138,26 +106,10 @@ impl MetricField2D for UniformMetricField {
 /// Accepts an optional [`MetricField2D`]; when none is provided a uniform
 /// isotropic metric derived from [`MeshParams::element_size`] is used,
 /// making the algorithm equivalent to an isotropic Delaunay mesher.
+#[derive(Default)]
 pub struct Bamg2D {
     /// Optional custom metric field.  `None` → isotropic from `MeshParams`.
     pub metric_field: Option<Box<dyn MetricField2D>>,
-
-    /// Maximum number of global adaptation passes.
-    pub max_passes: u32,
-
-    /// Convergence criterion: stop when the fraction of non-unit edges falls
-    /// below this threshold.
-    pub convergence_threshold: f64,
-}
-
-impl Default for Bamg2D {
-    fn default() -> Self {
-        Self {
-            metric_field: None,
-            max_passes: 20,
-            convergence_threshold: 0.01,
-        }
-    }
 }
 
 impl Bamg2D {
@@ -199,51 +151,6 @@ impl Mesher2D for Bamg2D {
         };
         mesh_domain_triangles(domain, sx, sy, 0.0)
     }
-}
-
-// ─── Internal helpers (stubs) ─────────────────────────────────────────────────
-
-/// Compute the metric-space midpoint of an edge `(a, b)`.
-///
-/// The midpoint in metric space is not simply the Euclidean midpoint when the
-/// metric varies along the edge.
-#[allow(dead_code)]
-fn metric_midpoint(a: [f64; 2], b: [f64; 2], _field: &dyn MetricField2D) -> [f64; 2] {
-    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
-}
-
-/// Return the metric-length of the edge `(a, b)`.
-///
-/// Computed by integrating `sqrt( v^T M(x) v )` along the edge, where
-/// `v = b - a` (constant direction, varying metric).
-#[allow(dead_code)]
-fn edge_metric_length(a: [f64; 2], b: [f64; 2], field: &dyn MetricField2D) -> f64 {
-    let mid = metric_midpoint(a, b, field);
-    let metric = field.metric_at(mid[0], mid[1]);
-    metric.length([b[0] - a[0], b[1] - a[1]])
-}
-
-/// Smooth a node position by relocating it to the metric-optimal Laplacian
-/// position: the weighted average of its neighbors in metric space.
-#[allow(dead_code)]
-fn metric_laplacian_smooth(
-    node: usize,
-    nodes: &mut [[f64; 2]],
-    neighbors: &[usize],
-    _field: &dyn MetricField2D,
-) {
-    if neighbors.is_empty() {
-        return;
-    }
-    let mut sum = [0.0, 0.0];
-    for &idx in neighbors {
-        sum[0] += nodes[idx][0];
-        sum[1] += nodes[idx][1];
-    }
-    nodes[node] = [
-        sum[0] / neighbors.len() as f64,
-        sum[1] / neighbors.len() as f64,
-    ];
 }
 
 #[cfg(test)]

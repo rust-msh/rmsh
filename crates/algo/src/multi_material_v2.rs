@@ -1,88 +1,25 @@
-//! The conforming multi-material carve (v2, ROADMAP P4 upgrade): a tagged
-//! tetrahedral mesh of ALL material regions sharing EXACT interface
-//! triangulations.
+//! Conforming cut of convex cavities out of a tetrahedral mesh.
 //!
-//! # What this module adds over v1
+//! Every tetrahedron is split by the face planes of each cavity: one corner
+//! against three gives a tetrahedron and a prism, two against two gives two
+//! prisms, and a prism is three tetrahedra. The pieces inside all planes of a
+//! cavity get its material tag.
 //!
-//! v1 ([`crate::multi_material`]) classifies whole tets by centroid parity
-//! and deletes the cavity tets — the cavity wall is a jagged
-//! centroid-carve surface, the whole-tet straddle corrupts the volume
-//! bookkeeping, and the void is not meshed. v2 upgrades the pipeline for
-//! CONVEX cavity surfaces:
+//! A cut point is computed once per tetrahedron edge, so the two sides of a plane
+//! share it bit for bit and the interface faces match; every cut conserves the
+//! volume. A tiny offset derived from the coordinates of a point decides ties, the
+//! same way in every tetrahedron. Pieces of nearly zero volume are dropped, which
+//! leaves gaps where a plane grazes the mesh: the caller measures the interface
+//! coverage.
 //!
-//! 1. tetrahedralize the outer surface (the existing centroid-star kernel,
-//!    unchanged);
-//! 2. split every kernel tet recursively by the cavity face planes — the
-//!    classic tetrahedron-by-plane cut with CLOSED-FORM decompositions: a
-//!    1+3 corner split yields one corner tet plus a triangular prism
-//!    (3 tets); a 2+2 split yields two prisms (3 tets each). Every piece
-//!    stays a LIST OF TETS — no polyhedron face bookkeeping, no winding
-//!    drift, no cracked loops: a cut corner (the crossing of one tet edge
-//!    with the plane) is computed ONCE and shared by both sides verbatim;
-//! 3. classify each final tet by its corners: all four on the inner side
-//!    of every plane of cavity k -> cavity k's material; otherwise the
-//!    outer material. Tets are TAGGED, nothing is deleted.
+//! Output nodes are welded on a grid of `1e-12` of the scene diagonal. The order
+//! of nodes and elements follows the input, so the result is deterministic.
 //!
-//! # Why the interfaces come out conforming
-//!
-//! The tets on the two sides of a cavity plane share the cut corners
-//! bit-identically (same edge, same interpolation, one computation), so
-//! their faces on the plane weld into shared triangles. Over all cut tets,
-//! the cuts tile each input cavity triangle (every point of the triangle
-//! is on the boundary between cavity-side and outer-side material): the
-//! input cavity triangulation is preserved as REGIONS (each triangle is
-//! exactly tiled by interface faces — a mutual refinement, not the
-//! verbatim fan). A per-point symbolic tie-break (a coordinate-hash
-//! micro-offset, the same for the same geometric point in every tet)
-//! resolves the knife-edge degeneracies of cascading cuts consistently.
-//!
-//! The whole-tet straddle vanishes: `sum(outer tets) + sum(cavity k tets)
-//! == enclosed(outer)` holds to floating-point exactness (pinned 1e-9) —
-//! every cut is volume-conserving by construction (the prism split is
-//! verified against the tet volume in the tests, including a 200-plane
-//! pseudo-random sweep).
-//!
-//! # The degeneracy band and the measured-coverage gate
-//!
-//! Cavity planes grazing the kernel structure (passing within the sliver
-//! band of kernel vertices/edges) generate knife-edge cut cascades whose
-//! near-degenerate shards cannot all be emitted (the near-degenerate
-//! volume floor removes them, and with them their corner patches). The
-//! routing measures the achieved interface coverage per cavity (shared
-//! cross-material face area against the cavity surface area) and falls
-//! back to the v1 path when ANY cavity falls below 98% — an honest
-//! straddled wall instead of a leaky conforming one. Clean layouts (the
-//! nested-cube corpus) pass the gate and get the exact carve.
-//!
-//! # Scope (honest)
-//!
-//! Convex cavities only. A non-convex cavity cannot be carved by its own
-//! face half-spaces (the complement pieces stop being convex); the entry
-//! routes such layouts to the v1 path with its documented straddle. The
-//! GENERAL cavity case is the 3-D constrained-Delaunay face-recovery
-//! problem; the reference route for that card is TetGen's constrained
-//! edge/face recovery by flip sequences (H. Si, "TetGen, a Delaunay-Based
-//! Quality Tetrahedral Mesh Generator", ACM TOMS 41(2), 2015 — algorithm
-//! concepts only, clean-room).
-//!
-//! # Node welding
-//!
-//! Corner coordinates reach the output through many cut paths, so output
-//! nodes are welded through a quantized key grid at `1e-12 x scene
-//! diagonal`; the first occurrence's exact coordinates win. Distinct nodes
-//! closer than the grid merge (documented tolerance); the volume identity
-//! is pinned far above the grid.
-//!
-//! # Determinism
-//!
-//! Tets are produced in kernel-tet order x plane order x decomposition
-//! order; node ids in first-touch order. No HashMap iteration reaches the
-//! output.
+//! Non-convex cavities would need constrained facet recovery and are not handled.
 
 use std::collections::HashMap;
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
-use thiserror::Error;
 
 /// Quantized node-welding grid: 1e-12 of the scene diagonal.
 const WELD_GRID_REL: f64 = 1e-12;
@@ -91,17 +28,6 @@ const WELD_GRID_REL: f64 = 1e-12;
 #[derive(Debug)]
 pub(crate) struct CavityPlan {
     pub planes: Vec<([f64; 3], f64)>,
-}
-
-pub(crate) type CarveResult<T> = Result<T, CarveError>;
-
-#[derive(Error, Debug)]
-pub(crate) enum CarveError {
-    // Never constructed today — the convex carve is infallible; the
-    // general-cavity 3-D CDT card makes it fallible and constructs this.
-    #[allow(dead_code)]
-    #[error("cavity carve failed: {0}")]
-    Generation(String),
 }
 
 /// Normalized plane of an outward triangle `(a, b, c)`.
@@ -135,27 +61,14 @@ fn plane_key(n: [f64; 3], d: f64, scale: f64) -> (i64, i64, i64, i64) {
 
 /// Convexity of a fan triangulation: every triangle plane must support the
 /// whole surface (all vertices on the non-positive side, tolerance `tol`).
-pub(crate) fn check_convex(
-    sigmas: &[[[f64; 3]; 3]],
-    points: &[[f64; 3]],
-    tol: f64,
-) -> Result<(), String> {
-    for s in sigmas {
-        let Some((n, d)) = tri_plane(s[0], s[1], s[2]) else {
-            continue;
-        };
-        for p in points {
-            if n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + d > tol {
-                return Err(format!(
-                    "cavity surface is not convex (vertex ({}, {}, {}) lies \
-                     outside a face plane; the conforming carve requires \
-                     convex cavities)",
-                    p[0], p[1], p[2]
-                ));
-            }
-        }
-    }
-    Ok(())
+pub(crate) fn is_convex(sigmas: &[[[f64; 3]; 3]], points: &[[f64; 3]], tol: f64) -> bool {
+    sigmas.iter().all(|s| {
+        tri_plane(s[0], s[1], s[2]).is_none_or(|(n, d)| {
+            points
+                .iter()
+                .all(|p| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + d <= tol)
+        })
+    })
 }
 
 /// Build the carve plan of one validated convex cavity from its fan
@@ -360,7 +273,7 @@ pub(crate) fn carve_conforming(
     plans: &[CavityPlan],
     scale: f64,
     material_of_cavity: impl Fn(usize) -> i32,
-) -> CarveResult<CarvedMesh> {
+) -> Mesh {
     let eps = 1e-9 * scale;
     let mut pool = NodePool::new(scale);
     let mut tets: Vec<([usize; 4], i32)> = Vec::new();
@@ -487,12 +400,7 @@ pub(crate) fn carve_conforming(
         e.physical_tag = Some(*tag);
         mesh.add_element(e);
     }
-    Ok(CarvedMesh { mesh })
-}
-
-/// The conforming carve output.
-pub(crate) struct CarvedMesh {
-    pub mesh: Mesh,
+    mesh
 }
 
 #[cfg(test)]

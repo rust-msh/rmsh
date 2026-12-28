@@ -36,7 +36,7 @@ Available today:
 - Python bindings and the `convert` / `refine` / `quality` CLI verbs
 - A unified benchmark against Gmsh, TetGen, MMG, Netgen and Triangle
 
-Still in progress (see [Known limitations](limitations.md)): p95 quality on curved boundaries, the h=0.2 boundary sliver, the HXT-raw degenerate tetrahedron, and the `todo!()` sites in a few algorithm skeletons.
+Still in progress (see [Known limitations](limitations.md)): p95 quality on curved boundaries, the h=0.2 boundary sliver and the HXT-raw degenerate tetrahedron.
 
 ## Next
 

@@ -1,83 +1,25 @@
-//! 3-D boundary layers (ROADMAP P4): structured prism layers inserted from a
-//! closed triangle surface mesh, growing inward, with per-vertex collision
-//! clamping for thin features.
+//! 3-D boundary layers: prisms grown inward from a closed triangle surface, with
+//! the remaining cavity filled by [`tetrahedralize_closed_surface`].
 //!
-//! # Algorithm provenance
+//! Each vertex moves along one direction, the area-weighted normal of its
+//! triangles. Its total advance is at most `clamp_safety` times the distance along
+//! that ray to the nearest other triangle, so opposing walls cannot cross. A
+//! clamped column stops early and reuses its last node; a triangle whose three
+//! columns have stopped gets no prism.
 //!
-//! The algorithm follows Gmsh's 3-D boundary-layer machinery
-//! (`src/Mesh/meshGRegionBoundaryLayer.cpp`, building on the 2-D concepts of
-//! `meshGFaceBoundaryLayer.cpp`, GPL-2+). It was understood from those sources
-//! and re-implemented from scratch in Rust for rmsh (MIT); no code text was
-//! copied. What is carried over is the *architecture*:
+//! There are no fans at ridges, and the cavity must suit a centroid star; a
+//! failure is caught by the volume check and reported.
 //!
-//! - the closed surface mesh's triangles become ring 0 of the layer structure
-//!   (Gmsh: the boundary faces of the region);
-//! - each surface vertex carries an offset direction derived from the
-//!   incident triangle normals (Gmsh `blyr_mvertex::average_normal`), and the
-//!   layer elements are prisms between consecutive rings;
-//! - the remaining interior cavity after the final ring is filled by a
-//!   separate volume mesher (Gmsh: the region interior is remeshed with the
-//!   layer front as its boundary).
+//! # Orientation
 //!
-//! # v1 scope (honest)
+//! The surface is turned outward if necessary. The prism of triangle `(a, b, c)`
+//! between rings `k` and `k + 1` is `[a', b', c', a, b, c]`, the deeper triangle
+//! first (Gmsh's `Prism6` order), and has positive volume.
 //!
-//! - One averaged normal per vertex: Gmsh's richer treatment — per-face
-//!   normals, ridge classification (INTERNAL / EXTERNAL / FLAT), fan rows of
-//!   sub-normals across external ridges, and per-corner retriangulation — is
-//!   out of v1 scope. The single area-weighted vertex normal reproduces Gmsh's
-//!   "one normal per vertex" baseline (`_threshold_angle = M_PI / 6` with
-//!   `N_SUBNORMALS = 0`).
-//! - The input must be a CLOSED, manifold, consistently oriented triangle
-//!   surface (watertight). v1 checks the cheap structural consequences (every
-//!   edge shared by exactly two triangles, non-zero enclosed volume) but the
-//!   full watertight precheck / repair-hint card is a separate P4 item.
-//! - Collision handling is the *preventive ray-cap* only (the reactive
-//!   ring-self-intersection clamp of the 2-D module has no cheap 3-D analog
-//!   and is deferred): each vertex's TOTAL advance is capped at
-//!   `clamp_safety * clearance(vertex)` where `clearance` is the distance
-//!   along the vertex's inward ray to the nearest non-incident surface
-//!   triangle. This inherits the 2-D module's ray-vs-point-distance lesson:
-//!   the ray-cast is the honest metric — a straight-line clearance, not a
-//!   nearest-point distance, because the column advances along the ray. With
-//!   `clamp_safety <= 0.5` two opposing walls cannot cross (the cap is at
-//!   most half of each column's own distance to the opposing wall).
-//! - The clamp is UNIFORM per vertex across its whole column: ring `k`'s
-//!   advance is `min(cumulative_height(first_height, growth, k), cap)`, so a
-//!   clamped column keeps its shape and simply stops earlier; there is no
-//!   per-layer twist / anisotropic shortening in v1. Stalled columns (advance
-//!   unchanged between consecutive rings) reuse the previous ring's node id,
-//!   and a triangle whose three columns all stall produces no prism for that
-//!   transition (the exact 3-D analog of the 2-D module's skipped flat quad).
-//! - The tetrahedralizer used for the interior cavity
-//!   ([`tetrahedralize_closed_surface`]) is a centroid-star mesher: it works
-//!   best for convex / star-shaped cavities, which is the fixture class of
-//!   this card. Non-star cavities are caught by the volume-conservation
-//!   guard and reported, not silently mis-meshed.
-//! - No thickness field: unlike [`crate::boundary_layer_2d::BoundaryLayer2D`],
-//!   the v1 3-D spec has a constant `first_height` only. A per-node `hWall` /
-//!   SizeField profile is deferred until the 2-D field semantics settle.
+//! # Reference
 //!
-//! # Orientation convention (pinned)
-//!
-//! The input surface's orientation is CANONICALIZED to outward: the enclosed
-//! signed volume (divergence theorem) is computed; if it is negative every
-//! triangle's winding is flipped for the rest of the pipeline, so the output
-//! is identical for an inward- or outward-oriented input. A near-zero
-//! enclosed volume is rejected (not a closed solid).
-//!
-//! With outward orientation, the inward offset of a vertex is `-normal`, and
-//! the prism for surface triangle `(a, b, c)` between ring `k` (surface side)
-//! and ring `k + 1` (deeper) is emitted as
-//! `[a_{k+1}, b_{k+1}, c_{k+1}, a_k, b_k, c_k]`
-//! (Gmsh Prism6 node order: nodes 0-2 the deeper triangle, nodes 3-5 the
-//! shallower one, node 3 above node 0 and so on). Its signed volume
-//! (3-tetrahedron decomposition, see [`prism_volume6`]) is positive exactly
-//! when the offset advances against the bottom triangle's normal — i.e. all
-//! layer prisms of an outward-oriented closed surface come out with POSITIVE
-//! signed volume. The final offset surface is emitted with the same
-//! (canonical, outward) winding as the input triangles, so it is the
-//! outward-oriented boundary of the remaining cavity and its divergence-theorem
-//! volume is positive.
+//! Gmsh source: `Mesh/meshGRegionBoundaryLayer.cpp` (architecture only,
+//! re-implemented).
 
 use std::collections::{HashMap, HashSet};
 
@@ -107,7 +49,7 @@ pub enum BoundaryLayer3DError {
 /// Layer *k* (1-based) has thickness `first_height * growth^(k-1)`: a
 /// geometric progression (the same convention as the 2-D module). The
 /// cumulative advance after `k` layers is
-/// [`cumulative_height`](crate::boundary_layer_2d::cumulative_height).
+/// [`cumulative_height`].
 #[derive(Debug, Clone)]
 pub struct BoundaryLayer3D {
     /// Number of layers to insert (0 = no-op passthrough of the surface).

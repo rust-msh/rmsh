@@ -17,9 +17,8 @@ use super::Mesher;
 use crate::intersect::{self, SegTri, Spot};
 use crate::mesh_optimize::min_dihedral_deg_tet;
 use crate::predicates::{insphere, orient3d};
-use crate::tet_complex::{
-    Direction, EdgeRing, TetId, VertexKind, cross, dist, dot, face_key, max_dihedral_cos, sub,
-};
+use crate::tet_complex::{Direction, EdgeRing, TetId, VertexKind, face_key, max_dihedral_cos};
+use crate::vec3::{cross, dist, dot, sub};
 
 /// The feature a flip must stay clear of (TetGen's `flipconstraints`).
 #[derive(Clone, Copy, Default)]
@@ -1188,7 +1187,7 @@ fn try_insert_boundary(
         })?;
         let mut lost = cavity_segments(m, &plan.cavity);
         let out =
-            m.cx.commit_split(&plan, VertexKind::Boundary, u64::MAX)
+            m.cx.commit_split(&plan, VertexKind::Boundary)
                 .map_err(|e| {
                     dbg_recover(|| format!("  split facet {p:?}: {e:?}"));
                 })?;
@@ -1210,10 +1209,7 @@ fn try_insert_boundary(
         return Err(());
     }
     let mut lost = cavity_segments(m, &plan.cavity);
-    let out = match m
-        .cx
-        .commit_insertion(p, VertexKind::Boundary, u64::MAX, &plan)
-    {
+    let out = match m.cx.commit_insertion(p, VertexKind::Boundary, &plan) {
         Ok(out) => out,
         Err(e) => {
             dbg_recover(|| format!("  insert {p:?}: {e:?}"));
@@ -1266,7 +1262,7 @@ fn try_split_edge_boundary(
     let mut lost = cavity_segments(m, &plan.cavity);
     // the split edge itself is replaced by its halves
     lost.retain(|s| *s != super::key2(a, b));
-    let out = match m.cx.commit_split(&plan, VertexKind::Boundary, u64::MAX) {
+    let out = match m.cx.commit_split(&plan, VertexKind::Boundary) {
         Ok(out) => out,
         Err(e) => {
             dbg_recover(|| format!("  split edge {p:?}: {e:?}"));

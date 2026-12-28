@@ -452,7 +452,7 @@ mod tests {
         }
     }
 
-    // ── P0: Volume conservation ───────────────────────────────────────────────
+    // ── Volume conservation ───────────────────────────────────────────────
 
     /// Sum of absolute tet volumes must equal the bounding volume of the input
     /// surface.  For a unit cube the enclosed volume is exactly 1.0.
@@ -501,7 +501,7 @@ mod tests {
         );
     }
 
-    // ── P0: Topology correctness ──────────────────────────────────────────────
+    // ── Topology correctness ──────────────────────────────────────────────
 
     /// Every node in the output mesh must belong to at least one tetrahedron.
     #[test]
@@ -611,7 +611,7 @@ mod tests {
         );
     }
 
-    // ── P0: centroid_of_nodes direct tests ────────────────────────────────────
+    // ── centroid_of_nodes direct tests ────────────────────────────────────
 
     #[test]
     fn centroid_of_nodes_computes_correct_value() {
@@ -628,7 +628,7 @@ mod tests {
         assert!((c.z - 0.5).abs() < 1e-12);
     }
 
-    // ── P0: tetra_signed_volume6 additional tests ─────────────────────────────
+    // ── tetra_signed_volume6 additional tests ─────────────────────────────
 
     #[test]
     fn tetra_signed_volume6_unit_tet_value() {

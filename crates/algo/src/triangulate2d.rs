@@ -146,20 +146,18 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     // result is restored to the Delaunay property by stack-driven
     // legalization flips (Lawson 1977, in the robust form of Shewchuk 1997
     // with the exact orientation / in-circumcircle predicates of
-    // `crate::predicates`). Unlike the Bowyer-Watson cavity scheme this
-    // replaces, validity never depends on a cavity being star-shaped: a
+    // `crate::predicates`). Unlike with
+    // Bowyer-Watson cavities, validity never depends on a cavity being star-shaped: a
     // flip is taken only on a strictly convex quad, so collinear chains and
     // cocircular ties leave a valid weakly-Delaunay triangulation instead
-    // of overlapping triangles (the concave-domain leak the P3 quality card
-    // traced to cavity ties on the super-triangle circles).
+    // of overlapping triangles.
     //
     // Per-triangle neighbour links (`nbr[ti][k]` = the live carrier across
     // the CCW edge (tri[k], tri[k+1]), -1 = none) are maintained through
     // every mutation: the point location walks from the previous host
     // (expected sub-linear), and the legalization carrier lookup reads the
-    // link in O(1) (full-scan fallbacks preserve the old behaviour on any
-    // stale hint). Both were full O(T) scans and dominated the build time
-    // (measured 94% at n = 5000).
+    // link in O(1), with a
+    // full scan when a hint is stale.
     let mut triangles: Vec<[usize; 3]> =
         vec![tri_ccw([st_start, st_start + 1, st_start + 2], &all)];
     let mut nbr: Vec<[i32; 3]> = vec![[-1; 3]];
@@ -546,7 +544,7 @@ fn orient2f(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
 ///    points form the constraint chain, verbatim.
 /// 2. Scatters interior seed points on a staggered uniform grid (seeds
 ///    closer than `0.1 x mesh_size` to an accepted point are dropped).
-/// 3. Runs the constrained Delaunay build ([`crate::cdt_2d::TriMesh2d`]:
+/// 3. Runs the constrained Delaunay build (`crate::cdt_2d::TriMesh2d`:
 ///    exact-predicate Lawson initial triangulation, Sloan constraint
 ///    recovery, flood classification) — the live triangles cover exactly
 ///    the domain, concave included.
@@ -765,7 +763,7 @@ mod tests {
         assert!(!poly.contains([-0.1, 0.5]));
     }
 
-    // ── P1: triangulate_points edge cases & validity ──────────────────────────
+    // ── triangulate_points edge cases & validity ──────────────────────────
 
     #[test]
     fn fewer_than_three_points_returns_empty() {
@@ -870,7 +868,7 @@ mod tests {
         }
     }
 
-    // ── P1: Polygon2D helpers ─────────────────────────────────────────────────
+    // ── Polygon2D helpers ─────────────────────────────────────────────────
 
     #[test]
     fn bounding_box_unit_square() {
@@ -899,7 +897,7 @@ mod tests {
         let _: bool = poly.contains([0.5, 0.0]); // bottom edge
     }
 
-    // ── P1: mesh_polygon quality ──────────────────────────────────────────────
+    // ── mesh_polygon quality ──────────────────────────────────────────────
 
     #[test]
     fn finer_mesh_size_produces_more_elements() {
@@ -935,21 +933,8 @@ mod tests {
         assert!(mesh_polygon(&poly, 0.0).is_err());
     }
 
-    /// REGRESSION GUARD (P3 quality tail card, 2026-10-13): on CONCAVE
-    /// domains the old Bowyer-Watson triangulator leaked out-of-domain
-    /// triangles at most mesh sizes (census on this L shape, area 3.0:
-    /// 0.30 → +0.087, 0.35 → +0.213, 0.38 → +0.913, 0.40 → +0.371,
-    /// 0.48 → +0.414, 0.50 → +1.350). Root cause (per-insertion probe,
-    /// 2026-10-13): the super-triangle cavity scheme went non-Delaunay
-    /// from the first collinear-chain insertion on (fp-level cavity ties
-    /// on the huge super-triangle circles) and structurally corrupted the
-    /// mesh at the notch chains — 12 overlapping triangle pairs, raw area
-    /// 4.153 against a hull of 4.0. The fix is structural, not a filter
-    /// patch: the exact-predicate Lawson incremental construction
-    /// (splits + strictly-convex legalization flips) plus the exact
-    /// triangle-in-polygon acceptance. This test pins the exact-domain
-    /// area at the worst census size; the quad_recombine irregular
-    /// fixture keeps its census-clean 0.45 pin.
+    /// Cavity-based insertion used to leave overlapping triangles outside
+    /// concave domains, at size 0.5 most of all.
     #[test]
     fn concave_polygon_triangulates_to_the_exact_polygon_area() {
         let poly = Polygon2D::new(vec![

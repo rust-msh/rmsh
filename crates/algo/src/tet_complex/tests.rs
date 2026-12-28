@@ -20,15 +20,13 @@ impl Lcg {
     }
 }
 
-const NO_NODE: u64 = u64::MAX;
-
 /// A tetrahedron enclosing the cube `[-1, 1]^3` (and a wide margin).
 fn super_tet(cx: &mut TetComplex) -> [u32; 4] {
     [
-        cx.add_vertex([-1.0, -1.0, -1.0], VertexKind::Super, NO_NODE),
-        cx.add_vertex([6.0, -1.0, -1.0], VertexKind::Super, NO_NODE),
-        cx.add_vertex([-1.0, 6.0, -1.0], VertexKind::Super, NO_NODE),
-        cx.add_vertex([-1.0, -1.0, 6.0], VertexKind::Super, NO_NODE),
+        cx.add_vertex([-1.0, -1.0, -1.0], VertexKind::Super),
+        cx.add_vertex([6.0, -1.0, -1.0], VertexKind::Super),
+        cx.add_vertex([-1.0, 6.0, -1.0], VertexKind::Super),
+        cx.add_vertex([-1.0, -1.0, 6.0], VertexKind::Super),
     ]
 }
 
@@ -56,7 +54,7 @@ fn insert_all(cx: &mut TetComplex, pts: &[[f64; 3]], hint: u32) -> u32 {
     let mut hint = hint;
     for (k, &p) in pts.iter().enumerate() {
         let out = cx
-            .insert(p, VertexKind::Interior, NO_NODE, Some(hint))
+            .insert(p, VertexKind::Interior, Some(hint))
             .unwrap_or_else(|e| panic!("insertion {k} of {p:?} failed: {e:?}"));
         hint = *out.new_tets.last().unwrap();
     }
@@ -212,21 +210,20 @@ fn lattice_degeneracies_stay_valid_and_delaunay() {
 fn duplicate_outside_and_degenerate_inserts_are_refused() {
     let (mut cx, s) = seeded();
     let p = [0.1, -0.2, 0.3];
-    cx.insert(p, VertexKind::Interior, NO_NODE, Some(s))
+    cx.insert(p, VertexKind::Interior, Some(s))
         .expect("first insert");
     assert_eq!(
-        cx.insert(p, VertexKind::Interior, NO_NODE, Some(s))
-            .unwrap_err(),
+        cx.insert(p, VertexKind::Interior, Some(s)).unwrap_err(),
         TetError::Duplicate
     );
     assert_eq!(
-        cx.insert([7.0, 0.0, 0.0], VertexKind::Interior, NO_NODE, Some(s))
+        cx.insert([7.0, 0.0, 0.0], VertexKind::Interior, Some(s))
             .unwrap_err(),
         TetError::Outside
     );
     // a vertex position that already exists is refused too
     assert_eq!(
-        cx.insert([-1.0, -1.0, -1.0], VertexKind::Interior, NO_NODE, Some(s))
+        cx.insert([-1.0, -1.0, -1.0], VertexKind::Interior, Some(s))
             .unwrap_err(),
         TetError::Duplicate
     );
@@ -239,10 +236,9 @@ fn a_point_inside_a_face_inserts_through_the_generic_cavity() {
     let fp = cx.face_points(f);
     let p = centroid(&fp); // exactly in the plane z = -0.5, strictly inside f
     let out = cx
-        .insert(p, VertexKind::Boundary, 42, None)
+        .insert(p, VertexKind::Boundary, None)
         .expect("the face centre inserts");
     assert_eq!(cx.vertex(out.vertex).kind, VertexKind::Boundary);
-    assert_eq!(cx.vertex(out.vertex).node_id, 42);
     cx.verify().expect("valid after the insertion");
     assert!(!cx.has_face(f), "the old face survived");
     let star: Vec<TetId> = cx.star(out.vertex).collect();
@@ -267,7 +263,7 @@ fn a_point_on_an_edge_splits_it() {
         });
     let [a, b] = diagonal.expect("one diagonal of the bottom square is an edge");
     let out = cx
-        .insert(p, VertexKind::Boundary, NO_NODE, None)
+        .insert(p, VertexKind::Boundary, None)
         .expect("the edge midpoint inserts");
     cx.verify().expect("valid after the split");
     assert!(!cx.has_edge(a, b), "the split edge survived");
@@ -282,11 +278,9 @@ fn explicit_cavity_over_a_constrained_facet_builds_the_tent() {
     let (t1, t2) = cx.face_tets(f);
     let cavity = [t1.unwrap(), t2.unwrap()];
     let out = cx
-        .insert_in_cavity(p, VertexKind::Boundary, 7, &cavity)
+        .insert_in_cavity(p, VertexKind::Boundary, &cavity)
         .expect("the tent inserts");
     assert_eq!(out.new_tets.len(), 6);
-    assert_eq!(out.split_faces.len(), 1);
-    assert_eq!(face_key(out.split_faces[0]), f);
     cx.verify().expect("valid tent");
     assert!(!cx.has_face(f), "the old facet survived");
     for (x, y) in [(0usize, 1usize), (1, 2), (2, 0)] {
@@ -309,7 +303,7 @@ fn explicit_cavity_over_a_constrained_facet_builds_the_tent() {
     let (a, b) = cx.face_tets(other);
     let q = [0.25, 0.25, -0.25];
     assert_eq!(
-        cx.insert_in_cavity(q, VertexKind::Interior, NO_NODE, &[a.unwrap(), b.unwrap()])
+        cx.insert_in_cavity(q, VertexKind::Interior, &[a.unwrap(), b.unwrap()])
             .unwrap_err(),
         TetError::Invalid
     );
@@ -324,9 +318,7 @@ fn constrained_faces_survive_insertion_and_flips() {
     // would flood the cube through the other faces
     let c = centroid(&cx.face_points(f));
     let p = [c[0], c[1], -0.5 - 0.05];
-    let out = cx
-        .insert(p, VertexKind::Interior, NO_NODE, None)
-        .expect("inserts");
+    let out = cx.insert(p, VertexKind::Interior, None).expect("inserts");
     cx.verify().expect("valid after the insertion");
     let (a, b) = cx.face_tets(f);
     assert!(

@@ -1,11 +1,5 @@
-// P6: the golden corpus pins.
-//
-// One test per scenario family (see rmsh_algo::corpus module docs for
-// the family table). The meshers are deterministic: element counts,
-// areas and quality statistics are exact and machine-independent, so
-// the pins here are the corpus goldens — a mesher change that moves
-// them owes the review an explanation. Time is NOT pinned here; the
-// `corpus_benchmark` harness times the same families explicitly.
+// Golden values of the corpus families. The meshers are deterministic, so counts
+// and qualities are exact; a change that moves them needs an explanation.
 
 use rmsh_algo::{
     AdaptiveConfig, AdaptiveLoop2D, CurvatureField, Delaunay3D, Frontal3D, FrontalDelaunay2D,
@@ -16,7 +10,6 @@ use rmsh_algo::{
 };
 use rmsh_model::ElementType;
 
-#[allow(unused_imports)]
 use rmsh_algo::tetrahedralize_multi_material;
 
 fn interior_edge_stats(mesh: &rmsh_model::Mesh) -> (Vec<f64>, Vec<f64>) {
@@ -99,12 +92,7 @@ fn corpus_plate_with_hole_uniform() {
         "area {} vs expected {expected}",
         stats.total_area
     );
-    // golden count (deterministic mesher) — a drift owes the review an
-    // explanation
     assert_eq!(stats.triangle_count, 1155, "golden triangle count drifted");
-    // 2-D quality band (the P3a Gmsh x1.15 oracle pins the p95 at the
-    // acceptance level for the acceptance mesh; this corpus pin guards
-    // the corpus mesh's own band)
     assert!(
         stats.min_angle_deg >= 30.0,
         "min angle {} below the corpus floor",
@@ -117,7 +105,7 @@ fn corpus_plate_with_hole_uniform() {
     );
 }
 
-// ── F2: plate with a hole, graded curvature field (the P3a matched field) ────
+// ── F2: plate with a hole, graded curvature field ────
 
 #[test]
 fn corpus_plate_with_hole_graded() {
@@ -144,8 +132,6 @@ fn corpus_plate_with_hole_graded() {
     let expected = 100.0 - 2.5 * (2.0 * std::f64::consts::PI / 5.0).sin();
     assert!((stats.total_area - expected).abs() < 1e-9);
     assert_eq!(stats.triangle_count, 95, "golden triangle count drifted");
-    // the P3a acceptance run measured p95 = 0.7582 on this scenario
-    // against Gmsh's 0.6840 — the corpus band sits above both with margin
     assert!(
         stats.p95_radius_edge <= 1.0,
         "p95 radius-edge {} above the graded corpus band",
@@ -156,11 +142,7 @@ fn corpus_plate_with_hole_graded() {
         "min angle {} below the corpus floor",
         stats.min_angle_deg
     );
-    // LOCALITY: the rim band's mean interior edge is materially finer
-    // than the far field's. (Measured 0.644 on this prescription — the
-    // graded field's rim size is 1.0 against a far field of 1.8, so the
-    // honest corpus bar is 0.75; the aggressive x0.5 locality contract
-    // belongs to the adaptive loop's sharp-front pin.)
+    // the rim is finer than the far field (measured 0.644)
     let (rim_edges, far_edges) = interior_edge_stats(&mesh);
     let (rim_mean, far_mean) = (mean(&rim_edges), mean(&far_edges));
     println!(
@@ -183,7 +165,7 @@ fn corpus_l_shape_concave() {
     let stats = tri_quality_stats(&mesh);
     println!("{}", format_tri_stats("l_shape", &stats));
 
-    // THE P3 pin: the exact polygon area (no out-of-domain leakage)
+    // the exact polygon area (no out-of-domain leakage)
     assert!(
         (stats.total_area - 3.0).abs() < 1e-9,
         "L-shape area {} must be exactly 3.0",
@@ -207,14 +189,8 @@ fn corpus_l_shape_concave() {
 fn corpus_cube_gate(name: &str, stats: &TetQualityStats) {
     println!("{}", format_tet_stats(name, &stats));
     assert!(stats.tet_count > 0, "{name} produced no tets");
-    // Regression bound at the measured levels (re-pinned by the 3-D
-    // quality card: wiring the flip-convergence arm into Delaunay3D
-    // moved the cube family from p95 20.6 / sliver 3.3% to p95 8.9 /
-    // sliver 2.6%; stretched + slender stay at their boundary-locked
-    // levels — the spindle residue the local flips cannot touch). The
-    // ROADMAP hard gate is the post-optimization target and is
-    // REPORTED here, not asserted — the remaining gap is bounded by
-    // the corner-diagonal spindle family (see ROADMAP P4).
+    // Raw meshes are held to their measured level; the hard gate is the target
+    // after optimization and only reported.
     let hard = QualityGate::roadmap_hard_gate();
     for v in hard.violations(stats) {
         println!("  [hard-gate distance] {name}: {v}");
@@ -252,15 +228,6 @@ fn corpus_cube_tet_three_meshers() {
     corpus_cube_gate("cube_frontal3d", &qf);
     corpus_cube_gate("cube_hxt3d", &qh);
 
-    // Golden exact pins — all THREE meshers. The Hxt3D "cross-binary
-    // drift" ledger entry resolved as an input-confusion artifact (the
-    // hxt-test box fixture has an inward bottom face, the corpus box is
-    // outward; 19.777 vs 21.944 were the two DIFFERENT fixtures), and
-    // five-process digest equality over the whole fixture family pins
-    // the pipeline cross-process bit-deterministic (2026-10-14). A
-    // drift here owes the review an explanation. (Hxt3D moved from 21.752 deg
-    // / 4.586 when the optimizer stopped preferring the larger radius-edge
-    // ratio on equal angles and ignored gains below 0.3%.)
     assert_eq!(qd.tet_count, 76, "delaunay3d golden count drifted");
     assert_eq!(qf.tet_count, 76, "frontal3d golden count drifted");
     assert_eq!(qh.tet_count, 80, "hxt3d golden count drifted");

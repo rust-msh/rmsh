@@ -1,69 +1,17 @@
-//! The a posteriori adaptive loop (P6): error estimate → size-field
-//! update → remesh, closed over the existing pieces — the P2b size-field
-//! framework consumes the produced field and Frontal-Delaunay-2D
-//! (`with_size_field`) re-meshes from it.
+//! Adaptive 2-D meshing: solve, estimate the error, update the sizes, mesh again.
 //!
-//! # The surface
+//! * [`ErrorEstimator`] gives one indicator per element;
+//!   [`GradientRecovery`] is the estimator of Zienkiewicz and Zhu:
+//!   `η = h · sqrt(mean |∇rec − ∇|²)` with the area-weighted nodal gradient
+//!   `∇rec`. It is zero for linear fields.
+//! * [`AdaptiveSizeField`] turns indicators into sizes `h · tol / η` within
+//!   `[h_min, h_max]`, looked up at the nearest node of the old mesh.
+//! * [`AdaptiveLoop2D`] repeats until the largest indicator is below the
+//!   tolerance or `max_steps` is reached.
 //!
-//! - [`ErrorEstimator`]: per-element error indicators η_K for a mesh and
-//!   a nodal solution u_h (the caller supplies the solution — an analytic
-//!   reference, an interpolated computed field, anything nodal).
-//! - [`GradientRecovery`]: the concrete Zienkiewicz-Zhu-style estimator —
-//!   per-element constant gradients, area-weighted nodal recovery, and
-//!   η_K = h_K · sqrt(mean over the element's nodes of |∇rec − ∇_K|²).
-//!   A linear field recovers exactly (indicator exactly zero).
-//! - [`AdaptiveSizeField`]: the indicator → target-size map
-//!   (h_new = h_old · tol/η, clamped to [h_min, h_max], nodally averaged
-//!   over incident elements), answering `SizeField::size_at` through
-//!   nearest-node interpolation on the OLD mesh — the standard
-//!   piecewise-constant transfer to the next mesh.
-//! - [`AdaptiveLoop2D`]: the driver — mesh, estimate, update, re-mesh,
-//!   until the max indicator drops under the tolerance or max_steps is
-//!   reached. Deterministic: every step is a pure function of the
-//!   previous mesh.
-//!
-//! # Fidelity lines (v1)
-//!
-//! - 2-D only (the Frontal-Delaunay-2D route); the 3-D loop is a
-//!   follow-up once a 3-D size-field mesher consumes the same trait.
-//! - The solution is provided nodally per iteration (a closure); a
-//!   persistent discrete solution transported across meshes is the
-//!   caller's business, not the loop's.
-//!
-//! # Empirical loop contracts (probed, not assumed)
-//!
-//! - **The ZZ indicator is not a monotone convergence gauge at a sharp
-//!   front.** While h enters the front's feature scale, the band-mean
-//!   indicator GROWS first (the estimator sees more of the front as the
-//!   elements resolve it) and only then falls. The global max carries
-//!   boundary-anchored noise on top (the P3 lesson: recovery at boundary
-//!   nodes averages fewer samples). The honest loop contract is therefore
-//!   GEOMETRIC CONCENTRATION — the feature band's triangle count grows
-//!   and the band's mean triangle size drops under half the far field's —
-//!   not indicator monotonicity; the loop terminates on
-//!   `max_indicator <= error_tolerance` OR `max_steps`, and tests pin the
-//!   geometric contract.
-//! - **The solution order is part of the estimator's contract.** `u_h`
-//!   values are consumed in dense sorted-node-id order (the order
-//!   [`AdaptiveLoop2D::run`] samples in, and the order direct callers
-//!   must build). The id -> index map is built once per call with the
-//!   keys sorted first — a raw HashMap-order enumerate scrambles the
-//!   solution across nodes, every indicator becomes noise, the derived
-//!   size field collapses to `h_min` domain-wide, and the next mesh
-//!   explodes (32k seeds on a domain that needs 70). The linear-field
-//!   exactness test doubles as the regression pin for the ordering.
-//! - **The loop's `MeshParams` must carry the clamp range** `[h_min,
-//!   h_max]` as `min_size`/`max_size`: the mesher clamps every size-field
-//!   answer into `[min_size, max_size]`, so `element_size: h_max` alone
-//!   would silently floor the refinement at `h_max / 10` (the mesher's
-//!   uniform default floor) instead of the loop's `h_min`.
-//! - **Performance line (v1):** a loop step is a full re-mesh, and the
-//!   mesher's per-iteration structures (the `worst_active` scan, the
-//!   frozen size-snapshot clones, the relocation passes) are quadratic
-//!   overall in debug builds — invisible at the P3a mesh sizes, but a
-//!   loop step on a few-thousand-triangle mesh costs tens of seconds.
-//!   Fine for the interface card; a mesher perf card if the loop ever
-//!   lands on a hot path.
+//! Nodal solutions are ordered by ascending node id. At a sharp front the
+//! indicator first grows while the mesh begins to resolve the front, so it does
+//! not fall in every step.
 
 use std::collections::HashMap;
 
@@ -492,7 +440,7 @@ pub struct AdaptiveStep {
     pub max_indicator: f64,
     /// The per-element indicators of this step's mesh (element order =
     /// mesh element order), retained so consumers can pin any statistic
-    /// (the global max carries boundary-anchored noise — the P3 lesson).
+    /// (the global max carries boundary-anchored noise).
     pub indicators: Vec<f64>,
 }
 

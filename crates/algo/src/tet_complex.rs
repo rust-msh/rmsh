@@ -35,7 +35,7 @@
 //! | `+1`  | yes                     | rejected: the new tetrahedron would overlap the neighbour |
 //! | `+1`  | no (hull face)          | accepted: `p` lies beyond the hull, the new tetrahedron extends the complex |
 //! | `0`   | yes                     | rejected |
-//! | `0`   | no, unconstrained       | accepted only if `p` lies strictly inside the face: the face is split (reported in `split_faces`) |
+//! | `0`   | no, unconstrained       | accepted only if `p` lies strictly inside the face: the face is split |
 //! | `0`   | yes, constrained        | only in `insert_in_cavity`: the facet is split and its constraint moves to the three sub-faces |
 //!
 //! A constrained face always keeps its two tetrahedra apart: [`TetComplex::insert`]
@@ -58,6 +58,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::predicates::{insphere, orient2d_sign, orient3d};
+use crate::vec3::{cross, dist, dot, sub};
 
 pub(crate) type TetId = u32;
 pub(crate) const NO_TET: TetId = u32::MAX;
@@ -77,10 +78,6 @@ pub(crate) enum VertexKind {
 pub(crate) struct Vertex {
     pub p: [f64; 3],
     pub kind: VertexKind,
-    /// The `rmsh_model::Mesh` node id of an input boundary vertex
-    /// (`u64::MAX` for generated vertices).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub node_id: u64,
 }
 
 /// Per-tetrahedron quality cache (recomputed on creation and relocation).
@@ -150,10 +147,6 @@ type TetResult<T> = Result<T, TetError>;
 pub(crate) struct Inserted {
     pub vertex: u32,
     pub new_tets: Vec<TetId>,
-    /// Faces without a neighbour that strictly contained the point and were
-    /// split by it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub split_faces: Vec<[u32; 3]>,
 }
 
 /// A validated insertion cavity (see [`TetComplex::plan_insertion`]).
@@ -256,30 +249,6 @@ pub(crate) fn face_key(f: [u32; 3]) -> [u32; 3] {
 }
 
 // ─── Floating-point geometry (quality cache, candidate constructions) ────────
-
-#[inline]
-pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-#[inline]
-pub(crate) fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
-    dot(sub(a, b), sub(a, b)).sqrt()
-}
 
 /// Circumcentre of a tetrahedron (`None` when the four points are coplanar
 /// to working precision).
@@ -437,9 +406,9 @@ impl TetComplex {
     // ── vertices ──
 
     /// Register a vertex (no tetrahedron refers to it yet).
-    pub(crate) fn add_vertex(&mut self, p: [f64; 3], kind: VertexKind, node_id: u64) -> u32 {
+    pub(crate) fn add_vertex(&mut self, p: [f64; 3], kind: VertexKind) -> u32 {
         let id = self.verts.len() as u32;
-        self.verts.push(Vertex { p, kind, node_id });
+        self.verts.push(Vertex { p, kind });
         self.stars.push(Vec::new());
         self.positions
             .insert([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()], id);
@@ -1027,14 +996,13 @@ impl TetComplex {
         &mut self,
         p: [f64; 3],
         kind: VertexKind,
-        node_id: u64,
         hint: Option<TetId>,
     ) -> TetResult<Inserted> {
         if self.has_position(p) {
             return Err(TetError::Duplicate);
         }
         let plan = self.plan_insertion(p, hint)?;
-        self.commit_insertion(p, kind, node_id, &plan)
+        self.commit_insertion(p, kind, &plan)
     }
 
     /// The insertion cavity of `p` (steps 1–3 below), leaving the complex
@@ -1203,7 +1171,6 @@ impl TetComplex {
         &mut self,
         p: [f64; 3],
         kind: VertexKind,
-        node_id: u64,
         plan: &InsertPlan,
     ) -> TetResult<Inserted> {
         if self.has_position(p) {
@@ -1224,7 +1191,7 @@ impl TetComplex {
             }
             self.marks[t as usize] = epoch;
         }
-        self.fan(p, kind, node_id, &plan.cavity, epoch)
+        self.fan(p, kind, &plan.cavity, epoch)
     }
 
     /// Insert a vertex over a caller-prescribed cavity (every tetrahedron
@@ -1237,7 +1204,6 @@ impl TetComplex {
         &mut self,
         p: [f64; 3],
         kind: VertexKind,
-        node_id: u64,
         cavity: &[TetId],
     ) -> TetResult<Inserted> {
         if self.has_position(p) {
@@ -1284,7 +1250,7 @@ impl TetComplex {
                 }
             }
         }
-        self.fan(p, kind, node_id, cavity, epoch)
+        self.fan(p, kind, cavity, epoch)
     }
 
     /// The acceptance rule of the module docs for cavity boundary `face`
@@ -1309,12 +1275,10 @@ impl TetComplex {
         &mut self,
         p: [f64; 3],
         kind: VertexKind,
-        node_id: u64,
         cavity: &[TetId],
         epoch: u32,
     ) -> TetResult<Inserted> {
         let mut fan: Vec<[u32; 3]> = Vec::with_capacity(cavity.len() * 2 + 4);
-        let mut split_faces = Vec::new();
         let mut split_keys: HashSet<[u32; 3]> = HashSet::new();
         let mut split_constrained: Vec<[u32; 3]> = Vec::new();
         for &t in cavity {
@@ -1335,14 +1299,9 @@ impl TetComplex {
                     fan.push(face);
                 } else if o < 0 {
                     fan.push([face[0], face[2], face[1]]);
-                } else if split_keys.insert(key) {
-                    // a face with both tetrahedra in the cavity is seen from
-                    // each of them: report it once
-                    split_faces.push(face);
-                    if constrained {
-                        // a split facet hands its constraint to the sub-faces
-                        split_constrained.push(face);
-                    }
+                } else if split_keys.insert(key) && constrained {
+                    // a split facet hands its constraint to the sub-faces
+                    split_constrained.push(face);
                 }
             }
         }
@@ -1350,7 +1309,7 @@ impl TetComplex {
             self.marks[t as usize] = 0;
             self.delete_tet(t);
         }
-        let vertex = self.add_vertex(p, kind, node_id);
+        let vertex = self.add_vertex(p, kind);
         let mut new_tets = Vec::with_capacity(fan.len());
         for f in fan {
             new_tets.push(self.create_tet([f[0], f[1], f[2], vertex])?);
@@ -1361,11 +1320,7 @@ impl TetComplex {
                 self.constrain_face(face_key([f[x], f[y], vertex]));
             }
         }
-        Ok(Inserted {
-            vertex,
-            new_tets,
-            split_faces,
-        })
+        Ok(Inserted { vertex, new_tets })
     }
 
     /// Insert `p` on an existing `feature` — an edge (two vertices) or a face
@@ -1516,12 +1471,11 @@ impl TetComplex {
         &mut self,
         plan: &SplitPlan,
         kind: VertexKind,
-        node_id: u64,
     ) -> TetResult<Inserted> {
         for &t in &plan.cavity {
             self.delete_tet(t);
         }
-        let vertex = self.add_vertex(plan.p, kind, node_id);
+        let vertex = self.add_vertex(plan.p, kind);
         let mut new_tets = Vec::with_capacity(plan.fan.len());
         for f in &plan.fan {
             new_tets.push(self.create_tet([f[0], f[1], f[2], vertex])?);
@@ -1537,11 +1491,7 @@ impl TetComplex {
                 }
             }
         }
-        Ok(Inserted {
-            vertex,
-            new_tets,
-            split_faces: Vec::new(),
-        })
+        Ok(Inserted { vertex, new_tets })
     }
 
     // ── flips ──

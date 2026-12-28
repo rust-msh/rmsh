@@ -1,153 +1,49 @@
-//! 3-D volume mesh quality optimization: measures + passes over the compact
-//! tet mesh — the 3-D sibling of [`crate::mesh_quality_2d`], which mirrors its
-//! structure (pure quality measures, then acceptance-gated passes, then a
-//! round-based driver).
+//! 3-D volume mesh quality: measures and local optimization passes, the 3-D
+//! sibling of `crate::mesh_quality_2d`.
 //!
-//! # Quality measures (pure functions, per tetrahedron)
+//! # Measures (per tetrahedron)
 //!
-//! * **Minimum dihedral angle** ([`min_dihedral_deg_tet`]): the minimum over
-//!   the 6 edges of the angle between the two adjacent face normals, in
-//!   degrees. Range `(0°, 70.5288°]`; the regular tetrahedron has
-//!   `arccos(1/3) ≈ 70.53°` at every edge.
-//! * **Radius-edge ratio** ([`radius_edge_ratio_tet`]): `R / l_min`, the
-//!   circumsphere radius over the shortest edge (Chew's `q` measure;
-//!   Parthasarathy-Graichen-Haber element classification). The regular
-//!   tetrahedron has `R = sqrt(6)/4 · l`, so `q = sqrt(6)/4 ≈ 0.6124`
-//!   (the skeleton's earlier "≈ 1.22" doc value was the *diameter*-edge
-//!   ratio `2R/l`; corrected here). Degenerate (co-spherical / zero-edge)
-//!   input yields `+∞`.
-//! * **Sliver classification** ([`is_sliver_tet`]): the acceptance-corpus
-//!   definition pinned by `tests/mesher3d_quality_regression.rs` — a tet is
-//!   sliver-like iff `min_dihedral < 6° && radius-edge > 1.8` (the classic
-//!   Cheng-Dey-Edelsbrunner sliver family: near-zero dihedral with bounded
-//!   edge lengths, which the plain needle / cap families do not cover).
-//! * **Signed volume** ([`signed_volume_tet`]): `((a-d) · ((b-d) × (c-d))) / 6`
-//!   — positive for the stored orientation, used as the inversion guard in
-//!   every pass (no pass may create a non-positive tetrahedron).
-//! * **Scaled Jacobian** ([`scaled_jacobian_tet`]): Knupp's `min` over the 4
-//!   vertices of `det(J_v) / (|e1||e2||e3|)` = `6V / (|e1||e2||e3|)` using the
-//!   three edges at the vertex. Regular tet: `1/sqrt(2) ≈ 0.7071`.
-//! * **Aspect ratio** ([`aspect_ratio_tet`]): longest edge / (2 · inradius),
-//!   with `r_in = 3V / A_total`. Regular tet: `sqrt(6) ≈ 2.449`.
+//! | measure | regular tetrahedron | degenerate |
+//! |---|---|---|
+//! | minimum dihedral angle (`min_dihedral_deg_tet`) | 70.53° | 0 |
+//! | radius-edge ratio `R / l_min` (`radius_edge_ratio_tet`) | 0.6124 | `+∞` |
+//! | scaled Jacobian (`scaled_jacobian_tet`) | 0.7071 | 0 |
+//! | longest edge / inscribed diameter (`aspect_ratio_tet`) | 2.449 | `+∞` |
 //!
-//! # Passes (acceptance-gated, mirroring the 2-D module)
+//! A tetrahedron is a *sliver* when its minimum dihedral is below 6° and its
+//! radius-edge ratio above 1.8 (`is_sliver_tet`).
 //!
-//! * **2-3 edge swap** ([`edge_swap_pass`]): every interior face shared by
-//!   exactly two tets `(a,b,c,d)` + `(a,b,e,f)` (face `(a,b,c)`-pattern, two
-//!   apexes `p`, `q`) is swapped for the opposite edge `(p,q)` plus three
-//!   tets, when the swap strictly improves the affected tets' lexicographic
-//!   quality tuple `(worst [`QualityMetric`] goodness, worst radius-edge
-//!   goodness)` — or passes the sliver-relaxed gate (>= 30% worst-ratio
-//!   reduction with the primary degraded by at most 30%, the
-//!   `sliver_relaxed_improves` pattern of `crate::tet_mesh`). The radius-edge
-//!   tie-break keeps driving the charter `p95 radius-edge` gate after the
-//!   primary metric converges (the codebase's `is_better_quality`
-//!   comparison pattern). Validity gate: the
-//!   new edge (the segment between the two apexes) must strictly pierce the
-//!   interior of the removed shared face — i.e. it lies inside the union of
-//!   the two tets. This direct segment-triangle test is the local
-//!   (non-inverting) validity condition of the bistellar 2-3 flip; it is
-//!   equivalent to the in-circumsphere predicate formulation (apex `q` inside
-//!   the circumsphere of the opposite tet) for a convex pair, and we use the
-//!   direct geometric form (George & Borouchaki, "Back to Edge Flips in 3
-//!   Dimensions", IMR 2003).
-//! * **3-2 edge flip** ([`edge_removal_pass_3_2`]): every interior edge
-//!   shared by exactly three tets is removed, replacing the ring with the
-//!   pair of tets over the opposite triangle, under the same acceptance
-//!   gates. This completes the bistellar flip family — the 2-3 pass alone
-//!   cannot remove edges.
-//! * **General edge removal** ([`edge_removal_pass`]): an interior edge with
-//!   a ring of four to seven tets is replaced by the best triangulation of
-//!   its link polygon, when that is strictly better.
-//! * **Node relocation** ([`relocate_pass`]): every free (non-fixed) node is
-//!   pulled toward the **volume-weighted centroid** of its star neighbours
-//!   (weight of neighbour `n` = total volume of the star tets containing edge
-//!   `(v,n)`) — the 3-D analog of Gmsh's weighted relocation, where element
-//!   volume replaces the 2-D surface-area weighting. Adjudication:
-//!   volume-weighted rather than uniform average, because volume is the
-//!   natural 3-D element measure and damps refined-region nodes from being
-//!   dragged across coarse regions; the plain-average 2-D behaviour is
-//!   recovered on a uniform star. Mirroring the 2-D `_relocate` ladder, the
-//!   move is tried at five damped fractions (`FACTOR = 1, 1/1.4, 1/1.96, …`)
-//!   and a damped step is accepted only when no star tet inverts (signed
-//!   volume stays positive), the total star volume does not grow (relative
-//!   tolerance `1e-10`, mirroring the 2-D surface non-growth check), and the
-//!   star's lexicographic quality tuple (primary metric, radius-edge
-//!   tie-break) holds or improves. Accepted steps accumulate.
-//! * **Edge collapse** ([`edge_collapse_pass`]): edges shorter than the
-//!   collapse threshold collapse into one endpoint. Endpoint choice: when
-//!   exactly one endpoint is a boundary node, the boundary endpoint survives
-//!   (the domain boundary is preserved exactly); otherwise the higher-valence
-//!   endpoint survives (valence = number of incident tets; tie broken by the
-//!   lower compact index). Both-boundary edges are never collapsed (v1
-//!   limitation, documented). Validity gates: the de Cougny-Shephard link
-//!   condition in vertex-link form (the common neighbour set of the two
-//!   endpoints must equal exactly the apex set of the edge ring), and a
-//!   geometric simulation of the merge — every surviving affected tet must
-//!   keep positive signed volume and a minimum dihedral of at least
-//!   `floor = clamp(threshold/10, 0.5°, 5°)`, and below `threshold` it may
-//!   not be worse than the elements the merge replaces.
-//! * **Node insertion** — deliberately NOT part of the v1 volume optimizer.
-//!   The skeleton's "insert into the worst element" todo is resolved to a
-//!   documented total error path: interior-point insertion cannot repair the
-//!   families that need it. Centroid splits worsen every probed family (cap
-//!   / sliver / needle / wedge / spike / spindle: each sub-tet scores worse
-//!   than the parent on both axes), and a bad tet's circumcenter lies
-//!   outside it (interior circumcenters require all dihedral angles < 90° —
-//!   already-decent tets), so a quality-driven insertion is a no-op by
-//!   construction. Enabling `OptimizeConfig::node_insertion` raises
-//!   [`MeshAlgoError::InvalidInput`]; surface-conforming refinement belongs
-//!   to a future refinement card.
+//! # Passes
 //!
-//! # The corner-diagonal spindle family (per-family quality baseline)
+//! Every pass keeps all signed volumes positive and compares the worst
+//! tetrahedron before and after by the pair (configured metric, radius-edge
+//! ratio).
 //!
-//! The charter `p95 radius-edge <= 2.0` gate is NOT met on the unit-box
-//! fixture (measured 3.150 after optimization) — by DECISION,
-//! not by omission (the P3-tail spindle card, 2026-10-13). The probe of
-//! the optimized box shows the residual concentrated in the corner-
-//! diagonal spindle family: 18 of 74 tets score radius-edge > 3.0, every
-//! one of them anchored on a corner-to-corner FACE DIAGONAL of the input
-//! surface (worst 10.17 spanning (0,0,0)-(1,1,0), lmax 1.414 against
-//! lmin 0.20). Those diagonals are part of the box faces' internal
-//! triangulation — the input surface contract (Quad4 elements whose
-//! internal triangulation must conform with the volume mesh's boundary
-//! triangles) freezes every boundary edge, and a union-preserving local
-//! operation set (collapse / 2-3 / 3-2 / relocation) cannot remove a
-//! frozen edge. The residual is therefore STRUCTURAL for quad-surface-
-//! bounded boxes, not an optimizer deficiency.
+//! * **Edge collapse** (`edge_collapse_pass`): short edges, under the link
+//!   condition and a minimum-angle floor. A boundary endpoint survives; an
+//!   edge with both ends on the boundary is kept.
+//! * **2-3 swap** and **3-2 flip** (`edge_swap_pass`,
+//!   `edge_removal_pass_3_2`): valid when the new (or removed) edge pierces
+//!   the triangle it is exchanged with.
+//! * **Edge removal** (`edge_removal_pass`): rings of four to seven
+//!   tetrahedra get the best triangulation of their link polygon.
+//! * **Node relocation** (`relocate_candidate_for_node`): a line search
+//!   along each axis for free nodes whose star has a poor angle.
 //!
-//! Resolution: per-family baseline, the form the charter itself sanctions
-//! (the charter quality gate reads "p95 radius-edge <= 2.0 ... pinned into
-//! the corpus per scenario family"). The box family's baseline is the
-//! measured 3.150 (pinned ±0.05 in the fixture test) with the charter's
-//! OTHER gates holding (min dihedral 21.4 >= 5, slivers 0). The upgrade
-//! path if a consumer needs sub-6 p95 on boxes is composite multi-flip
-//! machinery — 4-4 and 5-6 flips retetrahedralizing a boundary-edge pocket
-//! in several bistellar steps, or annealing acceptance over flip
-//! sequences — the same honestly-documented long-term pattern as the HXT
-//! full parallel insertion path in `crate::hxt_3d`. Not scheduled for v1.
+//! There is no node insertion: splitting a poor tetrahedron makes its parts
+//! worse. Input boundary edges are frozen, so the long face diagonals of a
+//! coarsely triangulated box keep the p95 radius-edge ratio high whatever the
+//! passes do.
 //!
 //! # Driver
 //!
-//! [`MeshQualityOptimizer::optimize_with_params`] runs rounds of
-//! **collapses → swaps (2-3, then 3-2) → relocations** for
-//! `MeshParams::optimize_passes` rounds (trait entry: `OptimizeParams::iterations`),
-//! stopping early when a round accepts no operation or the global worst
-//! quality tuple (primary against `OptimizeParams::tolerance`, secondary
-//! against `tolerance * 1e-3`) stops improving.
-//!
-//! Input contract: the mesh must be a pure tetrahedral volume mesh
-//! (`Tetrahedron4` elements only — anything else is a documented
-//! [`MeshAlgoError::InvalidInput`]); zero-volume tets are a documented
-//! [`MeshAlgoError::Generation`] error; stored counter-clockwise-winding tets
-//! are re-oriented on entry (count reported through normalization). Node IDs
-//! are preserved; nodes orphaned by collapse are dropped on write-back;
-//! element IDs are renumbered `1..n`.
+//! [`MeshQualityOptimizer::optimize_with_params`] runs rounds of collapse,
+//! swaps and relocation until a round changes nothing or the worst
+//! tetrahedron stops improving. Node ids are preserved, elements renumbered
+//! `1..n`. The input must hold nothing but tetrahedra of non-zero volume.
 //!
 //! # Reference
 //!
-//! Gmsh source: `Mesh/qualityMeasures.cpp` (`qmTetrahedron::qm`),
-//! `Mesh/meshGRegionDelaunayInsertion.cpp`.
 //! V. Parthasarathy, C. Graichen, K. Haber, "A comparison of element quality
 //! measures", *Int. J. Numer. Methods Eng.* 36, 1993.
 //! H. de Cougny, M. Shephard, "Parallel refinement and coarsening of
@@ -155,9 +51,7 @@
 //! condition).
 //! P.-L. George, H. Borouchaki, "Back to Edge Flips in 3 Dimensions",
 //! *Proc. 12th Int. Meshing Roundtable*, 2003.
-//! C. Geuzaine, J.-F. Remacle, "Gmsh", *Int. J. Numer. Methods Eng.* 79,
-//! 2009 (the measures + acceptance-gated passes scheme follows the Gmsh
-//! optimizer architecture; reimplemented, not translated).
+//! C. Geuzaine, J.-F. Remacle, "Gmsh", *Int. J. Numer. Methods Eng.* 79, 2009.
 
 mod edge_removal;
 
@@ -169,11 +63,11 @@ use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::tet_mesh::{Tet, TetMesh};
 use crate::traits::{MeshAlgoError, MeshOptimizer, MeshParams, OptimizeParams};
+use crate::vec3::{cross, dist, dot, norm, sub};
 
 // ─── Quality measures ─────────────────────────────────────────────────────────
 
 /// Absolute volume epsilon for "zero-volume / degenerate" classification.
-/// `pub(crate)` for the HXT parallel optimization layer (`hxt_3d`).
 pub(crate) const VOL_EPS: f64 = 1e-15;
 
 /// Signed volume of a tetrahedron: `((a-d) · ((b-d) × (c-d))) / 6`.
@@ -181,10 +75,10 @@ pub(crate) const VOL_EPS: f64 = 1e-15;
 /// Positive for one orientation, negative for the reverse; the inversion
 /// guard of every pass.
 pub fn signed_volume_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    let ad = sub3(a, d);
-    let bd = sub3(b, d);
-    let cd = sub3(c, d);
-    dot3(ad, cross3(bd, cd)) / 6.0
+    let ad = sub(a, d);
+    let bd = sub(b, d);
+    let cd = sub(c, d);
+    dot(ad, cross(bd, cd)) / 6.0
 }
 
 /// Minimum dihedral angle of a tetrahedron over its 6 edges (degrees).
@@ -192,15 +86,15 @@ pub fn min_dihedral_deg_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) 
     // Every dihedral angle lies between two of the four faces; with the unit
     // normals `n` all outward (or all inward) its cosine is `-n_i . n_j`. The
     // smallest angle has the largest cosine, so one `acos` serves them all.
-    let (ab, ac, ad) = (sub3(b, a), sub3(c, a), sub3(d, a));
+    let (ab, ac, ad) = (sub(b, a), sub(c, a), sub(d, a));
     let mut n = [
-        cross3(ab, ac),
-        cross3(ac, ad),
-        cross3(ad, ab),
-        cross3(sub3(d, b), sub3(c, b)),
+        cross(ab, ac),
+        cross(ac, ad),
+        cross(ad, ab),
+        cross(sub(d, b), sub(c, b)),
     ];
     for v in &mut n {
-        let l = len3(*v);
+        let l = norm(*v);
         if l < 1e-15 {
             return 0.0; // a degenerate face
         }
@@ -209,7 +103,7 @@ pub fn min_dihedral_deg_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) 
     let mut min_dot = f64::INFINITY;
     for i in 0..4 {
         for j in (i + 1)..4 {
-            min_dot = min_dot.min(dot3(n[i], n[j]));
+            min_dot = min_dot.min(dot(n[i], n[j]));
         }
     }
     (-min_dot).clamp(-1.0, 1.0).acos().to_degrees()
@@ -217,14 +111,7 @@ pub fn min_dihedral_deg_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) 
 
 /// Solve a 3x3 linear system by Gaussian elimination with partial pivoting.
 fn solve_3x3(rows: [([f64; 3], f64); 3]) -> Option<[f64; 3]> {
-    let mut a = [[0.0; 4]; 3];
-    for i in 0..3 {
-        a[i][0] = rows[i].0[0];
-        a[i][1] = rows[i].0[1];
-        a[i][2] = rows[i].0[2];
-        a[i][3] = rows[i].1;
-    }
-
+    let mut a = rows.map(|([x, y, z], rhs)| [x, y, z, rhs]);
     for col in 0..3 {
         let mut pivot = col;
         for r in (col + 1)..3 {
@@ -256,15 +143,10 @@ fn solve_3x3(rows: [([f64; 3], f64); 3]) -> Option<[f64; 3]> {
     Some([a[0][3], a[1][3], a[2][3]])
 }
 
-/// Circumsphere center of a tetrahedron (`None` for degenerate input).
-fn tetra_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<[f64; 3]> {
-    let ba = sub3(b, a);
-    let ca = sub3(c, a);
-    let da = sub3(d, a);
-    let rhs0 = 0.5 * (dot3(b, b) - dot3(a, a));
-    let rhs1 = 0.5 * (dot3(c, c) - dot3(a, a));
-    let rhs2 = 0.5 * (dot3(d, d) - dot3(a, a));
-    solve_3x3([(ba, rhs0), (ca, rhs1), (da, rhs2)])
+/// Circumcentre of a tetrahedron; `None` when it is degenerate.
+pub(crate) fn tetra_circumcenter([a, b, c, d]: [[f64; 3]; 4]) -> Option<[f64; 3]> {
+    let row = |p| (sub(p, a), 0.5 * (dot(p, p) - dot(a, a)));
+    solve_3x3([row(b), row(c), row(d)])
 }
 
 /// Radius-edge ratio `R / l_min`: circumsphere radius over the shortest edge.
@@ -276,23 +158,22 @@ pub fn radius_edge_ratio_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3])
     let mut lmin = f64::MAX;
     for i in 0..4 {
         for j in (i + 1)..4 {
-            let e = sub3(pts[i], pts[j]);
-            lmin = lmin.min(dot3(e, e));
+            let e = sub(pts[i], pts[j]);
+            lmin = lmin.min(dot(e, e));
         }
     }
     let lmin = lmin.sqrt();
     if lmin < VOL_EPS {
         return f64::INFINITY;
     }
-    match tetra_circumcenter(a, b, c, d) {
-        Some(cc) => len3(sub3(cc, a)) / lmin,
+    match tetra_circumcenter([a, b, c, d]) {
+        Some(cc) => dist(cc, a) / lmin,
         None => f64::INFINITY,
     }
 }
 
-/// Sliver classification per the acceptance-corpus definition pinned by
-/// `tests/mesher3d_quality_regression.rs`: sliver-like iff
-/// `min_dihedral < 6 deg && radius-edge > 1.8`.
+/// A tetrahedron is a sliver when it is flat (minimum dihedral below 6 degrees)
+/// and its radius-edge ratio exceeds 1.8.
 pub fn is_sliver_tet(min_dihedral_deg: f64, radius_edge: f64) -> bool {
     min_dihedral_deg < 6.0 && radius_edge > 1.8
 }
@@ -312,7 +193,7 @@ pub fn scaled_jacobian_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -
         for (k, w) in [(0, 1), (0, 2), (0, 3)].iter().enumerate() {
             let i = (v + w.0) % 4;
             let j = (v + w.1) % 4;
-            lens[k] = len3(sub3(pts[i], pts[j]));
+            lens[k] = norm(sub(pts[i], pts[j]));
         }
         if lens.iter().any(|&l| l < VOL_EPS) {
             return 0.0;
@@ -341,7 +222,7 @@ pub fn aspect_ratio_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f
     let mut lmax: f64 = 0.0;
     for i in 0..4 {
         for j in (i + 1)..4 {
-            lmax = lmax.max(len3(sub3(pts[i], pts[j])));
+            lmax = lmax.max(norm(sub(pts[i], pts[j])));
         }
     }
     lmax / (2.0 * r_in)
@@ -349,7 +230,7 @@ pub fn aspect_ratio_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f
 
 /// Area of a 3-D triangle (half the cross-product norm).
 fn triangle_area3d(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
-    len3(cross3(sub3(b, a), sub3(c, a))) * 0.5
+    norm(cross(sub(b, a), sub(c, a))) * 0.5
 }
 
 /// The quality score of one tetrahedron, in "goodness" polarity: **higher is
@@ -372,13 +253,8 @@ fn tet_goodness_points(
 /// Lexicographic quality tuple of an affected tet set: `(worst primary
 /// goodness, worst secondary goodness)` where the secondary is the negative
 /// of the worst (largest) radius-edge ratio — unless the metric is itself
-/// radius-edge, in which case the secondary is the minimum dihedral. The
-/// radius-edge tie-break drives the charter `p95 radius-edge` gate once the
-/// primary metric converges. `None` when any tet is non-positive-volume.
-///
-/// Comparison mirrors the codebase's `is_better_quality` pattern
-/// (`crates/algo/src/delaunay_3d.rs`): primary with `1e-6` slack, secondary
-/// with `1e-9` slack.
+/// radius-edge, in which case the secondary is the minimum dihedral.
+/// `None` when a tet has no positive volume.
 fn affected_quality(tm: &TetMesh, tets: &[[u32; 4]], metric: QualityMetric) -> Option<(f64, f64)> {
     worst_quality(tets.iter().map(|t| t.map(|n| tm.nodes[n as usize])), metric)
 }
@@ -414,25 +290,20 @@ fn worst_angle_and_ratio(tets: impl Iterator<Item = [[f64; 3]; 4]>) -> Option<(f
     let mut max_cos = f64::NEG_INFINITY;
     let mut max_ratio2 = f64::NEG_INFINITY;
     for [a, b, c, d] in tets {
-        let (ab, ac, ad) = (sub3(b, a), sub3(c, a), sub3(d, a));
-        let (bc, bd, cd) = (sub3(c, b), sub3(d, b), sub3(d, c));
+        let (ab, ac, ad) = (sub(b, a), sub(c, a), sub(d, a));
+        let (bc, bd, cd) = (sub(c, b), sub(d, b), sub(d, c));
         // the face normals, all outward or all inward
-        let n = [
-            cross3(ab, ac),
-            cross3(ac, ad),
-            cross3(ad, ab),
-            cross3(bd, bc),
-        ];
-        let det = dot3(ab, n[1]); // minus six times the signed volume
+        let n = [cross(ab, ac), cross(ac, ad), cross(ad, ab), cross(bd, bc)];
+        let det = dot(ab, n[1]); // minus six times the signed volume
         if -det / 6.0 <= VOL_EPS {
             return None;
         }
-        let len = n.map(len3);
+        let len = n.map(norm);
         for i in 0..4 {
             for j in (i + 1)..4 {
                 let area2 = len[i] * len[j];
                 let cos = if area2 > 0.0 {
-                    -dot3(n[i], n[j]) / area2
+                    -dot(n[i], n[j]) / area2
                 } else {
                     1.0
                 };
@@ -440,12 +311,12 @@ fn worst_angle_and_ratio(tets: impl Iterator<Item = [[f64; 3]; 4]>) -> Option<(f
             }
         }
         // the circumcentre relative to `a`, times `2 det`
-        let (ab2, ac2, ad2) = (dot3(ab, ab), dot3(ac, ac), dot3(ad, ad));
+        let (ab2, ac2, ad2) = (dot(ab, ab), dot(ac, ac), dot(ad, ad));
         let r = [0, 1, 2].map(|k| ab2 * n[1][k] + ac2 * n[2][k] + ad2 * n[0][k]);
-        let shortest2 = [ac2, ad2, dot3(bc, bc), dot3(bd, bd), dot3(cd, cd)]
+        let shortest2 = [ac2, ad2, dot(bc, bc), dot(bd, bd), dot(cd, cd)]
             .into_iter()
             .fold(ab2, f64::min);
-        max_ratio2 = max_ratio2.max(dot3(r, r) / (4.0 * det * det * shortest2));
+        max_ratio2 = max_ratio2.max(dot(r, r) / (4.0 * det * det * shortest2));
     }
     if max_cos == f64::NEG_INFINITY {
         return Some((f64::MAX, f64::MAX)); // no tets
@@ -480,8 +351,7 @@ fn quality_tuple_holds(new: (f64, f64), old: (f64, f64)) -> bool {
     new.0 >= old.0 - 1e-6 && (new.0 > old.0 + 1e-6 || new.1 >= old.1 - 1e-9)
 }
 
-/// Sliver-relaxed acceptance, mirroring the `sliver_relaxed_improves`
-/// pattern of `crate::local_flips::optimize_local_face_flips`: the secondary
+/// Sliver-relaxed acceptance (also used by `local_flips`): the secondary
 /// (radius-edge) must improve strongly (>= 30% reduction of the worst
 /// ratio) while the primary degrades by at most 30% of its magnitude. This
 /// unlocks flips over corner-to-corner boundary diagonals that no strictly
@@ -496,33 +366,9 @@ fn quality_tuple_sliver_relaxed(new: (f64, f64), old: (f64, f64)) -> bool {
     ratio_new < ratio_old * 0.7 && new.0 >= old.0 - 0.3 * old.0.abs()
 }
 
-// ─── Vector helpers ───────────────────────────────────────────────────────────
-
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn len3(a: [f64; 3]) -> f64 {
-    dot3(a, a).sqrt()
-}
-
 // ─── Aggregate stats ──────────────────────────────────────────────────────────
 
-/// Aggregate quality statistics of a tetrahedral mesh, computed with the same
-/// formulas (and the same p95 / sliver definitions) as
-/// `tests/mesher3d_quality_regression.rs`.
+/// Aggregate quality statistics of a tetrahedral mesh.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TetMeshQualityStats {
     /// Minimum dihedral angle over all tets (degrees).
@@ -535,67 +381,58 @@ pub struct TetMeshQualityStats {
     pub tet_count: usize,
 }
 
-/// Compute [`TetMeshQualityStats`] over the tetrahedral elements of `mesh`.
-pub fn mesh_quality_stats(mesh: &Mesh) -> TetMeshQualityStats {
-    let mut min_dihedral = f64::INFINITY;
-    let mut ratios = Vec::<f64>::new();
-    let mut slivers = 0usize;
-    let mut total = 0usize;
-
-    for e in &mesh.elements {
-        if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
-            continue;
+impl TetMeshQualityStats {
+    /// From the minimum dihedral angle and radius-edge ratio of every tet.
+    pub(crate) fn from_shapes(shapes: impl IntoIterator<Item = (f64, f64)>) -> Self {
+        let mut min_dihedral = f64::INFINITY;
+        let mut ratios = Vec::new();
+        let mut slivers = 0usize;
+        for (dihedral, ratio) in shapes {
+            min_dihedral = min_dihedral.min(dihedral);
+            ratios.push(ratio);
+            slivers += usize::from(is_sliver_tet(dihedral, ratio));
         }
-        let ids = [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]];
-        let Some(pts) = tet_points_by_id(mesh, &ids) else {
-            continue;
-        };
-        let volume = signed_volume_tet(pts[0], pts[1], pts[2], pts[3]).abs();
-        if volume < VOL_EPS {
-            continue;
+        let tet_count = ratios.len();
+        if tet_count == 0 {
+            return Self {
+                min_dihedral_deg: 0.0,
+                p95_radius_edge: f64::INFINITY,
+                sliver_fraction: 1.0,
+                tet_count,
+            };
         }
-        total += 1;
-        let dihedral = min_dihedral_deg_tet(pts[0], pts[1], pts[2], pts[3]);
-        let ratio = radius_edge_ratio_tet(pts[0], pts[1], pts[2], pts[3]);
-        min_dihedral = min_dihedral.min(dihedral);
-        ratios.push(ratio);
-        if is_sliver_tet(dihedral, ratio) {
-            slivers += 1;
+        Self {
+            min_dihedral_deg: min_dihedral,
+            p95_radius_edge: crate::corpus::p95(ratios),
+            sliver_fraction: slivers as f64 / tet_count as f64,
+            tet_count,
         }
-    }
-
-    ratios.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
-    let p95 = if ratios.is_empty() {
-        f64::INFINITY
-    } else {
-        let idx = ((ratios.len() - 1) as f64 * 0.95).round() as usize;
-        ratios[idx]
-    };
-
-    TetMeshQualityStats {
-        min_dihedral_deg: if min_dihedral.is_finite() {
-            min_dihedral
-        } else {
-            0.0
-        },
-        p95_radius_edge: p95,
-        sliver_fraction: if total == 0 {
-            1.0
-        } else {
-            slivers as f64 / total as f64
-        },
-        tet_count: total,
     }
 }
 
-/// Fetch the coordinates of node IDs; `None` when any ID is missing.
-fn tet_points_by_id(mesh: &Mesh, ids: &[u64; 4]) -> Option<[[f64; 3]; 4]> {
-    let mut pts = [[0.0; 3]; 4];
-    for (k, id) in ids.iter().enumerate() {
-        let node = mesh.nodes.get(id)?;
-        pts[k] = [node.position.x, node.position.y, node.position.z];
+/// The minimum dihedral angle and radius-edge ratio of `e`; `None` when it is
+/// no tetrahedron, misses a node, or has no volume.
+pub(crate) fn tet_shape(mesh: &Mesh, e: &Element) -> Option<(f64, f64)> {
+    if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
+        return None;
     }
-    Some(pts)
+    let mut pts = [[0.0; 3]; 4];
+    for (p, id) in pts.iter_mut().zip(&e.node_ids) {
+        let node = mesh.nodes.get(id)?;
+        *p = [node.position.x, node.position.y, node.position.z];
+    }
+    let [a, b, c, d] = pts;
+    (signed_volume_tet(a, b, c, d).abs() >= VOL_EPS).then(|| {
+        (
+            min_dihedral_deg_tet(a, b, c, d),
+            radius_edge_ratio_tet(a, b, c, d),
+        )
+    })
+}
+
+/// Compute [`TetMeshQualityStats`] over the tetrahedra of `mesh` with volume.
+pub fn mesh_quality_stats(mesh: &Mesh) -> TetMeshQualityStats {
+    TetMeshQualityStats::from_shapes(mesh.elements.iter().filter_map(|e| tet_shape(mesh, e)))
 }
 
 // ─── Metric / config ──────────────────────────────────────────────────────────
@@ -605,7 +442,7 @@ fn tet_points_by_id(mesh: &Mesh, ids: &[u64; 4]) -> Option<[[f64; 3]; 4]> {
 pub enum QualityMetric {
     /// Minimum dihedral angle over the 6 edges of the tet, in degrees.
     /// Range `(0°, 70.5288°]` for the regular tetrahedron. (For 2-D triangles
-    /// the corresponding measure set lives in [`crate::mesh_quality_2d`].)
+    /// the corresponding measure set lives in `crate::mesh_quality_2d`.)
     #[default]
     MinAngle,
 
@@ -640,13 +477,6 @@ pub struct OptimizeConfig {
     /// Allow quality-gated node relocation (volume-weighted Laplacian).
     pub laplacian_smooth: bool,
 
-    /// Interior-point insertion into bad elements. NOT implemented in the
-    /// v1 quality optimizer (see the module docs for the adjudication):
-    /// centroid splits provably worsen every probed family and a bad tet's
-    /// circumcenter lies outside it, so enabling this flag raises
-    /// [`MeshAlgoError::InvalidInput`].
-    pub node_insertion: bool,
-
     /// Allow edge collapse of short edges.
     pub edge_collapse: bool,
 
@@ -671,7 +501,6 @@ impl Default for OptimizeConfig {
             metric: QualityMetric::MinAngle,
             edge_swap: true,
             laplacian_smooth: true,
-            node_insertion: false,
             edge_collapse: true,
             threshold: 20.0, // degrees
             collapse_threshold: 0.0,
@@ -685,7 +514,7 @@ impl Default for OptimizeConfig {
 ///
 /// Every mesh change is accounted for by exactly one counter, so tests can
 /// pin the identity
-/// `nodes_after == nodes_before - nodes_removed` and
+/// `nodes_after == nodes_before - collapses` and
 /// `elements_after == elements_before + face_swaps_2_3 - edge_flips_3_2
 ///  + tets_added_by_removal - tets_removed_by_collapse`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -694,8 +523,6 @@ pub struct OptimizeStats {
     pub rounds: usize,
     /// Edge collapses accepted (one node removed per collapse).
     pub collapses: usize,
-    /// Nodes removed (== collapses: one endpoint per collapse).
-    pub nodes_removed: usize,
     /// Tets deleted by collapses (the edge rings).
     pub tets_removed_by_collapse: usize,
     /// 2-3 swaps accepted (net +1 tet each).
@@ -714,7 +541,7 @@ pub struct OptimizeStats {
 
 /// General 3-D mesh quality optimizer.
 ///
-/// Runs collapse → swap → relocation rounds (optionally insertion) over the
+/// Runs collapse → swap → relocation rounds over the
 /// compact tet-mesh representation, every operation acceptance-gated by the
 /// configured [`QualityMetric`]. See the module docs for the pass contracts.
 #[derive(Debug, Clone, Default)]
@@ -743,147 +570,112 @@ impl MeshQualityOptimizer {
         params: &OptimizeParams,
         mesh_params: &MeshParams,
     ) -> Result<OptimizeStats, MeshAlgoError> {
-        self.run(mesh, params, Some(mesh_params))
+        self.run(
+            mesh,
+            params,
+            mesh_params.optimize_passes,
+            mesh_params.min_size,
+        )
     }
 
-    /// Shared driver. `mesh_params`, when given, supplies the round count
-    /// (`optimize_passes`) and the collapse threshold (`min_size`).
     fn run(
         &self,
         mesh: &mut Mesh,
         params: &OptimizeParams,
-        mesh_params: Option<&MeshParams>,
+        rounds: u32,
+        min_size: f64,
     ) -> Result<OptimizeStats, MeshAlgoError> {
-        let rounds = match mesh_params {
-            Some(mp) => mp.optimize_passes as usize,
-            None => params.iterations as usize,
-        };
-        if rounds == 0 {
-            // Documented semantics: a zero round count skips optimization.
-            return Ok(OptimizeStats::default());
-        }
-
-        // Documented total error path (see module docs): interior-point
-        // insertion cannot repair the families that need it — centroid
-        // splits provably worsen every probed family (cap / sliver / needle
-        // / wedge / spike / spindle) and a bad tet's circumcenter lies
-        // outside it, so `node_insertion` refuses instead of pretending.
-        if self.config.node_insertion {
-            return Err(MeshAlgoError::InvalidInput(
-                "node_insertion is not part of the v1 volume optimizer \
-                 (collapse / swap / relocate only)"
-                    .to_string(),
-            ));
-        }
-        // Input contract: pure tetrahedral volume mesh.
-        if mesh.elements.is_empty() {
-            return Err(MeshAlgoError::InvalidInput(
-                "volume optimizer requires tetrahedral elements; mesh has none".to_string(),
-            ));
-        }
-        for e in &mesh.elements {
-            if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
-                return Err(MeshAlgoError::InvalidInput(format!(
-                    "volume optimizer requires a pure Tetrahedron4 mesh; element {} is {:?}",
-                    e.id, e.etype
-                )));
-            }
-        }
-
-        let physical_names = mesh.physical_names.clone();
-        let periodic = mesh.periodic.clone();
-
-        let mut tm = TetMesh::from_mesh(mesh);
-        normalize_orientations(&mut tm)?;
-
-        let mut stats = OptimizeStats::default();
         let metric = self.config.metric;
-        let floor_deg = (self.config.threshold * 0.1).clamp(0.5, 5.0);
-
-        let mut collapse_threshold = self.config.collapse_threshold;
-        if collapse_threshold <= 0.0 {
-            if let Some(mp) = mesh_params {
-                collapse_threshold = mp.min_size;
-            }
-        }
-        if collapse_threshold <= 0.0 {
-            collapse_threshold = 0.5 * mean_edge_length(&tm);
-        }
-
-        let mut prev = mesh_worst_quality_tuple(&tm, metric);
-
-        for round in 0..rounds {
-            // Cumulative counters at round start, for the no-op early stop.
-            let before_round = (
-                stats.face_swaps_2_3,
-                stats.edge_flips_3_2,
-                stats.edge_removals,
-                stats.relocations_accepted,
-                stats.collapses,
-            );
-
-            if self.config.edge_collapse {
-                let out = edge_collapse_pass(
-                    &mut tm,
-                    collapse_threshold,
-                    floor_deg,
-                    self.config.threshold,
-                );
-                stats.collapses += out.collapses;
-                stats.tets_removed_by_collapse += out.tets_removed;
-            }
-            if self.config.edge_swap {
-                stats.face_swaps_2_3 += edge_swap_pass(&mut tm, metric);
-                stats.edge_flips_3_2 += edge_removal_pass_3_2(&mut tm, metric);
-                let out = edge_removal_pass(&mut tm, metric);
-                stats.edge_removals += out.removals;
-                stats.tets_added_by_removal += out.tets_added;
-            }
-            if self.config.laplacian_smooth {
-                // Relocate to per-round stability (the 2-D module's
-                // laplaceSmoothing loop: repeat relocate_pass until no node
-                // moves, capped at 8 sweeps).
-                let free = free_nodes(&tm, params.move_boundary_nodes);
-                let mut state = Relocation::new(&tm);
-                for _ in 0..8 {
-                    let moved = relocate_pass(&mut tm, &free, metric, &mut state);
-                    stats.relocations_accepted += moved;
-                    if moved == 0 {
-                        break;
-                    }
-                }
-            }
-
-            stats.rounds = round + 1;
-            stats.nodes_removed = stats.collapses;
-
-            // Early stop: no accepted operation this round, or the global
-            // worst quality tuple stopped improving (primary against
-            // `params.tolerance`, secondary against `tolerance * 1e-3` —
-            // the same 1e-6 / 1e-9 slack pair as the tuple comparisons).
-            let after_round = (
-                stats.face_swaps_2_3,
-                stats.edge_flips_3_2,
-                stats.edge_removals,
-                stats.relocations_accepted,
-                stats.collapses,
-            );
-            let cur = mesh_worst_quality_tuple(&tm, metric);
-            let gained = (cur.0 - prev.0, cur.1 - prev.1);
-            prev = cur;
-            if after_round == before_round
-                || (gained.0 < params.tolerance && gained.1 < params.tolerance * 1e-3)
-            {
-                break;
-            }
-        }
-
-        let mut rebuilt = tetmesh_to_mesh_referenced(&tm);
-        rebuilt.physical_names = physical_names;
-        rebuilt.periodic = periodic;
-        *mesh = rebuilt;
-        Ok(stats)
+        optimize_rounds(mesh, &self.config, params, rounds, min_size, |tm, free| {
+            relocate_until_stable(tm, |tm, state| relocate_pass(tm, free, metric, state))
+        })
     }
+}
+
+/// The rounds of [`MeshQualityOptimizer`], shared with the parallel
+/// optimization layer of `hxt_3d`, which supplies its own `relocate` (called
+/// once per round with the free nodes; returns the number of moves).
+pub(crate) fn optimize_rounds(
+    mesh: &mut Mesh,
+    config: &OptimizeConfig,
+    params: &OptimizeParams,
+    rounds: u32,
+    min_size: f64,
+    mut relocate: impl FnMut(&mut TetMesh, &[u32]) -> usize,
+) -> Result<OptimizeStats, MeshAlgoError> {
+    let mut stats = OptimizeStats::default();
+    if rounds == 0 {
+        return Ok(stats);
+    }
+    check_tet_mesh(mesh)?;
+    let mut tm = TetMesh::from_mesh(mesh);
+    normalize_orientations(&mut tm)?;
+
+    let metric = config.metric;
+    let floor_deg = (config.threshold * 0.1).clamp(0.5, 5.0);
+    let collapse_threshold = if config.collapse_threshold > 0.0 {
+        config.collapse_threshold
+    } else if min_size > 0.0 {
+        min_size
+    } else {
+        0.5 * mean_edge_length(&tm)
+    };
+
+    let mut worst = mesh_worst_quality_tuple(&tm, metric);
+    for round in 1..=rounds as usize {
+        stats.rounds = round;
+        let before = stats;
+        if config.edge_collapse {
+            let out = edge_collapse_pass(
+                &mut tm,
+                |a, b| dist(a, b) < collapse_threshold,
+                floor_deg,
+                config.threshold,
+            );
+            stats.collapses += out.collapses;
+            stats.tets_removed_by_collapse += out.tets_removed;
+        }
+        if config.edge_swap {
+            stats.face_swaps_2_3 += edge_swap_pass(&mut tm, metric);
+            stats.edge_flips_3_2 += edge_removal_pass_3_2(&mut tm, metric);
+            let out = edge_removal_pass(&mut tm, metric);
+            stats.edge_removals += out.removals;
+            stats.tets_added_by_removal += out.tets_added;
+        }
+        if config.laplacian_smooth {
+            let free = free_nodes(&tm, params.move_boundary_nodes);
+            stats.relocations_accepted += relocate(&mut tm, &free);
+        }
+
+        let now = mesh_worst_quality_tuple(&tm, metric);
+        let stalled =
+            now.0 - worst.0 < params.tolerance && now.1 - worst.1 < params.tolerance * 1e-3;
+        worst = now;
+        if stats == before || stalled {
+            break;
+        }
+    }
+
+    write_back(&tm, mesh);
+    Ok(stats)
+}
+
+/// Repeat the relocation `sweep` until no node moves (at most eight times).
+/// Returns the number of moves.
+pub(crate) fn relocate_until_stable(
+    tm: &mut TetMesh,
+    mut sweep: impl FnMut(&mut TetMesh, &mut Relocation) -> usize,
+) -> usize {
+    let mut state = Relocation::new(tm);
+    let mut total = 0;
+    for _ in 0..8 {
+        let moved = sweep(tm, &mut state);
+        total += moved;
+        if moved == 0 {
+            break;
+        }
+    }
+    total
 }
 
 // ─── Trait implementation ─────────────────────────────────────────────────────
@@ -894,7 +686,7 @@ impl MeshOptimizer for MeshQualityOptimizer {
     }
 
     fn optimize(&self, mesh: &mut Mesh, params: &OptimizeParams) -> Result<(), MeshAlgoError> {
-        self.run(mesh, params, None).map(|_| ())
+        self.run(mesh, params, params.iterations, 0.0).map(|_| ())
     }
 }
 
@@ -915,7 +707,7 @@ pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgo
         let v = signed_volume_tet(a, b, c, d);
         let longest = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
             .iter()
-            .map(|&(p, q)| len3(sub3(p, q)))
+            .map(|&(p, q)| dist(p, q))
             .fold(0.0, f64::max);
         let eps = VOL_EPS * longest.powi(3).min(1.0);
         if v < -eps {
@@ -933,11 +725,36 @@ pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgo
     Ok(flipped)
 }
 
+/// Fails unless `mesh` consists of tetrahedra.
+pub(crate) fn check_tet_mesh(mesh: &Mesh) -> Result<(), MeshAlgoError> {
+    if mesh.elements.is_empty() {
+        return Err(MeshAlgoError::InvalidInput(
+            "volume optimizer requires tetrahedral elements; mesh has none".to_string(),
+        ));
+    }
+    for e in &mesh.elements {
+        if e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4 {
+            return Err(MeshAlgoError::InvalidInput(format!(
+                "volume optimizer requires a pure Tetrahedron4 mesh; element {} is {:?}",
+                e.id, e.etype
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Replace the nodes and elements of `mesh` by those of `tm`.
+pub(crate) fn write_back(tm: &TetMesh, mesh: &mut Mesh) {
+    let mut rebuilt = tetmesh_to_mesh_referenced(tm);
+    rebuilt.physical_names = std::mem::take(&mut mesh.physical_names);
+    rebuilt.periodic = std::mem::take(&mut mesh.periodic);
+    *mesh = rebuilt;
+}
+
 /// Convert back to a public `Mesh`, dropping orphan nodes (no tet references
 /// them — collapse leftovers) and renumbering elements `1..n`. Node IDs are
-/// preserved. `pub(crate)` for the HXT parallel optimization layer (`hxt_3d`),
-/// which mirrors the serial driver's write-back.
-pub(crate) fn tetmesh_to_mesh_referenced(tm: &TetMesh) -> Mesh {
+/// preserved.
+fn tetmesh_to_mesh_referenced(tm: &TetMesh) -> Mesh {
     let mut referenced = vec![false; tm.nodes.len()];
     for tet in &tm.tets {
         for &n in &tet.nodes {
@@ -967,7 +784,6 @@ pub(crate) fn tetmesh_to_mesh_referenced(tm: &TetMesh) -> Mesh {
 }
 
 /// Node → incident tet indices (built once per pass, deterministic order).
-/// `pub(crate)` for the HXT parallel optimization layer (`hxt_3d`).
 pub(crate) fn star_tets(tm: &TetMesh) -> HashMap<u32, Vec<u32>> {
     let mut star: HashMap<u32, Vec<u32>> = HashMap::new();
     for (ti, tet) in tm.tets.iter().enumerate() {
@@ -980,7 +796,6 @@ pub(crate) fn star_tets(tm: &TetMesh) -> HashMap<u32, Vec<u32>> {
 
 /// Free nodes for relocation: all referenced nodes, minus the boundary set
 /// unless `move_boundary` allows moving boundary nodes.
-/// `pub(crate)` for the HXT parallel optimization layer (`hxt_3d`).
 pub(crate) fn free_nodes(tm: &TetMesh, move_boundary: bool) -> Vec<u32> {
     let mut free: Vec<u32> = Vec::new();
     if move_boundary {
@@ -1046,7 +861,6 @@ fn tet_edge_map(tm: &TetMesh) -> BTreeMap<[u32; 2], Vec<u32>> {
 }
 
 /// Mean edge length over the unique edges.
-/// `pub(crate)` for the HXT parallel optimization layer (`hxt_3d`).
 pub(crate) fn mean_edge_length(tm: &TetMesh) -> f64 {
     let map = tet_edge_map(tm);
     if map.is_empty() {
@@ -1054,14 +868,13 @@ pub(crate) fn mean_edge_length(tm: &TetMesh) -> f64 {
     }
     let mut sum = 0.0;
     for key in map.keys() {
-        sum += len3(sub3(tm.nodes[key[0] as usize], tm.nodes[key[1] as usize]));
+        sum += norm(sub(tm.nodes[key[0] as usize], tm.nodes[key[1] as usize]));
     }
     sum / map.len() as f64
 }
 
 /// Global worst lexicographic quality tuple over all tets — the driver's
-/// convergence signal. `pub(crate)` for the HXT parallel optimization layer
-/// (`hxt_3d`), whose rounds use the identical convergence signal.
+/// convergence signal.
 pub(crate) fn mesh_worst_quality_tuple(tm: &TetMesh, metric: QualityMetric) -> (f64, f64) {
     let nodes: Vec<[u32; 4]> = tm.tets.iter().map(|t| t.nodes).collect();
     affected_quality(tm, &nodes, metric).unwrap_or((f64::MAX, f64::MAX))
@@ -1167,26 +980,18 @@ impl Incidence {
 // ─── Pass 1: edge collapse ────────────────────────────────────────────────────
 
 /// Outcome of one collapse pass.
-///
-/// Fields `pub(crate)` for the HXT parallel optimization layer (`hxt_3d`),
-/// which runs the identical serial collapse pass inside its rounds.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CollapseOutcome {
     pub(crate) collapses: usize,
     pub(crate) tets_removed: usize,
 }
 
-/// Collapse every edge shorter than `threshold` whose merge passes the link
+/// Collapse every edge that `is_short` whose merge passes the link
 /// condition and the geometric gates. Sweeps repeat until no collapse is
 /// accepted (cap 16).
-///
-/// Topology-changing pass — inherently sequential (each collapse rebuilds
-/// the connectivity). Shared verbatim with the HXT parallel optimization
-/// layer (`hxt_3d`), whose parallelism is the node-relocation / evaluation
-/// layer; `pub(crate)` for that reuse.
 pub(crate) fn edge_collapse_pass(
     tm: &mut TetMesh,
-    threshold: f64,
+    is_short: impl Fn([f64; 3], [f64; 3]) -> bool,
     floor_deg: f64,
     target_deg: f64,
 ) -> CollapseOutcome {
@@ -1198,8 +1003,7 @@ pub(crate) fn edge_collapse_pass(
         let mut accepted = 0usize;
 
         for [u, v] in edge_keys {
-            let len = len3(sub3(tm.nodes[u as usize], tm.nodes[v as usize]));
-            if len >= threshold {
+            if !is_short(tm.nodes[u as usize], tm.nodes[v as usize]) {
                 continue;
             }
             // Current edge ring: all tets containing both endpoints. A
@@ -1305,13 +1109,13 @@ pub(crate) fn edge_collapse_pass(
 /// Shared with `crate::local_flips::optimize_local_face_flips`, whose 2-3 and
 /// 3-2 candidate loops must apply the same bistellar validity condition.
 pub(crate) fn segment_pierces_triangle(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> bool {
-    let n = cross3(sub3(tri[1], tri[0]), sub3(tri[2], tri[0]));
-    let ln = len3(n);
+    let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+    let ln = norm(n);
     if ln < 1e-15 {
         return false;
     }
-    let d0 = dot3(sub3(p, tri[0]), n);
-    let d1 = dot3(sub3(q, tri[0]), n);
+    let d0 = dot(sub(p, tri[0]), n);
+    let d1 = dot(sub(q, tri[0]), n);
     if d0 * d1 >= 0.0 {
         return false; // same side (or touching the plane): no strict piercing
     }
@@ -1322,14 +1126,14 @@ pub(crate) fn segment_pierces_triangle(p: [f64; 3], q: [f64; 3], tri: [[f64; 3];
         p[2] + t * (q[2] - p[2]),
     ];
     // Barycentric coordinates of `hit` in the triangle (Cramer form).
-    let v0 = sub3(tri[1], tri[0]);
-    let v1 = sub3(tri[2], tri[0]);
-    let v2 = sub3(hit, tri[0]);
-    let d00 = dot3(v0, v0);
-    let d01 = dot3(v0, v1);
-    let d11 = dot3(v1, v1);
-    let d20 = dot3(v2, v0);
-    let d21 = dot3(v2, v1);
+    let v0 = sub(tri[1], tri[0]);
+    let v1 = sub(tri[2], tri[0]);
+    let v2 = sub(hit, tri[0]);
+    let d00 = dot(v0, v0);
+    let d01 = dot(v0, v1);
+    let d11 = dot(v1, v1);
+    let d20 = dot(v2, v0);
+    let d21 = dot(v2, v1);
     let den = d00 * d11 - d01 * d01;
     if den.abs() < 1e-30 {
         return false;
@@ -1371,9 +1175,6 @@ fn find_face_pair(
 /// 2-3 swap pass: up to 8 sweeps over the interior faces; each face shared by
 /// exactly two tets is swapped for its opposite edge when that strictly
 /// improves the worst affected-tet goodness.
-///
-/// Topology-changing pass — inherently sequential. Shared verbatim with the
-/// HXT parallel optimization layer (`hxt_3d`); `pub(crate)` for that reuse.
 pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
     let mut swaps = 0usize;
     for _sweep in 0..8 {
@@ -1474,9 +1275,6 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
 /// quality tuple strictly improves (or passes the sliver-relaxed gate). This
 /// completes the bistellar flip family named in the module docs — the 2-3
 /// pass alone cannot remove edges. Returns the number of flips.
-///
-/// Topology-changing pass — inherently sequential. Shared verbatim with the
-/// HXT parallel optimization layer (`hxt_3d`); `pub(crate)` for that reuse.
 pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> usize {
     let mut flips = 0usize;
     for _sweep in 0..8 {
@@ -1617,15 +1415,9 @@ fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
 /// on such stars it has next to nothing to gain.
 const GOOD_ANGLE_DEG: f64 = 30.0;
 
-/// Relocation candidate for one free node: the per-node body of
-/// [`relocate_pass`] (Gmsh `optimizeMeshGRegion`-style per-axis
-/// golden-section line search over the node's star). Pure read on `tm` and
-/// `star` — the shared evaluation kernel of the serial pass (immediate
-/// commit, ascending node order) and of the HXT colored-parallel pass
-/// (`hxt_3d`: per-color batch evaluation with rayon, then sequential commit
-/// in ascending node order). Returns `Some(new_position)` when a move is
-/// accepted under the standard gates (no star tet inverts, lexicographic
-/// tuple holds or improves), `None` otherwise.
+/// The position a free node should move to: a golden-section search along each
+/// axis over the quality of its star (as in Gmsh `optimizeMeshGRegion`). `None`
+/// when there is nothing to gain or a tet would invert. Reads only the star.
 pub(crate) fn relocate_candidate_for_node(
     tm: &TetMesh,
     star: &HashMap<u32, Vec<u32>>,
@@ -1651,7 +1443,7 @@ pub(crate) fn relocate_candidate_for_node(
         let nodes = tm.tets[ti as usize].nodes;
         for &n in nodes.iter() {
             if n != v {
-                h += len3(sub3(tm.nodes[n as usize], pv));
+                h += norm(sub(tm.nodes[n as usize], pv));
                 hcount += 1;
             }
         }
@@ -1761,7 +1553,7 @@ impl Relocation {
 }
 
 /// Relocation pass: every active free node evaluated through
-/// [`relocate_candidate_for_node`]; accepted moves committed immediately in
+/// `relocate_candidate_for_node`; accepted moves committed immediately in
 /// ascending node order. Returns the number of nodes whose position changed.
 fn relocate_pass(
     tm: &mut TetMesh,

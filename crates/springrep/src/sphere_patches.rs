@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
+use glam::DVec3;
 use rmsh_algo::{Domain2D, FrontalDelaunay2D, MeshParams, Mesher2D};
 use rmsh_model::{Element, ElementType, Mesh, Node};
 use springrep::geom::Surface;
@@ -387,10 +388,8 @@ fn cap_mesh(
     }
     for element in mesh2d.elements.iter().filter(|e| e.node_ids.len() == 3) {
         let [a, b, c] = [0, 1, 2].map(|k| map[&element.node_ids[k]]);
-        let pa = registry.position(a);
-        let n = cross(sub(registry.position(b), pa), sub(registry.position(c), pa));
-        let out = sub(pa, center);
-        if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+        let [pa, pb, pc] = [a, b, c].map(|id| DVec3::from(registry.position(id)));
+        if (pb - pa).cross(pc - pa).dot(pa - DVec3::from(center)) < 0.0 {
             triangles.push([a, c, b]);
         } else {
             triangles.push([a, b, c]);
@@ -445,16 +444,4 @@ fn remesh_equator_split(
         }
     }
     Ok(weld_mesh(&positions, &triangles))
-}
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }

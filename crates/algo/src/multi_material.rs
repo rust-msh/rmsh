@@ -1,125 +1,35 @@
-//! Multi-material / partitioned volume meshing (ROADMAP P4): material
-//! classification, conforming cavity carving and volume bookkeeping over
-//! closed surface meshes.
+//! Volume meshes with several materials: an outer closed surface and closed
+//! cavity surfaces inside it.
 //!
-//! # v2 semantics (conforming carve; read this first)
+//! [`tetrahedralize_multi_material`] tags every tetrahedron with its material
+//! ([`MATERIAL_TAG_OUTER`], or `MATERIAL_TAG_CAVITY_BASE + k` for cavity `k`).
 //!
-//! [`tetrahedralize_multi_material`] meshes ALL material regions of the
-//! layout as ONE volume mesh with per-tet material tags
-//! ([`MATERIAL_TAG_OUTER`] = 0 for the outer material, cavity k =
-//! `MATERIAL_TAG_CAVITY_BASE + k`). For CONVEX cavity surfaces the v2
-//! conforming carve ([`crate::multi_material_v2`]) cuts the kernel tets by
-//! the cavity face planes with closed-form tet decompositions: adjacent
-//! regions share EXACT interface triangulations (bit-identical after node
-//! welding), and the volume identity `sum(all material tets) ==
-//! enclosed(outer)` holds to floating-point exactness — the v1 whole-tet
-//! straddle is gone. A measured-coverage gate routes layouts whose cavity
-//! planes graze the kernel structure (the knife-edge degeneracy band,
-//! interface coverage < 98%) back to the v1 path; non-convex cavities
-//! route there too. The GENERAL cavity case (non-convex, cross-cutting)
-//! is the 3-D constrained-Delaunay face-recovery problem — the reference
-//! route is TetGen's constrained edge/face recovery by flip sequences
-//! (H. Si, ACM TOMS 41(2), 2015 — algorithm concepts only, clean-room).
+//! * **Convex cavities** are cut out of the outer mesh along their face planes
+//!   (`crate::multi_material_v2`). All regions are meshed and share their
+//!   interface triangles, and the volumes add up exactly.
+//! * **Otherwise**, or when a cavity plane grazes the mesh so that less than 98%
+//!   of an interface is covered, the tetrahedra whose centroid lies in a cavity
+//!   are dropped. The cavity wall is then jagged and the cavities are empty;
+//!   mesh them with [`tetrahedralize_region`].
 //!
-//! # v1 path (non-convex / degenerate-band fallback)
+//! # Point classification
 //!
-//! 1. tetrahedralize the outer closed surface (unconstrained, existing path);
-//! 2. classify every tet by its CENTROID against each inner closed surface
-//!    by ray parity (policy pinned below);
-//! 3. remove the tets inside an inner surface — the cavity void. The
-//!    cavity wall is the jagged centroid-carve surface; the void region is
-//!    not meshed (whole-tet straddle: `sum(surviving tets)` deviates from
-//!    the true outer material volume by the straddle, measured and pinned
-//!    per case in the tests);
-//! 4. surviving tets carry `physical_tag = Some(MATERIAL_TAG_OUTER)`.
-//!    Per-material meshes of the inner regions are produced by calling
-//!    [`tetrahedralize_region`] on each inner surface separately.
+//! The parity of the crossings of a ray along `+X`; when it hits an edge or a
+//! vertex, `+Y`, then `+Z`; as a last resort the winding number (van Oosterom and
+//! Strackee).
 //!
-//! # Gmsh provenance (algorithm concepts only)
+//! # Input checks
 //!
-//! The multi-region concepts follow Gmsh's volume pipeline (C. Geuzaine,
-//! J.-F. Remacle, Gmsh, GPL): `classifyTetrahedraInRegions`
-//! (meshGRegionDelaunay.cpp) classifies a whole-group recovered tet mesh
-//! into per-region volumes by adjacency flood fill bounded by constraint
-//! faces, deleting the tets that fall into "the void" (outside every named
-//! region); meshGRegion.cpp meshes a GROUP of regions through one boundary
-//! recovery over the union boundary. This module re-implements the
-//! ALGORITHM CONCEPTS from that description — no source text was copied
-//! (GPL -> MIT clean-room port). The v1 delta versus Gmsh is explicit:
-//! Gmsh's flood fill is bounded by constraint faces (which is what makes
-//! interfaces conforming); v1 has no constrained faces yet, so per-tet
-//! centroid ray parity stands in for the flood fill and only Gmsh's
-//! void-deletion branch is ported (cavity subtraction).
+//! Every surface must be closed, manifold and consistently oriented. The bounding
+//! box of a cavity must lie strictly inside the outer one, the boxes of two
+//! cavities may not overlap, and every cavity node must lie inside the outer
+//! surface. A cavity face that pierces a non-convex outer surface with all its
+//! nodes inside is not detected.
 //!
-//! # Classification policy (pinned)
+//! # Reference
 //!
-//! A query point (the tet centroid) is classified against each inner
-//! surface's fan triangulation by CROSSING PARITY:
-//!
-//! - Rays are cast along +X, then +Y, then +Z, in that fixed order.
-//! - Each ray-triangle test is Moeller-Trumbore. A triangle hit counts one
-//!   crossing iff it lies strictly beyond the origin (t above a
-//!   scene-relative tolerance) AND strictly inside the triangle
-//!   (barycentric coordinates above a 1e-9 margin from every edge).
-//! - A hit ON a triangle edge or vertex (within the margin) marks the
-//!   parity for that direction UNRELIABLE (the classic ray-through-edge
-//!   degeneracy); the cast is retried along the next axis.
-//! - If all three axis directions are unreliable (adversarial geometry),
-//!   the final arbiter is the winding number via signed solid angle
-//!   (van Oosterom-Strackee): inside iff winding > 0.5.
-//! - A ray parallel to a triangle's plane contributes no crossing (the
-//!   plane never crosses the ray transversally). Points lying exactly ON a
-//!   surface are tie-broken arbitrarily but deterministically by the
-//!   cascade; on-surface INPUT nodes are the validation layer's concern
-//!   (see the enclosure policy), not the classifier's.
-//! - Parity is orientation-INDEPENDENT (crossing counts do not care about
-//!   winding direction); only the winding fallback and the divergence
-//!   volumes consume the consistent-orientation requirement.
-//!
-//! # Enclosure / disjointness policy (pinned, all refusals name the violation)
-//!
-//! v1 validates at NODE granularity and refuses conservatively:
-//!
-//! 1. every input (outer and each inner) must be a PURE surface mesh (2-D
-//!    elements only) that is closed, manifold and CONSISTENTLY oriented
-//!    (every undirected edge traversed exactly once in each direction);
-//! 2. each inner's axis-aligned bounding box must be strictly inside the
-//!    outer's (by a scene-relative tolerance). An inner surface TOUCHING
-//!    the outer boundary necessarily touches at a node, hence touches the
-//!    bounding boxes, hence is refused here naming the bounding-box
-//!    violation;
-//! 3. pairwise inner bounding boxes must not strictly overlap (cheap
-//!    disjointness check; boxes merely sharing a face plane are allowed —
-//!    v1 does not prove true surface disjointness, documented limitation);
-//! 4. every inner node classifies INSIDE the outer surface by ray parity.
-//!    For convex outers this layer is unreachable (a node outside a convex
-//!    outer forces its box outside too); it is defense in depth for
-//!    non-convex outers. v1 cannot detect an inner FACE piercing a
-//!    non-convex outer with all its nodes inside — full surface-intersection
-//!    validation is future work.
-//!
-//! # Volume bookkeeping
-//!
-//! [`region_volumes`] answers from the closed SURFACES by the divergence
-//! theorem (signed tetrahedral sums over each fan triangulation):
-//! `vec[0]` is the outer material volume (outer enclosed volume minus all
-//! cavity volumes) and `vec[1..]` are the cavity volumes. On surfaces the
-//! identity `material + sum(cavities) == outer enclosed volume` holds to
-//! floating-point exactness (pinned 1e-9). The TET-level identity is
-//! coarser by construction: cavity subtraction removes WHOLE tets, so
-//! `sum(surviving tets) + sum(cavity surfaces)` deviates from the outer
-//! volume by the whole-tet straddle error; that deviation is measured and
-//! pinned per case in the tests, alongside the exact invariant
-//! `surviving + removed == outer tet sum`.
-//!
-//! # Determinism
-//!
-//! The pipeline is deterministic within a process: fixed ray order, fixed
-//! tie-break cascade, element generation in the deterministic boundary
-//! order of [`crate::tetrahedralize3d::tetrahedralize_closed_surface`].
-//! Cross-process BIT identity is not pinned (the node-hash iteration inside
-//! the centroid computation uses std's per-process random seed); tags and
-//! volumes are pinned at 1e-9 there.
+//! C. Geuzaine, J.-F. Remacle, "Gmsh", *Int. J. Numer. Methods Eng.* 79, 2009
+//! (per-region classification of one volume mesh; concept only).
 
 use std::collections::HashMap;
 
@@ -305,9 +215,7 @@ pub fn tetrahedralize_multi_material(
     // existing centroid-star path.
     let tet_mesh = tetrahedralize_closed_surface(outer)?;
 
-    // v2 conforming carve route: every cavity convex. Cavity plans are
-    // built from the validated fan triangulations; a non-convex cavity
-    // routes the whole layout to the v1 path (module docs).
+    // all cavities convex: cut them out exactly
     let mut plans = Vec::with_capacity(inner_tris.len());
     let mut all_convex = true;
     for tris in &inner_tris {
@@ -329,11 +237,8 @@ pub fn tetrahedralize_multi_material(
                 }
             }
         }
-        if let Err(reason) =
-            crate::multi_material_v2::check_convex(&sigmas, &points, tol * tol.max(1.0))
-        {
+        if !crate::multi_material_v2::is_convex(&sigmas, &points, tol * tol.max(1.0)) {
             all_convex = false;
-            let _ = reason;
             break;
         }
         plans.push(crate::multi_material_v2::build_plan(
@@ -345,17 +250,13 @@ pub fn tetrahedralize_multi_material(
         let scale = (outer_box.1 - outer_box.0).norm();
         let carved = crate::multi_material_v2::carve_conforming(&tet_mesh, &plans, scale, |k| {
             MATERIAL_TAG_CAVITY_BASE + k as i32
-        })
-        .map_err(|e| MultiMaterialError::Generation(e.to_string()))?;
-        // measured-coverage gate: the carve's interface tiling degrades in
-        // the knife-edge degeneracy band (cavity planes grazing the kernel
-        // structure); a layout whose measured interface coverage falls
-        // below 98% for any cavity falls back to the v1 path (honest
-        // straddle instead of a leaky conforming wall).
+        });
+        // planes that graze the mesh leave gaps in the interfaces: below 98%
+        // coverage drop whole tetrahedra instead
         let mut covered: HashMap<i32, f64> = HashMap::new();
         {
             let mut faces: HashMap<[u64; 3], Vec<i32>> = HashMap::new();
-            for e in &carved.mesh.elements {
+            for e in &carved.elements {
                 if e.dimension() != 3 {
                     continue;
                 }
@@ -369,7 +270,7 @@ pub fn tetrahedralize_multi_material(
                         .push(e.physical_tag.unwrap_or(-1));
                 }
             }
-            let get = |id: u64| carved.mesh.nodes[&id].position;
+            let get = |id: u64| carved.nodes[&id].position;
             for (f, tags) in &faces {
                 if tags.len() == 2 && tags[0] != tags[1] {
                     let (i, j, k) = (f[0], f[1], f[2]);
@@ -403,7 +304,7 @@ pub fn tetrahedralize_multi_material(
             }
         }
         if coverage_ok {
-            return Ok(carved.mesh);
+            return Ok(carved);
         }
         // else: fall through to the v1 path (the tet_mesh is reused)
     }

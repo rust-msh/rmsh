@@ -23,6 +23,7 @@ pub mod boolean;
 pub mod geometry_source;
 pub mod measure;
 pub mod mesh;
+mod plane_map;
 pub mod primitives;
 pub mod sphere_patches;
 pub mod step;

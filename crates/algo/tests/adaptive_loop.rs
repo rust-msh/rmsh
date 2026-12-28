@@ -1,4 +1,4 @@
-// P6: a posteriori adaptive loop tests.
+// A posteriori adaptive loop tests.
 //
 // Contracts pinned here:
 // - Gradient recovery (Zienkiewicz-Zhu form): a linear field is recovered
@@ -149,7 +149,7 @@ fn adaptive_loop_refines_the_feature_band_and_terminates() {
     // refinement LOCALITY: the final mesh's mean triangle size inside the
     // band is materially smaller than outside it. (The band's INDICATOR
     // values grow across early steps — the ZZ estimator sees more of the
-    // sharp front as h enters the feature scale; the honest loop contract
+    // sharp front as h enters the feature scale; the loop contract
     // is geometric concentration, not global indicator monotonicity.)
     // determinism: the same loop replays identically
     let again = AdaptiveLoop2D::new(&domain, &config)

@@ -2,7 +2,7 @@
 //! grids (exactly coplanar facets and diagonals), volume preservation,
 //! boundary node ids kept, and refinement on a closed curved surface.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::*;
 use rmsh_model::{Element, ElementType, Mesh, Node};
@@ -242,22 +242,6 @@ fn tet_volume(mesh: &Mesh) -> f64 {
         }
     }
     v
-}
-
-/// Sorted node-id triples of every face of the tetrahedral mesh.
-fn tet_faces(mesh: &Mesh) -> HashSet<[u64; 3]> {
-    let mut set = HashSet::new();
-    for e in &mesh.elements {
-        if e.etype != ElementType::Tetrahedron4 {
-            continue;
-        }
-        for (a, b, c) in [(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)] {
-            let mut k = [e.node_ids[a], e.node_ids[b], e.node_ids[c]];
-            k.sort_unstable();
-            set.insert(k);
-        }
-    }
-    set
 }
 
 /// The area of the closed boundary of a tetrahedral mesh: the faces

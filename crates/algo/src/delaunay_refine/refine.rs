@@ -25,7 +25,8 @@ use super::recover;
 use super::{Mesher, RefineParams};
 use crate::intersect;
 use crate::predicates::orient3d;
-use crate::tet_complex::{TetId, VertexKind, circumcenter, cross, dist, dot, face_key, sub};
+use crate::tet_complex::{TetId, VertexKind, circumcenter, face_key};
+use crate::vec3::{cross, dist, dot, sub};
 
 /// Why the circumcentre of a tetrahedron cannot be inserted (TetGen's
 /// `insertpoint` `iloc`: `ENCSEGMENT`, `ENCSUBFACE`, or another rejection).
@@ -159,7 +160,7 @@ fn insert_for(
         }
     };
     let id = m.next_node_id;
-    match m.cx.commit_insertion(p, VertexKind::Interior, id, &plan) {
+    match m.cx.commit_insertion(p, VertexKind::Interior, &plan) {
         Ok(out) => {
             m.next_node_id += 1;
             let v = out.vertex as usize;

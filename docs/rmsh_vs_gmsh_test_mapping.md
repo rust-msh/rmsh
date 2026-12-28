@@ -28,8 +28,6 @@ rmsh (Rust Mesh) is a Rust mesh generation and optimization framework whose algo
 | 6 | Frontal-Delaunay | `frontal_delaunay_2d.rs` | `frontal_delaunay_handles_l_shape` | Advancing front on an L-shaped domain |
 | 6 | Frontal-Delaunay | `frontal_delaunay_2d.rs` | `frontal_delaunay_handles_rectangle` | Advancing front on a rectangular domain |
 | 6 | Frontal-Delaunay | `frontal_delaunay_2d.rs` | `frontal_delaunay_handles_hole_domain` | Advancing front on a square domain with a hole |
-| 6 | Frontal-Delaunay | `frontal_delaunay_2d.rs` | `bowyer_watson_insertion_adds_local_triangles` | Point-by-point insertion verification |
-| 6 | Frontal-Delaunay | `frontal_delaunay_2d.rs` | `segment_intersection_detects_crossing` | Segment intersection detection |
 | 6 | Frontal-Delaunay | `frontal_delaunay_2d.rs` | `frontal_quality_stays_close_to_planar_fallback` | Mesh quality degradation fallback |
 | 7 | BAMG | `bamg_2d.rs` | `bamg_metric_affects_density` | Isotropic metric controls density |
 | 9/11 | Quad Paving | `quad_paving_2d.rs` | `quad_paving_rectangle_produces_quads` | Quadrilateral generation on a rectangular domain |
@@ -48,16 +46,12 @@ rmsh (Rust Mesh) is a Rust mesh generation and optimization framework whose algo
 | 1 | Delaunay | `delaunay_3d.rs` | `delaunay3d_rejects_bad_mesh_params` | Invalid parameter rejection |
 | 1 | Delaunay | `delaunay_3d.rs` | `delaunay3d_rejects_invalid_algo_params` | Invalid algorithm parameter rejection |
 | 1 | Delaunay | `delaunay_3d.rs` | `validate_params_accepts_default_configuration` | Default configuration validation |
-| 1 | Delaunay | `delaunay_3d.rs` | `circumsphere_and_in_sphere_work_for_regular_tet` | Circumsphere/in-sphere test |
 | 1 | Delaunay | `delaunay_3d.rs` | `radius_edge_ratio_is_finite_*` / `*_known_value` | Radius-edge ratio computation |
 | 1 | Delaunay | `delaunay_3d.rs` | `local_flip_pass_activates_on_edge_fan` | Edge-fan local flip |
 | 1 | Delaunay | `delaunay_3d.rs` | `refinement_produces_more_elements_than_seed` | Delaunay refinement produces more elements |
 | 1 | Delaunay | `delaunay_3d.rs` | 3 `solve_3x3_*` | 3x3 linear system solver |
-| 1 | Delaunay | `delaunay_3d.rs` | `tetra_centroid_is_average_of_four_nodes` | Tetrahedron centroid |
 | 4 | Frontal 3D | `frontal_3d.rs` | `frontal_3d_generates_mesh` | Advancing front 3D on a cube |
-| 10 | HXT | `hxt_3d.rs` | `hilbert_index_progresses_along_diagonal` | Hilbert sorting index |
 | 10 | HXT | `hxt_3d.rs` | `hxt_3d_generates_mesh` | Cube HXT parallel mesh |
-| 7 | MMG3D | `mmg_remesh.rs` | `classify_edges_buckets_metric_lengths` | Edge length classification |
 | 7 | MMG3D | `mmg_remesh.rs` | `mmg_remesh_generates_volume_mesh` | Cube MMG3D mesh |
 
 **GMSH reference source**: `Mesh/meshGRegion.cpp`
@@ -128,13 +122,7 @@ Not an independent GMSH algorithm; serves as a seed for advanced algorithms or a
 
 | rmsh module | rmsh test function | Corresponding GMSH |
 |---|---|---|
-| `tet_mesh.rs` | `round_trip_conversion` | TetMesh ↔ Mesh conversion |
 | `tet_mesh.rs` | `neighbor_table_two_tets` / `three_tets` | Neighbor table construction |
-| `tet_mesh.rs` | `apply_2to3_produces_three_tets` | 2→3 flip |
-| `tet_mesh.rs` | `apply_3to2_produces_two_tets` | 3→2 flip |
-| `tet_mesh.rs` | `tetmesh_flip_activates_on_edge_fan` | Edge-fan flip activation |
-| `tet_mesh.rs` | `quality_parity_with_mesh_version` | Aggregate quality metrics |
-| `tet_mesh.rs` | `quality_parity_with_mesh_version` | min_dihedral / sliver_fraction / max_radius_edge |
 
 ### Mesh Quality Optimizer (not yet implemented)
 

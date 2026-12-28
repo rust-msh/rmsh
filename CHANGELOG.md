@@ -27,8 +27,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI now builds the Python wheel and runs `crates/py/tests/e2e.py` on
   Ubuntu and Windows, not just a compile check.
 
+### Removed
+
+- Public options that did nothing or could not work:
+  `Delaunay3D::min_dihedral_angle_deg` and `use_off_center_insertion`,
+  `Frontal3D::node_reuse_factor`, `Hxt3D::hilbert_order` and
+  `conflict_buffer_size`, `OptimizeConfig::node_insertion`,
+  `Bamg2D::max_passes` and `convergence_threshold`,
+  `MeshAdapt2D::split_ratio` and `collapse_ratio`,
+  `QuadPaving2D::cross_field_iterations`, and the panicking
+  `Metric2::intersect`.
+- `mmg_remesh::remesh_surface`, the cross-field helpers of `quad_paving_2d`
+  (tested, but used by no mesher), and the `RMSH_DEBUG_REFINEMENT` log.
+
 ### Fixed
 
+- `boundary_layer_2d` gave different meshes from run to run, because the
+  direction of the boundary loop followed the hash order, and silently filled
+  the holes of a mesh; holes are now refused.
 - 3-D boundary recovery: `flip23` tested the side faces with the wrong local
   index and refused most valid flips, and the Lawson pass flipped the wrong
   edges. Curved boundaries are now recovered by flips alone, so the input
@@ -48,6 +64,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `HxtParallelOptimizeStats` holds the serial `OptimizeStats` in `ops`;
+  `MeshAdapt2D::default()` equals `new()` (it ran no passes before).
+- `MmgRemesh3D` coarsens with the edge collapse of the volume optimizer
+  instead of its own quadratic one; its meshes differ slightly.
+- Raw `Delaunay3D` meshes of some curved surfaces differ slightly: all
+  splitting steps now break ties by the same rule. Quality-gated meshes are
+  unchanged.
 - `surface_remesh` works on solids with curved faces. Cylinders, cones, tori
   and boolean results used to fall back to the display tessellation, because
   faces were meshed in raw `(u, v)` and re-split their shared boundary. Cones

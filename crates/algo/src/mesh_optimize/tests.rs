@@ -377,7 +377,7 @@ fn collapse_merges_short_edge_into_boundary_endpoint() {
     // Interior node 5 sits ~0.02 from boundary corner 1: edge (1,5) is
     // short; the boundary endpoint 1 survives.
     let mut tm = star_tm([0.02, 0.01, 0.01]);
-    let out = edge_collapse_pass(&mut tm, 0.15, 2.0, 20.0);
+    let out = edge_collapse_pass(&mut tm, |a, b| dist(a, b) < 0.15, 2.0, 20.0);
     eprintln!(
         "collapse: collapses={} tets_removed={} final_tets={}",
         out.collapses,
@@ -410,7 +410,7 @@ fn collapse_skips_both_boundary_edges() {
         &[(1, [1, 2, 3, 4]), (2, [1, 2, 4, 5]), (3, [1, 2, 3, 5])],
     );
     assert_eq!(boundary_node_set(&tm).len(), 5, "all nodes are boundary");
-    let out = edge_collapse_pass(&mut tm, 0.5, 2.0, 20.0);
+    let out = edge_collapse_pass(&mut tm, |a, b| dist(a, b) < 0.5, 2.0, 20.0);
     assert_eq!(out.collapses, 0, "both-boundary short edge must be skipped");
     assert_eq!(tm.tets.len(), 3);
 }
@@ -418,44 +418,9 @@ fn collapse_skips_both_boundary_edges() {
 #[test]
 fn collapse_respects_length_threshold() {
     let mut tm = star_tm([0.02, 0.01, 0.01]);
-    let out = edge_collapse_pass(&mut tm, 1e-6, 2.0, 20.0);
+    let out = edge_collapse_pass(&mut tm, |a, b| dist(a, b) < 1e-6, 2.0, 20.0);
     assert_eq!(out.collapses, 0, "edge above threshold is not collapsed");
     assert_eq!(tm.tets.len(), 4);
-}
-
-// ── node insertion (documented total error path) ──
-
-fn spike_mesh() -> Mesh {
-    let mut mesh = Mesh::new();
-    for (id, p) in [
-        (1u64, [0.0, 0.0, 0.0]),
-        (2, [1.0, 0.0, 0.0]),
-        (3, [0.5, 0.9, 0.0]),
-        (4, [0.5, 0.45, 3.0]),
-    ] {
-        mesh.add_node(Node::new(id, p[0], p[1], p[2]));
-    }
-    mesh.add_element(Element::new(1, ElementType::Tetrahedron4, vec![1, 2, 3, 4]));
-    mesh
-}
-
-#[test]
-fn insertion_flag_is_a_documented_error_path() {
-    // Interior-point insertion cannot repair the families that need it:
-    // centroid splits worsen every probed family and a bad tet's
-    // circumcenter lies outside it, so the v1 optimizer refuses the flag
-    // instead of silently doing nothing.
-    let mut mesh = spike_mesh();
-    let config = OptimizeConfig {
-        node_insertion: true,
-        ..OptimizeConfig::default()
-    };
-    let err = MeshQualityOptimizer::new()
-        .with_config(config)
-        .optimize(&mut mesh, &OptimizeParams::default())
-        .expect_err("node_insertion must raise the documented error");
-    assert!(matches!(err, MeshAlgoError::InvalidInput(_)), "{err:?}");
-    assert_eq!(mesh.element_count(), 1, "mesh untouched");
 }
 
 // ── driver ──
@@ -474,7 +439,7 @@ fn driver_end_to_end_star_counts_consistent() {
     // Identity: every mesh change is accounted for by one counter.
     assert_eq!(
         mesh.node_count() as i64,
-        nodes_before as i64 - stats.nodes_removed as i64
+        nodes_before as i64 - stats.collapses as i64
     );
     assert_eq!(
         mesh.element_count() as i64,
@@ -485,7 +450,7 @@ fn driver_end_to_end_star_counts_consistent() {
     assert!(stats.relocations_accepted >= 1, "bad interior node moved");
     for e in &mesh.elements {
         let ids = [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]];
-        let pts = tet_points_by_id(&mesh, &ids).unwrap();
+        let pts = crate::delaunay_3d::tet_points(&mesh, &ids).unwrap();
         assert!(signed_volume_tet(pts[0], pts[1], pts[2], pts[3]).abs() > VOL_EPS);
     }
 }
@@ -610,13 +575,6 @@ after(min={:.3}, p95={:.3}, sliver={:.4}, n={}) stats={stats:?}",
     (before, after, stats)
 }
 
-/// Count identities: node/element changes are fully accounted for by the
-/// documented collapse / swap counters (checked through the returned mesh
-/// in the driver tests; here we pin the stats coherence).
-fn assert_stats_coherent(stats: &OptimizeStats) {
-    assert_eq!(stats.nodes_removed, stats.collapses);
-}
-
 /// Total volume of a mesh's tets (the domain-preservation invariant).
 fn mesh_total_volume(mesh: &Mesh) -> f64 {
     let mut sum = 0.0;
@@ -625,7 +583,7 @@ fn mesh_total_volume(mesh: &Mesh) -> f64 {
             continue;
         }
         let ids = [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]];
-        if let Some(pts) = tet_points_by_id(mesh, &ids) {
+        if let Ok(pts) = crate::delaunay_3d::tet_points(mesh, &ids) {
             sum += signed_volume_tet(pts[0], pts[1], pts[2], pts[3]).abs();
         }
     }
@@ -646,7 +604,6 @@ fn fixture_box_delaunay_optimize_improves_quality() {
     };
     let before = mesh_quality_stats(&surface_mesh);
     let after = mesh_quality_stats(&optimized);
-    assert_stats_coherent(&stats);
     eprintln!(
         "box deltas: dmin={:+.6} dp95={:+.6} dsliver={:+.6} stats={stats:?}",
         after.min_dihedral_deg - before.min_dihedral_deg,
@@ -659,28 +616,17 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "box volume drifted to {}",
         mesh_total_volume(&optimized)
     );
-    // Min dihedral improves and holds the charter gate (the fixture
-    // already passes 5 deg pre-optimization: 5.625 deg — the gate
-    // assertion is the non-degradation + post gate in one).
     assert!(
         after.min_dihedral_deg >= before.min_dihedral_deg,
         "box: min dihedral must not degrade"
     );
     assert!(
         after.min_dihedral_deg >= 5.0,
-        "charter gate: min dihedral {:.3} < 5",
+        "min dihedral {:.3} < 5",
         after.min_dihedral_deg
     );
-    // p95 radius-edge improves sharply (measured 8.855 -> 3.150). The
-    // 2.0 charter gate resolves to the PER-FAMILY BASELINE decision
-    // (P3-tail spindle card, 2026-10-13): the residual is the corner-
-    // diagonal spindle family — the probe showed 18 of 74 tets above
-    // radius-edge 3.0, every one anchored on a frozen corner-to-corner
-    // face diagonal of the input surface contract (worst 10.17
-    // spanning (0,0,0)-(1,1,0)) — structural for quad-surface-bounded
-    // boxes, unreachable for any union-preserving local operation set.
-    // The module docs carry the decision and the multi-flip long-term
-    // path; this pin IS the box family's corpus baseline.
+    // The p95 radius-edge ratio (8.855 before) cannot reach 2.0 here: the bad
+    // tetrahedra hang on corner-to-corner diagonals of the fixed surface.
     assert!(
         after.p95_radius_edge <= before.p95_radius_edge,
         "box: p95 radius-edge must not degrade"
@@ -696,8 +642,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
 
 #[test]
 fn fixture_stretched_box_delaunay_optimize_improves_quality() {
-    let (before, after, stats) = optimize_fixture(1.8, 1.1, 0.9, 0.38);
-    assert_stats_coherent(&stats);
+    let (before, after, _) = optimize_fixture(1.8, 1.1, 0.9, 0.38);
     eprintln!(
         "stretched deltas: dmin={:+.6} dp95={:+.6} dsliver={:+.6}",
         after.min_dihedral_deg - before.min_dihedral_deg,
@@ -819,4 +764,45 @@ fn relocation_sweeps_settle() {
         .count();
     assert!((1..100).contains(&sweeps), "{sweeps} sweeps moved the node");
     assert!(!state.is_active(4), "a settled node is not evaluated again");
+}
+#[test]
+fn solve_3x3_identity_system() {
+    let result = solve_3x3([
+        ([1.0, 0.0, 0.0], 3.0),
+        ([0.0, 1.0, 0.0], 5.0),
+        ([0.0, 0.0, 1.0], 7.0),
+    ]);
+    let sol = result.expect("identity system has unique solution");
+    assert!((sol[0] - 3.0).abs() < 1e-12);
+    assert!((sol[1] - 5.0).abs() < 1e-12);
+    assert!((sol[2] - 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn solve_3x3_general_system() {
+    // 2x + y + z = 4, x + 3y + z = 7, x + y + 4z = 9 → x=0.4, y=1.8, z=1.8
+    let result = solve_3x3([
+        ([2.0, 1.0, 1.0], 4.0),
+        ([1.0, 3.0, 1.0], 7.0),
+        ([1.0, 1.0, 4.0], 9.0),
+    ]);
+    let sol = result.expect("general system should have solution");
+    // Verify A*x = b.
+    let residual_0 = (2.0 * sol[0] + sol[1] + sol[2] - 4.0).abs();
+    let residual_1 = (sol[0] + 3.0 * sol[1] + sol[2] - 7.0).abs();
+    let residual_2 = (sol[0] + sol[1] + 4.0 * sol[2] - 9.0).abs();
+    assert!(residual_0 < 1e-10, "row 0 residual={residual_0}");
+    assert!(residual_1 < 1e-10, "row 1 residual={residual_1}");
+    assert!(residual_2 < 1e-10, "row 2 residual={residual_2}");
+}
+
+#[test]
+fn solve_3x3_singular_returns_none() {
+    // Rows 0 and 1 are identical → rank-deficient.
+    let result = solve_3x3([
+        ([1.0, 2.0, 3.0], 6.0),
+        ([1.0, 2.0, 3.0], 6.0),
+        ([0.0, 0.0, 1.0], 1.0),
+    ]);
+    assert!(result.is_none(), "singular system should return None");
 }

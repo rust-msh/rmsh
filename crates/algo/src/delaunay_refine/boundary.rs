@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rmsh_model::Mesh;
 
+use crate::vec3::{cross, dot, sub};
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Boundary {
     /// Distinct vertex positions.
@@ -352,23 +354,4 @@ fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), Strin
         return Err("a boundary vertex is not used by any triangle".to_string());
     }
     Ok(())
-}
-
-#[inline]
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-#[inline]
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-#[inline]
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

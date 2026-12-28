@@ -1,159 +1,41 @@
-//! The size-field framework (ROADMAP P2): target element-size fields that
-//! drive adaptive meshing.
+//! Target element sizes as functions of position.
 //!
-//! A [`SizeField`] answers one question — "how large should an element be
-//! at this point?" — with a finite, positive length. Everything in the
-//! adaptive pipeline (P3 frontal-Delaunay refinement, boundary layers,
-//! remeshers) consumes fields through that single seam; this module is the
-//! sizing ground they stand on. Adaptive MESHING integration is P3; this
-//! card lands the FIELD level only.
+//! | type | size |
+//! |------|------|
+//! | [`UniformField`] | constant |
+//! | [`FieldFn`] | a closure |
+//! | [`CurvatureField`] | from the principal curvatures of a [`GeometrySource`] |
+//! | [`DistanceField`] | grows with the distance to a [`GeometrySource`] |
+//! | [`ComposedField`] | minimum or maximum of several fields |
+//! | [`GradientLimitedField`] | another field with its gradient capped |
 //!
-//! # Sources
+//! Sizes must be finite and positive. Constructors check their parameters and
+//! return a [`SizeFieldError`]; a [`FieldFn`] closure that breaks the rule panics
+//! when it is evaluated.
 //!
-//! | Type | Family | Meaning |
-//! |------|--------|---------|
-//! | [`UniformField`] | mesh-params world | the constant size a `MeshParams`-style caller already passes, wrapped as a field |
-//! | [`FieldFn`] | math sources | an analytic closure (distance-to-point expressions, radial ramps, ...) composed by the user |
-//! | [`CurvatureField`] | geometry-derived | size from the principal curvatures of a [`GeometrySource`] |
-//! | [`DistanceField`] | geometry-derived | size ramping away from the geometry of a [`GeometrySource`] |
-//! | [`ComposedField`] | composition | min/max blend of several fields (Min = refinement wins — the standard safe default for multi-source sizing) |
-//! | [`GradientLimitedField`] | post-process | a field whose gradient is capped by propagating it over a background lattice |
+//! # Curvature
 //!
-//! # The size contract
+//! `h = clamp(curvature_factor / k_max, h_min, h_max)`, `k_max = max(|k1|, |k2|)`:
+//! a circle gets `2π / curvature_factor` elements, about 6.3 with the default
+//! factor of 1. Where the source has no answer or is flat the size is `h_max`.
 //!
-//! [`SizeField::size_at`] must return a finite, positive value. The
-//! framework enforces this at the entry points it controls and refuses
-//! fields that do not:
+//! # Distance
 //!
-//! - every constructor validates its own scalar parameters (sizes, factors,
-//!   limits, bounds) and returns [`SizeFieldError`] naming the problem;
-//! - [`GradientLimitedField::new`] samples its inner field at the lattice
-//!   nodes and refuses the build, naming the offending node, when a sample
-//!   is non-finite or non-positive;
-//! - [`FieldFn`] cannot validate a closure ahead of time, so its `size_at`
-//!   is LOUD: a closure answer that is non-finite or non-positive panics,
-//!   naming the point and the value (a programming error, not data).
+//! `h_near` on the geometry, growing linearly to `h_far` at `ramp_distance`.
+//! Without geometry the size is `h_far`.
 //!
-//! # Curvature sizing semantics
+//! # Gradient limiting
 //!
-//! `CurvatureField` answers `h = clamp(curvature_factor / k_max, h_min,
-//! h_max)` with `k_max = max(|k1|, |k2|)`. Reading: on a circular arc of
-//! radius `r` (curvature `k = 1/r`) the field answers `h = curvature_factor
-//! * r`, so a full circle receives `2*pi / curvature_factor` elements. The
-//! default `curvature_factor = 1.0` therefore yields about 6.3 elements per
-//! full circle, i.e. about 1.6 per quarter circle — inside the 1-2
-//! elements-per-quarter-circle band Gmsh's curvature control lands in
-//! (Gmsh counts elements per 2*pi; its customary settings correspond to
-//! factors of roughly 0.6..1.6). Adjudication: pin the default at 1.0 and
-//! let callers scale it; `1.0` also keeps the mental model "h = radius on
-//! tight bends".
+//! [`GradientLimitedField`] samples the inner field on a uniform lattice over a
+//! box, applies `h[j] = min(h[j], h[i] + limit * dist(i, j))` over the 26
+//! neighbours of every node in alternating sweeps until nothing changes, and
+//! interpolates trilinearly. Points outside the box are clamped to it.
 //!
-//! Flat or non-answerable regions take the COARSE size: where the source
-//! answers `None` (no geometry / family not differentiable) or both
-//! curvatures are zero (a plane), the field answers `h_max`. Absence of
-//! curvature information must never shrink elements.
-//!
-//! # Distance sizing semantics
-//!
-//! `DistanceField` answers `h_near` at the geometry (distance 0), grows
-//! linearly, and reaches `h_far` exactly at `ramp_distance`, clamped
-//! beyond. Where the source answers `None` (no geometry to be near) the
-//! field answers `h_far` — nothing nearby means coarse.
-//!
-//! # Gradient limiting over a background lattice
-//!
-//! A pure `size_at` function cannot bound its own gradient globally — the
-//! standard technique is a background structure. [`GradientLimitedField`]
-//! builds a uniform lattice over a bounding box, samples the inner field at
-//! every lattice node, runs a gradient-limit propagation
-//!
-//! ```text
-//! h[j] = min(h[j], h[i] + limit * dist(i, j))
-//! ```
-//!
-//! over lattice adjacency until stable, and answers queries by trilinear
-//! interpolation on the propagated node values.
-//!
-//! ## Lattice resolution policy (adjudicated, pinned)
-//!
-//! Resolution is a POLICY, not a constructor parameter. The cell size is
-//! derived from a coarse probe sampling of the inner field and the limit:
-//!
-//! 1. probe the inner field on a fixed 8-division grid per axis (9x9x9 =
-//!    729 probes) — this both validates the inner field cheaply and yields
-//!    `h_probe_min` / `h_probe_max`;
-//! 2. cell <= `h_probe_min / MIN_SIZE_CELL_FRACTION` (the smallest target
-//!    size spans at least 2 cells, so refinement localizes);
-//! 3. cell <= ramp_width / `RAMP_CELL_DIVISIONS`, where ramp_width =
-//!    (h_probe_max - h_probe_min) / limit (a full gradient-limited ramp is
-//!    resolved by at least 8 cells);
-//! 4. cell <= min_extent / `MIN_EXTENT_DIVISIONS` (the thinnest bbox extent
-//!    spans at least 4 cells);
-//! 5. node budget: if the resulting node count exceeds [`NODE_BUDGET`]
-//!    (262 144 = 64^3), the cell is coarsened until it fits — the budget
-//!    wins over the per-feature policies, with a floor of 2 nodes per axis
-//!    so the lattice stays well-defined. Isotropic cells throughout: the
-//!    gradient limit is direction-agnostic.
-//!
-//! Probe-based estimation can miss thin refinement features (a probe grid
-//! point may not land inside a thin band of small sizes); this is a
-//! documented, budget-driven heuristic, not a guarantee.
-//!
-//! ## Propagation bound (pinned)
-//!
-//! Neighbourhood: all 26 face/edge/corner neighbours with their true
-//! Euclidean step lengths (so the enforced bound is the Euclidean gradient
-//! limit, not a Manhattan approximation). Sweeps: alternating full
-//! Gauss-Seidel sweeps (ascending, then descending lexicographic node
-//! order) relaxing every node from all 26 neighbours, repeated until a full
-//! forward+backward pass changes nothing. Because values only decrease and
-//! the no-change condition is exactly the local Bellman equation, a
-//! converged lattice carries the exact distance-transform minimum.
-//! The pass count is BOUNDED at the Manhattan diameter of the lattice,
-//! `(dims[0]-1) + (dims[1]-1) + (dims[2]-1)`: monotone-direction chains
-//! resolve in one sweep, and any remaining
-//! direction interleaving resolves within a few further passes (the bound
-//! is a build-time safety cap; the acceptance scenario converges in 2
-//! passes on its 111 513-node lattice, and its checks verify the limit
-//! empirically).
-//!
-//! ## Accuracy contract (honest)
-//!
-//! - INSIDE the bbox, answers are lattice-interpolated: the field matches
-//!   the propagated node values exactly at nodes and deviates by O(cell
-//!   size) between them. Trilinear interpolation can also locally exceed
-//!   the node-level gradient limit by the inter-cell variation (multilinear
-//!   gradients inside a cell are bounded by the corner differences per
-//!   axis, but the Euclidean ratio |dh|/|dp| can exceed `limit` by a factor
-//!   bounded by sqrt(3) in the absolute worst corner combination). On the
-//!   pinned acceptance scenario the measured worst ratio is 0.8204 — NO
-//!   overshoot, because the propagated band is piecewise linear at slope
-//!   `limit`, which trilinear reproduces exactly — and the acceptance test
-//!   pins the standing bound at 1.05 (5% interpolation tolerance).
-//! - OUTSIDE the bbox, the query point is clamped to the box, so the answer
-//!   is the border slab's interpolated value held constant along the
-//!   outward direction.
-//!
-//! ## P2 acceptance mapping (the plate with a circular hole)
-//!
-//! The ROADMAP P2 pin is exercised at the FIELD level by the `acceptance_*`
-//! tests below: a `HoleRimSource` fake (rim circle radius 1, z=0 plane,
-//! curvature answers within delta = 0.3) -> [`CurvatureField`] with the
-//! default factor -> [`GradientLimitedField`] with limit 1 over the
-//! 10x10x2 plate bbox. Pinned corpus numbers: rim size = factor * r = 1.0
-//! exactly; far plateau = h_max = 2.0 exactly; 10-90 transition width =
-//! 0.8 = 0.8 * (h_max - h_rim) / limit; monotone radial rays; gradient
-//! limit respected with measured worst ratio 0.8204. Adaptive MESHING on
-//! top of these fields is P3.
-//!
-//! ## Constructor refusals
-//!
-//! The lattice constructor refuses (returns `Err`): non-finite or
-//! non-positive `limit`; a degenerate bbox (any extent <= 0 or non-finite
-//! bound); inner-field samples at the probe points or the lattice nodes
-//! that are non-finite or non-positive, naming the offending point. An
-//! inner field whose `size_at` panics (e.g. a contract-violating
-//! [`FieldFn`]) propagates that panic instead — loud either way.
+//! The cell size comes from a coarse probe (9 samples per axis): at least two
+//! cells across the smallest size, eight across a full ramp and four across the
+//! thinnest side of the box, coarsened if the lattice would exceed
+//! `NODE_BUDGET` nodes. Features thinner than the probe spacing can be missed.
+//! Between the nodes the interpolated gradient may exceed the limit slightly.
 
 use crate::geometry_source::GeometrySource;
 use glam::DVec3;

@@ -35,7 +35,8 @@ use std::collections::{HashMap, HashSet};
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::mesh_optimize::signed_volume_tet;
-use crate::tet_complex::{TetComplex, TetId, VertexKind, dist, face_key};
+use crate::tet_complex::{TetComplex, TetId, VertexKind, face_key};
+use crate::vec3::dist;
 
 /// Parameters of the candidate mesher.
 #[derive(Clone, Debug, PartialEq)]
@@ -284,7 +285,6 @@ impl Mesher {
             m.cx.add_vertex(
                 [c[0] + s * v[0], c[1] + s * v[1], c[2] + s * v[2]],
                 VertexKind::Super,
-                u64::MAX,
             )
         };
         let t = [
@@ -303,7 +303,7 @@ impl Mesher {
             let p = b.points[i];
             let before = m.cx.verts.len();
             let out =
-                m.cx.insert(p, VertexKind::Boundary, node, Some(hint))
+                m.cx.insert(p, VertexKind::Boundary, Some(hint))
                     .map_err(|e| format!("boundary vertex {} could not be inserted: {e:?}", i))?;
             while m.node_ids.len() < m.cx.verts.len() {
                 let idx = m.node_ids.len();

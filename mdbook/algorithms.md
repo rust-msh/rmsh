@@ -8,8 +8,8 @@
 |---|---|---|---|
 | `triangulate2d` | — | polygon (with holes) and point-set triangulation | usable |
 | `frontal_delaunay_2d` | 6 Frontal-Delaunay | advancing front + Delaunay insertion | usable; used by the benchmark |
-| `mesh_adapt_2d` | 1 MeshAdapt | local edge split/collapse/swap | main entry usable; `split_edge` / `collapse_edge` helpers are still `todo!()` |
-| `bamg_2d` | 7 BAMG | anisotropic metrics and size fields | metric framework usable; `Metric2::intersect` is still `todo!()` |
+| `mesh_adapt_2d` | 1 MeshAdapt | local edge split/collapse/swap | usable |
+| `bamg_2d` | 7 BAMG | anisotropic metrics | usable |
 | `cdt_2d` | — | constrained Delaunay triangulation | internal infrastructure |
 | `mesh_quality_2d` | — | relocation + swap quality optimization | internal infrastructure |
 | `quad_paving_2d` | 9/11 Quad | quad paving | usable |
@@ -28,8 +28,8 @@ The public 2D entries are the `Mesher2D` implementations:
 |---|---|---|---|
 | `tetrahedralize3d` | — | centroid-star tetrahedralization of a closed surface | fallback, stable |
 | `delaunay_3d` | 1 Delaunay | radius-edge refinement + quality gate | product path, benchmark |
-| `frontal_3d` | 4 Frontal | advancing-front tetrahedralization | product path, benchmark |
-| `hxt_3d` | 10 HXT | Hilbert ordering + parallel tetrahedralization | product path, benchmark |
+| `frontal_3d` | 4 Frontal | worst-first Delaunay refinement | product path, benchmark |
+| `hxt_3d` | 10 HXT | Delaunay refinement + parallel quality optimization | product path, benchmark |
 | `delaunay_refine` | TetGen-style | constrained Delaunay candidate (boundary bisection, Bowyer–Watson edge insertion, repair queue, Lawson flips, smoothing) | internal to the product path |
 | `mmg_remesh` | 7 MMG3D | remeshing | usable; the benchmark's `mmg` row is the external mmg3d, not this module |
 | `multi_material` / `multi_material_v2` | — | conforming multi-material carving | usable |
@@ -41,7 +41,6 @@ The public 2D entries are the `Mesher2D` implementations:
 `Delaunay3D` defaults:
 
 - `max_radius_edge_ratio = 2.0`
-- `min_dihedral_angle_deg = 5.0`
 - `quality_gate = false`
 
 The benchmark and real product path use `Delaunay3D::with_quality_gate()`. When enabled:
@@ -76,9 +75,5 @@ Size fields are the sizing source for future adaptive meshing; the benchmark cur
 
 ## Known incompleteness
 
-- `frontal_3d.rs` has three `todo!()` sites in the internal `Front3D` helper (`from_surface`, `pop_worst`, `update`); `Frontal3D`'s `Mesher3D` path does not go through them.
-- `bamg_2d.rs`: `Metric2::intersect` is unimplemented.
-- `mesh_adapt_2d.rs`: `split_edge` / `collapse_edge` are unimplemented.
+- `LaplacianSmooth` implements the uniform weighting only; the cotangent and Taubin variants return `NotImplemented`.
 - HXT raw produces a zero-volume tetrahedron on `sphere_cube` at h=0.2 (see [Known limitations](limitations.md)).
-
-These `todo!()` sites are skeletons outside the callable paths and do not affect the current benchmark's product path; they must not be treated as finished features.

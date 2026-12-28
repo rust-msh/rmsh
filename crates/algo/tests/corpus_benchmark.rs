@@ -1,43 +1,9 @@
-// P6: the public benchmark harness over the golden corpus families.
+// Times the corpus families (best of three runs):
 //
-// NOT part of the default suite (`#[ignore]`): run it explicitly with
+//     cargo test --release -p rmsh-algo --test corpus_benchmark -- --ignored --nocapture
 //
-//     CARGO_TARGET_DIR=D:/tmp/rmsh-target cargo test -p rmsh-algo \
-//         --test corpus_benchmark -- --ignored --nocapture
-//
-// What is reproducible: the scenario families, the meshers, the
-// deterministic outputs (element counts and quality statistics — pinned
-// by tests/corpus.rs). What is machine-relative: TIME. Each family runs
-// 3 repetitions and reports the BEST wall-clock time (min-of-3 damps
-// scheduler noise); the table is the artifact to publish alongside a
-// machine spec. A regression in element counts or quality between runs
-// of this harness on the same build is a mesher bug, not a benchmark
-// variance.
-//
-// Comparisons: the P3a Gmsh x1.15 acceptance lines (uniform/graded p95
-// radius-edge against a local Gmsh 4.14 CLI) live in the mesher's own
-// test module and run through the Gmsh-comparison tests there; this
-// harness reports rmsh-only numbers.
-//
-// # Archived runs
-//
-// 2026-10-14, release profile, 13th Gen Intel Core i7-13700 (24 logical
-// cores), Windows 10.0.26200, min-of-3 — the publishable artifact:
-//
-// | family | elements | best time |
-// |---|---|---|
-// | plate_with_hole_uniform (h=0.5) | 1155 | 62.4 ms |
-// | plate_with_hole_graded (rim field) | 95 | 2.70 ms |
-// | l_shape_concave (h=0.4) | 44 | 624 µs |
-// | cube_delaunay3d (h=0.4) | 76 | 5.35 ms |
-// | cube_frontal3d (h=0.4) | 76 | 5.24 ms |
-// | cube_hxt3d (h=0.4) | 73 | 83.5 ms |
-// | sharp_front_adaptive (2 steps) | 2573 | 1.75 s |
-//
-// Same day, debug profile (the numbers the perf cards quote): uniform
-// 160 ms, graded 7.2 ms, l_shape 1.9 ms, cubes 20.3/20.6/295 ms,
-// sharp_front_adaptive 9.17 s (12.29 s before the AdaptiveSizeField
-// grid index, same session — the Fix-C A/B).
+// Counts and qualities are checked by `tests/corpus.rs`; for other tools see
+// `cargo xtask bench`.
 
 use rmsh_algo::{
     AdaptiveConfig, AdaptiveLoop2D, CurvatureField, Delaunay3D, Frontal3D, FrontalDelaunay2D,

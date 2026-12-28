@@ -33,16 +33,17 @@
 //! meshGFaceOptimize approach; reimplemented, not translated).
 
 use crate::cdt_2d::TriMesh2d;
+use crate::vec2::orient;
 
 /// Minimum interior angle of a triangle in degrees.
-fn min_angle_deg(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+pub(crate) fn min_angle_deg(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
     angle_deg(a, b, c)
         .min(angle_deg(b, c, a))
         .min(angle_deg(c, a, b))
 }
 
 /// Angle at vertex `p` between the directions to `q` and `r` (radians).
-fn angle_rad(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> f64 {
+pub(crate) fn angle_rad(p: [f64; 2], q: [f64; 2], r: [f64; 2]) -> f64 {
     let u = [q[0] - p[0], q[1] - p[1]];
     let v = [r[0] - p[0], r[1] - p[1]];
     let lu = (u[0] * u[0] + u[1] * u[1]).sqrt();
@@ -77,11 +78,6 @@ pub(crate) fn gamma_shape_measure(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 
         return 0.0;
     }
     2.0 * (2.0 * sina * sinb * sinc / (sina + sinb + sinc))
-}
-
-/// Twice the signed area (positive = CCW).
-fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
 /// One Gmsh `laplaceSmoothing` pass over the live mesh: relocate every free
@@ -245,11 +241,11 @@ pub(crate) fn gamma_swap_pass(mesh: &mut TriMesh2d) -> usize {
             };
             let qa = gamma(mesh.tri[t0]).min(gamma(mesh.tri[t1]));
             let mut n0 = [u, w, x];
-            if mesh_orient(mesh.pts[n0[0]], mesh.pts[n0[1]], mesh.pts[n0[2]]) < 0.0 {
+            if orient(mesh.pts[n0[0]], mesh.pts[n0[1]], mesh.pts[n0[2]]) < 0.0 {
                 n0 = [u, x, w];
             }
             let mut n1 = [w, v, x];
-            if mesh_orient(mesh.pts[n1[0]], mesh.pts[n1[1]], mesh.pts[n1[2]]) < 0.0 {
+            if orient(mesh.pts[n1[0]], mesh.pts[n1[1]], mesh.pts[n1[2]]) < 0.0 {
                 n1 = [w, x, v];
             }
             let qb = gamma(n0).min(gamma(n1));
@@ -273,11 +269,6 @@ fn mesh_is_quad_convex(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bo
     (o(a, b, c) > 0.0 && o(b, c, d) > 0.0 && o(c, d, a) > 0.0 && o(d, a, b) > 0.0)
         || (o(a, b, c) < 0.0 && o(b, c, d) < 0.0 && o(c, d, a) < 0.0 && o(d, a, b) < 0.0)
 }
-
-fn mesh_orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

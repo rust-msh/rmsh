@@ -1,86 +1,18 @@
-//! Triangle-to-quadrilateral recombination (P3b — the Blossom-style pairing
-//! card).
+//! Recombination of triangles into quads.
 //!
-//! Given a triangle-only 2-D [`Mesh`], produce a **quad-dominant** mesh by
-//! pairing adjacent triangles (triangle pairs sharing an edge) into `Quad4`
-//! elements wherever the resulting quad is well shaped, and leaving every
-//! unpaired triangle in place as a `Triangle3`.
+//! Adjacent triangles are paired into `Quad4` elements where the quad is convex;
+//! its score is the smallest interior angle over 90°. The pairs come from a
+//! greedy matching by decreasing score, extended along augmenting paths. That is
+//! Edmonds' algorithm without blossoms, so near odd cycles a pair can be missed.
 //!
-//! # Pair-quality metric (documented choice)
+//! Nodes are kept as they are, unpaired triangles are copied, and elements are
+//! renumbered from 1. A quad keeps the physical tag its two triangles share. The
+//! input must contain nothing but triangles.
 //!
-//! A candidate pair is scored by the **minimum interior angle of the
-//! recombined quad, normalized by 90 degrees**:
+//! # Reference
 //!
-//! ```text
-//! score(quad) = min(a1, a2, a3, a4) / 90deg   ∈ [0, 1]
-//! ```
-//!
-//! Reasoning:
-//!
-//! * The minimum (worst) interior angle is the standard worst-case shape
-//!   measure for quadrilaterals: a perfect square scores 1.0 and every
-//!   degeneration drives the score toward 0 (a zero-area quad has a 0-degree
-//!   "angle" on its collapsed diagonal; a bowtie configuration is rejected
-//!   outright by the convexity gate below).
-//! * Remacle et al., "Blossom-Quad: a non-obtuse quadrant meshing algorithm"
-//!   (*IJNME* 89, 2012) gate triangle merges on the recombined quad's shape
-//!   quality for the same reason — bad pairs must never be forced into the
-//!   matching just to raise the pairing count.
-//! * Non-convex or self-intersecting unions (the two triangle apexes on the
-//!   same side of the shared edge) are rejected before scoring: the perimeter
-//!   walk must have a consistent turn sign at all four corners with no
-//!   collinear corner.
-//!
-//! # Matching algorithm (adjudicated for v1)
-//!
-//! Pair selection is a **maximum matching on the triangle-adjacency graph
-//! weighted by the quality score** — the "Blossom-style" formulation of the
-//! card. The general weighted blossom algorithm (Edmonds with dual
-//! adjustments, cf. Kolmogorov's 2009 Blossom V) is deliberately deferred:
-//! v1 uses
-//!
-//! 1. **greedy by decreasing score** (deterministic tie-break by shared-edge
-//!    key then triangle indices), followed by
-//! 2. an **alternating-path repair pass**: repeatedly search from every
-//!    unmatched triangle for an augmenting path (non-matching edge, matching
-//!    edge, non-matching edge, ...) and flip it. Every flipped path is a
-//!    genuine alternating path, so the matching stays valid and strictly
-//!    grows; the loop terminates because each flip adds exactly one pair.
-//!
-//! This is the core of Edmonds' algorithm *without odd-cycle (blossom)
-//! contraction*: near odd cycles the naive search may miss an augmenting
-//! path that a full blossom implementation would find. On mesh adjacency
-//! graphs (which are locally path/cycle-like around interior vertices) the
-//! repair pass closes essentially all of that gap. The pinned tests
-//! demonstrate the repair is load-bearing: on the engineered 4-triangle fan
-//! (`fan_with_perfect_matching_reaches_100_percent`) greedy alone pairs only
-//! 50% of the triangles while greedy + repair reaches 100%.
-//!
-//! **Upgrade path:** replace `select_matching` with a maximum-*weight*
-//! matching (Edmonds blossom with dual variables, O(V^3); reference
-//! implementation Kolmogorov, "Blossom V: a new implementation of a minimum
-//! cost perfect matching algorithm"). The candidate-generation and scoring
-//! layers below are unchanged by that swap.
-//!
-//! # Output policy
-//!
-//! * Connectivity-only transform: **all nodes are kept with unchanged
-//!   positions**; the input mesh is never mutated.
-//! * A recombined `Quad4` lists its nodes in **perimeter order**: for
-//!   triangles `ABC` and `DCB` sharing edge `BC` the quad is `A-B-D-C` (the
-//!   walk starts at the first triangle's apex, crosses the shared edge, hops
-//!   to the second triangle's apex, and returns along the other shared-edge
-//!   endpoint — the walk direction follows the first triangle's winding).
-//! * Unpaired triangles are emitted verbatim (same node ids, same order).
-//! * Element ids are renumbered `1..`; a quad inherits the source triangles'
-//!   physical tag only when both agree, otherwise `None`.
-//!
-//! # Robustness
-//!
-//! * Non-triangle input elements are refused with an error naming the
-//!   offending element type.
-//! * An empty mesh recombines to an empty mesh.
-//! * Zero-area / collinear / non-convex pairs never merge (quality gate).
+//! J.-F. Remacle et al., "Blossom-Quad: a non-uniform quadrilateral mesh
+//! generator", *Int. J. Numer. Methods Eng.* 89, 2012.
 
 use std::collections::{HashMap, VecDeque};
 

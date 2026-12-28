@@ -29,6 +29,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::triangulate2d::triangulate_points;
+use crate::vec2::{dist, orient};
 
 /// A triangle-based 2-D mesh with neighbour links and constraint edges.
 ///
@@ -63,11 +64,6 @@ pub(crate) fn edge_key(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b))
 }
 
-/// Twice the signed area of `(a, b, c)` (positive = CCW).
-fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
 /// Whether the circumcircle of `(a, b, c)` contains `p` (orientation-safe).
 fn in_circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
     let ax = a[0] - p[0];
@@ -82,11 +78,6 @@ fn in_circumcircle(a: [f64; 2], b: [f64; 2], c: [f64; 2], p: [f64; 2]) -> bool {
     let det = ax * (by * c2 - cy * b2) - ay * (bx * c2 - cx * b2) + a2 * (bx * cy - by * cx);
     let ori = orient(a, b, c);
     det * ori > 0.0
-}
-
-/// Euclidean distance between two points.
-fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
 
 /// Proper crossing test between open segments `(p, q)` and `(a, b)`:
@@ -566,7 +557,6 @@ impl TriMesh2d {
     /// `boundary_pt` marks vertices classified on the domain boundary: the
     /// too-close edge-distance check of Gmsh's `insertVertexB` applies only
     /// to shell edges whose BOTH endpoints are boundary vertices.
-    /// `ll` is the local size scale for the rejection thresholds.
     /// Returns `true` when the insertion was accepted.
     pub(crate) fn insert(
         &mut self,
@@ -600,212 +590,50 @@ impl TriMesh2d {
         } else {
             bnew
         };
-        // 1. Cavity (Gmsh recurFindCavity): the located host triangle enters
-        //    the cavity UNCONDITIONALLY (a point inside an obtuse triangle
-        //    can lie outside its circumcircle), and growth crosses every
-        //    live neighbour whose circumcircle contains p; constraint edges
-        //    block growth (recurFindCavityAniso internalEdges).
-        let mut in_cavity: HashSet<usize> = std::collections::HashSet::new();
-        in_cavity.insert(host);
+        // The cavity: the host, even when `p` is outside its circumcircle (an
+        // obtuse triangle), and the triangles around it whose circumcircle
+        // contains `p`. Constraint edges bound it.
+        let mut in_cavity = HashSet::from([host]);
         let mut stack = vec![host];
         while let Some(t) = stack.pop() {
             for k in 0..3 {
-                if self
-                    .constraint
-                    .contains(&edge_key(self.tri[t][k], self.tri[t][(k + 1) % 3]))
-                {
+                let Some(n) = self.open_neighbour(t, k) else {
                     continue;
-                }
-                let n = self.neigh[t][k];
-                if n < 0 || self.dead[n as usize] || in_cavity.contains(&(n as usize)) {
-                    continue;
-                }
-                let nt = n as usize;
-                let [a, b, c] = self.tri[nt];
-                if in_circumcircle(self.pts[a], self.pts[b], self.pts[c], self.pts[p]) {
-                    in_cavity.insert(nt);
-                    stack.push(nt);
+                };
+                let [a, b, c] = self.tri[n].map(|v| self.pts[v]);
+                if !in_cavity.contains(&n) && in_circumcircle(a, b, c, pp) {
+                    in_cavity.insert(n);
+                    stack.push(n);
                 }
             }
         }
-        if in_cavity.is_empty() {
-            return false;
-        }
-        // 2-4. Shell, cycle order, and the star-shapeness test — with the
-        //      classic cavity shrink: a cavity whose fan does not close
-        //      (broken cycle, Euler mismatch, or area not conserved) loses
-        //      its farthest triangle and the shell is rebuilt, until the fan
-        //      closes or only the host remains (the host's own fan always
-        //      conserves area, so the insertion terminates). Gmsh rejects
-        //      such cavities outright (insertVertexB -2/-3); the shrink is
-        //      the standard Bowyer-Watson remedy for non-star-shaped cavities
-        //      and replaces that rejection because fp-level cavity differences
-        //      left unrefined triangles near domain corners.
-        let sz = |arr: &Vec<f64>, v: usize| {
-            let sv = arr[v];
-            if sv.is_finite() && sv > 0.0 {
-                sv
-            } else {
-                f64::INFINITY
-            }
-        };
-        let pp = self.pts[p];
-        let mut live_cavity: Vec<usize> = in_cavity.iter().copied().collect();
+        let mut live_cavity: Vec<usize> = in_cavity.into_iter().collect();
         live_cavity.sort_unstable();
+        // Rounding can leave a cavity that is not star-shaped around `p`. Gmsh
+        // rejects the point then, which leaves coarse triangles at corners of
+        // the domain; dropping the farthest triangle until the fan closes
+        // keeps it. The host alone always works.
         let ordered: Vec<(usize, usize)> = loop {
-            let cavity_set: HashSet<usize> = live_cavity.iter().copied().collect();
-            let mut shell: Vec<(usize, usize)> = Vec::new();
-            for &t in &live_cavity {
-                for k in 0..3 {
-                    let (u, v) = (self.tri[t][k], self.tri[t][(k + 1) % 3]);
-                    if self.constraint.contains(&edge_key(u, v)) {
-                        shell.push((u, v));
-                        continue;
-                    }
-                    let n = self.neigh[t][k];
-                    if n < 0 || self.dead[n as usize] || !cavity_set.contains(&(n as usize)) {
-                        shell.push((u, v));
-                    }
-                }
-            }
-            // Euler sanity (insertVertexB: shell.size() != cavity.size()+2)
-            let mut candidate = None;
-            if shell.len() == live_cavity.len() + 2 {
-                shell.sort_unstable();
-                // head-to-tail cycle from the smallest edge
-                let mut by_tail: HashMap<usize, Vec<usize>> = HashMap::new();
-                for (i, &(u, _v)) in shell.iter().enumerate() {
-                    by_tail.entry(u).or_default().push(i);
-                }
-                let mut cur = shell[0];
-                let mut ord = vec![cur];
-                let mut closed = true;
-                for _ in 1..shell.len() {
-                    match by_tail.get(&cur.1).and_then(|v| v.first()) {
-                        Some(&j) => {
-                            cur = shell[j];
-                            ord.push(cur);
-                        }
-                        None => {
-                            closed = false;
-                            break;
-                        }
-                    }
-                }
-                if closed {
-                    // area conservation + too-close rejections (the too-close
-                    // gate is lifted by `force`, Gmsh insertVertexB's forced
-                    // insertion used by edge-recovery refinement)
-                    let old_volume: f64 =
-                        live_cavity.iter().map(|&t| self.area2(t).abs() * 0.5).sum();
-                    let mut new_volume = 0.0f64;
-                    let mut too_close = false;
-                    for &(u, v) in &ord {
-                        let (pu, pv) = (self.pts[u], self.pts[v]);
-                        let a = 0.5 * orient(pu, pv, pp).abs();
-                        if !force && a < 1e-25 {
-                            too_close = true;
-                        }
-                        new_volume += a;
-                        let ll = ((sz(&self.vsize, u) + sz(&self.vsize, v) + vnew) / 3.0)
-                            .min((sz(&self.bgm, u) + sz(&self.bgm, v) + bnew) / 3.0);
-                        let ll = if ll.is_finite() { ll } else { f64::INFINITY };
-                        let d1 = dist(pp, pu);
-                        let d2 = dist(pp, pv);
-                        let d3 = dist(pu, pv);
-                        let cosv = if d1 > 0.0 && d2 > 0.0 {
-                            (d1 * d1 + d2 * d2 - d3 * d3) / (2.0 * d1 * d2)
-                        } else {
-                            -1.0
-                        };
-                        if !force && (d1 < 0.5 * ll || d2 < 0.5 * ll || cosv < -0.9999) {
-                            too_close = true;
-                        }
-                        if !force && boundary_pt.contains(&u) && boundary_pt.contains(&v) {
-                            let d4 = point_segment_distance(pp, pu, pv);
-                            if d4 < 0.4 * ll {
-                                too_close = true;
-                            }
-                        }
-                    }
-                    if !too_close && (old_volume - new_volume).abs() <= 1e-12 * old_volume {
-                        candidate = Some(ord);
-                    }
-                }
-            }
-            if let Some(ord) = candidate {
-                break ord;
-            }
-            // too-close rejections do not heal by shrinking (the offending
-            // edge stays near p): reject outright — unless `force` lifts the
-            // gate
-            let mut too_close_any = false;
+            let shell = self.cavity_shell(&live_cavity);
+            if !force
+                && shell
+                    .iter()
+                    .any(|&edge| self.is_too_close(pp, edge, vnew, bnew, boundary_pt))
             {
-                // recompute the too-close flag for the current shell
-                let cavity_set: HashSet<usize> = live_cavity.iter().copied().collect();
-                let mut shell: Vec<(usize, usize)> = Vec::new();
-                for &t in &live_cavity {
-                    for k in 0..3 {
-                        let (u, v) = (self.tri[t][k], self.tri[t][(k + 1) % 3]);
-                        if self.constraint.contains(&edge_key(u, v)) {
-                            shell.push((u, v));
-                            continue;
-                        }
-                        let n = self.neigh[t][k];
-                        if n < 0 || self.dead[n as usize] || !cavity_set.contains(&(n as usize)) {
-                            shell.push((u, v));
-                        }
-                    }
-                }
-                for &(u, v) in &shell {
-                    if force {
-                        break;
-                    }
-                    let (pu, pv) = (self.pts[u], self.pts[v]);
-                    let ll = ((sz(&self.vsize, u) + sz(&self.vsize, v) + vnew) / 3.0)
-                        .min((sz(&self.bgm, u) + sz(&self.bgm, v) + bnew) / 3.0);
-                    let ll = if ll.is_finite() { ll } else { f64::INFINITY };
-                    let d1 = dist(pp, pu);
-                    let d2 = dist(pp, pv);
-                    let d3 = dist(pu, pv);
-                    let cosv = if d1 > 0.0 && d2 > 0.0 {
-                        (d1 * d1 + d2 * d2 - d3 * d3) / (2.0 * d1 * d2)
-                    } else {
-                        -1.0
-                    };
-                    if d1 < 0.5 * ll || d2 < 0.5 * ll || cosv < -0.9999 {
-                        too_close_any = true;
-                    }
-                    if boundary_pt.contains(&u)
-                        && boundary_pt.contains(&v)
-                        && point_segment_distance(pp, pu, pv) < 0.4 * ll
-                    {
-                        too_close_any = true;
-                    }
-                }
-            }
-            if too_close_any && !force {
                 return false;
             }
-            if live_cavity.is_empty() {
+            if let Some(fan) = self.closed_fan(pp, &live_cavity, shell, force) {
+                break fan;
+            }
+            if live_cavity.len() == 1 {
                 return false;
             }
-            // shrink: drop the cavity triangle whose centroid is farthest
-            // from the insertion point
             let mut far = live_cavity[0];
             let mut far_d = -1.0f64;
             for &t in &live_cavity {
-                let c = [
-                    (self.pts[self.tri[t][0]][0]
-                        + self.pts[self.tri[t][1]][0]
-                        + self.pts[self.tri[t][2]][0])
-                        / 3.0,
-                    (self.pts[self.tri[t][0]][1]
-                        + self.pts[self.tri[t][1]][1]
-                        + self.pts[self.tri[t][2]][1])
-                        / 3.0,
-                ];
-                let d = (c[0] - pp[0]).powi(2) + (c[1] - pp[1]).powi(2);
+                let [a, b, c] = self.tri[t].map(|v| self.pts[v]);
+                let center = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+                let d = (center[0] - pp[0]).powi(2) + (center[1] - pp[1]).powi(2);
                 if d > far_d {
                     far_d = d;
                     far = t;
@@ -813,9 +641,8 @@ impl TriMesh2d {
             }
             live_cavity.retain(|&t| t != far);
         };
-        // 5. Commit: delete the (possibly shrunken) cavity, add the fan
-        //    (u_i, v_i, p) in cycle order; edge 0 = shell edge, edge 1 =
-        //    (v, p), edge 2 = (p, u).
+        // Commit: the fan triangle `(u, v, p)` has the shell edge as edge 0,
+        // `(v, p)` as edge 1 and `(p, u)` as edge 2.
         if self.vsize.len() <= p {
             let grow = p + 1 - self.vsize.len();
             self.vsize.extend(std::iter::repeat_n(f64::NAN, grow));
@@ -867,10 +694,101 @@ impl TriMesh2d {
                 }
             }
         }
-        // 6. vSizes stay frozen (no setLcs during insertion — Gmsh keeps the
-        //    initial 1D discretization sizes and interpolates for new
-        //    vertices); the new vertex's sizes were recorded at commit.
         true
+    }
+
+    /// The live triangle across edge `k` of `t`, unless the edge is a
+    /// constraint.
+    fn open_neighbour(&self, t: usize, k: usize) -> Option<usize> {
+        let edge = edge_key(self.tri[t][k], self.tri[t][(k + 1) % 3]);
+        let n = usize::try_from(self.neigh[t][k]).ok()?;
+        (!self.dead[n] && !self.constraint.contains(&edge)).then_some(n)
+    }
+
+    /// The boundary edges of `cavity` (ascending), each as its triangle runs.
+    fn cavity_shell(&self, cavity: &[usize]) -> Vec<(usize, usize)> {
+        let mut shell = Vec::new();
+        for &t in cavity {
+            for k in 0..3 {
+                let inner = self
+                    .open_neighbour(t, k)
+                    .is_some_and(|n| cavity.binary_search(&n).is_ok());
+                if !inner {
+                    shell.push((self.tri[t][k], self.tri[t][(k + 1) % 3]));
+                }
+            }
+        }
+        shell
+    }
+
+    /// Whether `p` (with sizes `vnew` and `bnew`) is too close to the shell
+    /// edge `(u, v)` for the local size, as in Gmsh's `insertVertexB`.
+    fn is_too_close(
+        &self,
+        p: [f64; 2],
+        (u, v): (usize, usize),
+        vnew: f64,
+        bnew: f64,
+        boundary_pt: &HashSet<usize>,
+    ) -> bool {
+        let mean = |sizes: &[f64], new: f64| {
+            let size = |x: usize| {
+                Some(sizes[x])
+                    .filter(|s| s.is_finite() && *s > 0.0)
+                    .unwrap_or(f64::INFINITY)
+            };
+            (size(u) + size(v) + new) / 3.0
+        };
+        let local = mean(&self.vsize, vnew).min(mean(&self.bgm, bnew));
+        let (pu, pv) = (self.pts[u], self.pts[v]);
+        let (du, dv, len) = (dist(p, pu), dist(p, pv), dist(pu, pv));
+        let cos = if du > 0.0 && dv > 0.0 {
+            (du * du + dv * dv - len * len) / (2.0 * du * dv)
+        } else {
+            -1.0
+        };
+        du < 0.5 * local
+            || dv < 0.5 * local
+            || cos < -0.9999
+            || (boundary_pt.contains(&u)
+                && boundary_pt.contains(&v)
+                && point_segment_distance(p, pu, pv) < 0.4 * local)
+    }
+
+    /// The `shell` edges of `cavity` in cycle order when they form one loop
+    /// around `p` whose fan covers the area of the cavity. Unless `force`, no
+    /// fan triangle may be flat.
+    fn closed_fan(
+        &self,
+        p: [f64; 2],
+        cavity: &[usize],
+        mut shell: Vec<(usize, usize)>,
+        force: bool,
+    ) -> Option<Vec<(usize, usize)>> {
+        if shell.len() != cavity.len() + 2 {
+            return None;
+        }
+        shell.sort_unstable();
+        let mut fan = vec![shell[0]];
+        while fan.len() < shell.len() {
+            // the first edge that starts where the last one ends
+            let end = fan[fan.len() - 1].1;
+            let next = shell[shell.partition_point(|&(u, _)| u < end)..].first()?;
+            if next.0 != end {
+                return None;
+            }
+            fan.push(*next);
+        }
+        let old_area: f64 = cavity.iter().map(|&t| self.area2(t).abs() * 0.5).sum();
+        let mut new_area = 0.0;
+        for &(u, v) in &fan {
+            let area = 0.5 * orient(self.pts[u], self.pts[v], p).abs();
+            if !force && area < 1e-25 {
+                return None;
+            }
+            new_area += area;
+        }
+        ((old_area - new_area).abs() <= 1e-12 * old_area).then_some(fan)
     }
 
     /// Gmsh `setLcs`: keep the shortest-incident-edge value per vertex

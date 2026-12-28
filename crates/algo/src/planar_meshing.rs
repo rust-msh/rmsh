@@ -4,6 +4,7 @@ use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::traits::{Domain2D, MeshAlgoError};
 use crate::triangulate2d::{Polygon2D, triangulate_points};
+use crate::vec2::dist;
 
 pub(crate) fn validate_domain(domain: &Domain2D, mesh_size: f64) -> Result<(), MeshAlgoError> {
     if !mesh_size.is_finite() || mesh_size <= 0.0 {
@@ -52,7 +53,7 @@ pub(crate) fn sample_domain_points(
         for i in 0..boundary.len() {
             let a = boundary[i];
             let b = boundary[(i + 1) % boundary.len()];
-            let len = distance(a, b);
+            let len = dist(a, b);
             let nseg = ((len / spacing_x.min(spacing_y)).ceil() as usize).max(1);
             for k in 0..nseg {
                 let t = k as f64 / nseg as f64;
@@ -196,12 +197,6 @@ pub(crate) fn structured_quad_mesh_rectangle(min: [f64; 2], max: [f64; 2], mesh_
     }
 
     mesh
-}
-
-fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    (dx * dx + dy * dy).sqrt()
 }
 
 fn deduplicate(pts: Vec<[f64; 2]>, min_dist_sq: f64) -> Vec<[f64; 2]> {

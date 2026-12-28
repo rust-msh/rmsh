@@ -1,81 +1,35 @@
-//! Curved high-order element geometry (P5).
+//! Curved elements of order 2 and 3: Gmsh node layouts, isoparametric maps and
+//! validity.
 //!
-//! Scope: the Gmsh MSH node-ordering reference layouts for the order 2-3
-//! semantic element types, the isoparametric (nodal interpolation) maps
-//! built on them, a validity check (`.valid`: the signed Jacobian measure
-//! sampled over the reference nodes and a deterministic interior refinement
-//! grid must stay positive), and the evaluation primitive the geometric
-//! error contract is pinned with (sample the map, compare against the true
-//! geometry — acceptance: error <= tolerance).
+//! # Layouts
 //!
-//! # Reference layout provenance (discipline: empirical pins, not docs)
+//! The reference position of every node was recovered from meshes written by
+//! Gmsh 4.14, and the tests require the maps to reproduce those meshes.
 //!
-//! Every layout below was recovered from meshes written by the real Gmsh
-//! 4.14 on this machine (probe artifacts and scripts in `D:/tmp/rmsh-p5`,
-//! 2026-10-13): single-element transfinite/extruded meshes for the tensor
-//! families, first-element affine recovery for tets from a regular cube
-//! mesh, plane-classification for pyramids. The recovery inverts the
-//! corner frame of each element, so a layout entry is Gmsh's exact
-//! reference position for that connectivity slot. The `probe_fixtures`
-//! test embeds the verbatim probe coordinates and requires the map to
-//! reproduce them — a swapped pair of slots cannot pass it.
+//! # Validity
 //!
-//! Layout digest (beyond the textbook families):
-//! - Hex edge-node order groups by SOURCE vertex ascending:
-//!   (0,1),(0,3),(0,4),(1,2),(1,5),(2,3),(2,6),(3,7),(4,5),(4,7),(5,6),(6,7);
-//!   Hex27 face centers: bottom, front(y=0), left(x=0), right(x=1),
-//!   back(y=1), top, then the body center.
-//! - Tet edge-node order: (0,1),(1,2),(0,2),(0,3),(2,3),(1,3); Tet20 face
-//!   interiors: (0,1,2),(0,1,3),(0,2,3),(1,2,3); the order-3 tet has no
-//!   body node (the P3 barycentric lattice has none).
-//! - Prism edge nodes group by source vertex within the bottom triangle,
-//!   then vertical edges, then the top triangle's edges.
+//! [`CurvedElement::is_valid`] samples the signed Jacobian measure (tangent for
+//! lines, area for surfaces, determinant for volumes) at the reference nodes and on
+//! an interior grid. For volumes it is taken relative to the orientation of the
+//! corner frame, since Gmsh also writes elements that are inverted as a whole. An
+//! element is valid when every sample is positive.
 //!
-//! # Validity semantics (`.valid`)
+//! # Pyramids
 //!
-//! The sampled Jacobian measure is SIGNED per dimension (tangent chord
-//! projection for lines, corner-normal-projected area for surfaces,
-//! determinant for volumes) and, for volumes, measured RELATIVE to the
-//! sign of the element's own corner frame: real meshes contain
-//! whole-element inverted orientations (real Gmsh 4.14 box meshes carry
-//! type-11 tets whose canonical-reference determinant is negative), and
-//! the curved-mapping question is FOLDING, not global orientation. A
-//! folded map flips the measure's sign at some sample or drives it
-//! through zero; both fail `is_valid`.
+//! `Pyramid13`, `Pyramid14` and `Pyramid30` use the rational basis on collapsed
+//! coordinates `(2u-1, 2v-1, h)`, with one monomial per node and the coefficients
+//! from the Vandermonde system of the layout.
 //!
-//! # Pyramids (the collapsed / truncated pyramidal family)
+//! # Reference
 //!
-//! The three pyramid types (Pyramid13/14/30) carry the collapsed nodal
-//! basis: the monomial exponents derive from each pinned slot through the
-//! collapsed-lattice map `(I, J, K) = (p(u - h/2), p(v - h/2), p(1-h))`,
-//! evaluated at the collapsed coordinates `(2u-1, 2v-1, h)`, and the nodal
-//! coefficients solve the Vandermonde system on the pinned layout (the
-//! same numerical construction as the serendipity families). This is the
-//! interpolation space Gmsh pairs with its pyramidal reference points —
-//! `pointsGenerators.cpp gmshGenerateMonomialsPyramid` generates the same
-//! exponent set topologically (corner / edge / face / interior
-//! interpolation of the corner multi-indices `(0,0,p) (p,0,p) (p,p,p)
-//! (0,p,p) (0,0,0)` in the collapsed coordinates; algorithm-level
-//! reference, re-authored — Gmsh GPL, M. Bergot 2001 for the underlying
-//! truncated pyramidal family). Pyramid13 = the order-2 set without the
-//! base-interior exponent, Pyramid14/30 = the complete order-2/3 sets.
-//! The slot orders were probe-pinned against real Gmsh 4.14 meshes
-//! (artifacts in `D:/tmp/rmsh-p5`; the Pyramid13 probe is the
-//! 2026-10-14 `pyr13b` re-probe — the archived `pyramid13.geo` carried
-//! `Recombine3DAll = 1` and produced pure hexes; the base-interior order
-//! of the 30 is the probe's +v-first walk, correcting the earlier
-//! "Quad16 row-major" shorthand).
-//! - Pyramid13/14: 4 base corners, apex, edge nodes grouped by source
-//!   vertex [(0,1),(0,3),(0,4),(1,2),(1,4),(2,3),(2,4),(3,4)], then the
-//!   base-centroid node (complete variant only).
-//! - Pyramid30: the same 5 + 16 edge nodes (two per edge, ascending from
-//!   the source vertex), 4 side-face interiors in face order
-//!   [(0,1,4),(3,0,4),(1,2,4),(2,3,4)], 4 base interiors (the probe's
-//!   +v-first walk), 1 volume interior (the section center at h = 1/3).
+//! M. Bergot, G. Cohen, M. Duruflé, "Higher-order finite elements for hybrid
+//! meshes using new nodal pyramidal elements", *J. Sci. Comput.* 42, 2010.
 
 use std::sync::OnceLock;
 
 use rmsh_model::ElementType;
+
+use crate::vec3::{cross, dot, norm, sub};
 mod bergot;
 mod layouts;
 use bergot::BergotBasis;
@@ -747,7 +701,7 @@ impl<'a> CurvedElement<'a> {
                     self.xyz[1][1] - self.xyz[0][1],
                     self.xyz[1][2] - self.xyz[0][2],
                 ];
-                dot3(d, normalize3(chord))
+                dot(d, normalize(chord))
             }
             2 => {
                 let mut ju = [0.0; 3];
@@ -760,10 +714,10 @@ impl<'a> CurvedElement<'a> {
                         jv[k] += gv * x[k];
                     }
                 }
-                let e01 = sub3(self.xyz[1], self.xyz[0]);
-                let e02 = sub3(self.xyz[2], self.xyz[0]);
-                let normal = normalize3(cross3(e01, e02));
-                dot3(cross3(ju, jv), normal)
+                let e01 = sub(self.xyz[1], self.xyz[0]);
+                let e02 = sub(self.xyz[2], self.xyz[0]);
+                let normal = normalize(cross(e01, e02));
+                dot(cross(ju, jv), normal)
             }
             _ => {
                 let mut cols = [[0.0f64; 3]; 3];
@@ -790,14 +744,14 @@ impl<'a> CurvedElement<'a> {
                     | ElementType::Pyramid13
                     | ElementType::Pyramid14
                     | ElementType::Pyramid30 => (
-                        sub3(self.xyz[1], self.xyz[0]),
-                        sub3(self.xyz[3], self.xyz[0]),
-                        sub3(self.xyz[4], self.xyz[0]),
+                        sub(self.xyz[1], self.xyz[0]),
+                        sub(self.xyz[3], self.xyz[0]),
+                        sub(self.xyz[4], self.xyz[0]),
                     ),
                     _ => (
-                        sub3(self.xyz[1], self.xyz[0]),
-                        sub3(self.xyz[2], self.xyz[0]),
-                        sub3(self.xyz[3], self.xyz[0]),
+                        sub(self.xyz[1], self.xyz[0]),
+                        sub(self.xyz[2], self.xyz[0]),
+                        sub(self.xyz[3], self.xyz[0]),
                     ),
                 };
                 let corner = det3([e1, e2, e3]);
@@ -958,28 +912,9 @@ impl<'a> CurvedElement<'a> {
     }
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn normalize3(a: [f64; 3]) -> [f64; 3] {
-    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-    if l == 0.0 {
-        return a;
-    }
-    [a[0] / l, a[1] / l, a[2] / l]
+fn normalize(a: [f64; 3]) -> [f64; 3] {
+    let l = norm(a);
+    if l == 0.0 { a } else { a.map(|x| x / l) }
 }
 
 fn det3(cols: [[f64; 3]; 3]) -> f64 {

@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rmsh_model::{Element, ElementType, Mesh};
 
 use crate::delaunay_3d::{
-    min_dihedral_points, node_xyz_from_mesh, radius_edge_ratio_points, tetra_volume,
+    min_dihedral_points, node_xyz_from_mesh, radius_edge_ratio, tet_points, tetra_volume,
 };
-use crate::mesh_optimize::segment_pierces_triangle;
+use crate::mesh_optimize::{is_sliver_tet, segment_pierces_triangle};
 
 type Face = [u64; 3];
 type Edge = [u64; 2];
@@ -393,21 +393,9 @@ fn is_better_quality(a: Quality, b: Quality) -> bool {
 /// Worst dihedral angle and radius-edge ratio of a tetrahedron, `None` when
 /// it is flat.
 fn shape(mesh: &Mesh, n: [u64; 4]) -> Option<(f64, f64)> {
-    let mut p = [[0.0f64; 3]; 4];
-    for (p, id) in p.iter_mut().zip(n) {
-        *p = node_xyz_from_mesh(mesh, id).ok()?;
-    }
-    let [a, b, c, d] = p;
-    (tetra_volume(a, b, c, d) > 1e-15).then(|| {
-        (
-            min_dihedral_points(a, b, c, d),
-            radius_edge_ratio_points(a, b, c, d),
-        )
-    })
-}
-
-fn is_sliver(angle: f64, ratio: f64) -> bool {
-    angle < 6.0 && ratio > 1.8
+    let tet = tet_points(mesh, &n).ok()?;
+    let [a, b, c, d] = tet;
+    (tetra_volume(a, b, c, d) > 1e-15).then(|| (min_dihedral_points(tet), radius_edge_ratio(tet)))
 }
 
 fn pressure_of(mesh: &Mesh, n: [u64; 4]) -> Pressure {
@@ -417,7 +405,7 @@ fn pressure_of(mesh: &Mesh, n: [u64; 4]) -> Pressure {
     let finite = angle.is_finite() && ratio.is_finite();
     Pressure {
         solid: true,
-        sliver: finite && is_sliver(angle, ratio),
+        sliver: finite && is_sliver_tet(angle, ratio),
         flat: finite && angle <= PRESSURE_ANGLE,
     }
 }
@@ -433,7 +421,7 @@ fn aggregate_tet_quality(mesh: &Mesh, tets: &[[u64; 4]]) -> Option<Quality> {
         }
         min_d = min_d.min(angle);
         max_r = max_r.max(ratio);
-        slivers += usize::from(is_sliver(angle, ratio));
+        slivers += usize::from(is_sliver_tet(angle, ratio));
     }
     Some((min_d, slivers as f64 / (tets.len() as f64), max_r))
 }

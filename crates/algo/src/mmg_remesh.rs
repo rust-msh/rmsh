@@ -1,60 +1,25 @@
-//! MMG3D — anisotropic surface and volume remeshing (Gmsh algorithm 7).
+//! Remeshing to a 3-D metric field (Gmsh algorithm 7).
 //!
-//! # Algorithm overview
-//!
-//! MMG3D (Dapogny, Dobrzynski, Frey, 2014) is an anisotropic remesher: given an
-//! existing tetrahedral mesh and a metric field *M(x)*, it modifies the mesh so
-//! that all edge lengths are "unit-length" in the metric, achieving both a target
-//! element size **and** a target element shape (anisotropic stretching).
-//!
-//! This is distinct from first-time mesh generation: MMG takes a mesh as *input*
-//! and produces a *better* mesh that conforms to the metric.  It is typically
-//! called after an adaptive solver has computed an error estimate that drives a
-//! new metric field.
-//!
-//! The algorithm applies a sequence of local mesh-modification operators until
-//! all edges satisfy the metric criteria:
-//!
-//! | Operator | Trigger | Effect |
-//! |---|---|---|
-//! | Edge split | metric-length `l > l_max` | insert midpoint node |
-//! | Edge collapse | metric-length `l < l_min` | merge endpoints |
-//! | Edge swap (3-2 / 2-3) | improves metric quality | flip diagonal|
-//! | Node relocation | improves shape | move to metric-optimal Laplacian position |
-//!
-//! The thresholds are typically `l_min = 1/√2 ≈ 0.707` and `l_max = √2 ≈ 1.414`
-//! in metric space.
-//!
-//! ## Surface preservation
-//!
-//! MMG3D also updates the boundary surface (`GFace` triangulation) so that it
-//! remains a faithful representation of the input geometry.  Boundary edges and
-//! ridges are classified and preserved.
+//! [`MmgRemesh`] meshes with [`Delaunay3D`] at the finest size the metric asks
+//! for at the centre of the domain, then collapses the edges that are too short
+//! in the metric. The split, swap and relocation operators of MMG3D, and its
+//! surface remeshing, are not implemented.
 //!
 //! # Reference
 //!
 //! C. Dapogny, C. Dobrzynski, P. Frey, "Three-dimensional adaptive domain
 //! remeshing, implicit domain meshing, and applications to free and moving
 //! boundary problems", *J. Comput. Phys.* 262, 2014.
-//! MMG source: <https://github.com/MmgTools/mmg>
-//!
-//! # Status
-//!
-//! **Partially implemented.**  The metric algebra ([`Metric3::intersect`], the
-//! simultaneous-reduction intersection in the Gmsh `intersection_conserve_mostaniso`
-//! form) and the anisotropic edge-collapse operator ([`collapse_edge_3d`], wired
-//! into the [`coarsen_pass`] coarsening stage of [`MmgRemesh::mesh_3d`]) are in.
-//! Edge split / swap / metric relocation operators are still out: split and swap
-//! remain delegated to the Delaunay front-end, and relocation is kept as a
-//! completed helper awaiting its pass.
 
-use std::collections::{HashMap, HashSet};
-
-use rmsh_model::{Element, ElementType, Mesh, Node};
+use rmsh_model::Mesh;
 
 use crate::delaunay_3d::Delaunay3D;
-use crate::mesh_optimize::{min_dihedral_deg_tet, signed_volume_tet};
+use crate::mesh_optimize::{
+    check_tet_mesh, edge_collapse_pass, normalize_orientations, write_back,
+};
+use crate::tet_mesh::TetMesh;
 use crate::traits::{MeshAlgoError, MeshParams, Mesher3D};
+use crate::vec3::sub;
 
 // ─── Metric field (3-D) ───────────────────────────────────────────────────────
 
@@ -293,19 +258,13 @@ pub struct MmgRemesh {
     /// Defaults to `1.0 / 2_f64.sqrt() ≈ 0.707`.
     pub l_min: f64,
 
-    /// Maximum metric-edge-length threshold for edge split.
+    /// Largest edge length, relative to the size the metric asks for.
     ///
     /// Defaults to `2_f64.sqrt() ≈ 1.414`.
     pub l_max: f64,
 
-    /// Maximum number of global passes over all local operators.
+    /// Raises the Delaunay pass budget, by at most `4`.
     pub max_passes: u32,
-
-    /// Whether to allow modification of the boundary surface triangulation.
-    ///
-    /// When `true`, boundary faces are also split/collapsed to conform to the
-    /// metric.  Defaults to `true`.
-    pub remesh_surface: bool,
 }
 
 impl Default for MmgRemesh {
@@ -315,7 +274,6 @@ impl Default for MmgRemesh {
             l_min: 1.0 / std::f64::consts::SQRT_2,
             l_max: std::f64::consts::SQRT_2,
             max_passes: 10,
-            remesh_surface: true,
         }
     }
 }
@@ -356,9 +314,6 @@ impl Mesher3D for MmgRemesh {
         adapted.max_size = adapted.element_size * self.l_max.max(1.0);
         adapted.optimize_passes = params.optimize_passes.max(self.max_passes.min(4));
         let mut mesh = Delaunay3D::default().mesh_3d(surface, &adapted)?;
-        // Coarsening pass: collapse the edges whose metric length is below
-        // `l_min`, gated by the simulated-merge validity checks.  Only runs
-        // when a metric field is present (no metric, no metric-space gate).
         if let Some(field) = self.metric_field.as_deref() {
             coarsen_pass(&mut mesh, field, self.l_min)?;
         }
@@ -368,406 +323,29 @@ impl Mesher3D for MmgRemesh {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-/// Absolute volume epsilon for "zero-volume / degenerate" classification.
-/// Mirror of the private `mesh_optimize::VOL_EPS` (same value, same meaning).
-const COLLAPSE_VOL_EPS: f64 = 1e-15;
-
-/// Minimum-dihedral floor (degrees) for the simulated merge of a collapse.
-/// Mirrors the P4a optimizer default floor `clamp(20 deg * 0.1, 0.5, 5) = 2.0`.
+/// A collapse may not leave a dihedral angle below this (degrees).
 const COLLAPSE_MIN_DIHEDRAL_DEG: f64 = 2.0;
 
-/// Collapse sweeps cap, mirroring `mesh_optimize::edge_collapse_pass`.
-const COLLAPSE_SWEEPS_CAP: usize = 16;
-
-/// Classify edges by their metric length.
-///
-/// Returns `(too_long, too_short, good)` as lists of edge indices.
-fn classify_edges(
-    nodes: &[[f64; 3]],
-    edges: &[[usize; 2]],
-    field: &dyn MetricField3D,
-    l_min: f64,
-    l_max: f64,
-) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
-    let mut too_long = Vec::new();
-    let mut too_short = Vec::new();
-    let mut good = Vec::new();
-    for (idx, edge) in edges.iter().enumerate() {
-        let a = nodes[edge[0]];
-        let b = nodes[edge[1]];
-        let mid = [
-            (a[0] + b[0]) * 0.5,
-            (a[1] + b[1]) * 0.5,
-            (a[2] + b[2]) * 0.5,
-        ];
-        let metric = field.metric_at(mid[0], mid[1], mid[2]);
-        let len = metric.length([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-        if len > l_max {
-            too_long.push(idx);
-        } else if len < l_min {
-            too_short.push(idx);
-        } else {
-            good.push(idx);
-        }
-    }
-    (too_long, too_short, good)
-}
-
-/// Boundary-node set of the tet soup: a node is on the boundary iff it belongs
-/// to a face (node triangle) shared by exactly one tetrahedron.  Same
-/// face-count definition as `mesh_optimize::boundary_node_set`, on the compact
-/// `[usize; 4]` representation.
-fn boundary_nodes(tets: &[[usize; 4]]) -> HashSet<usize> {
-    let mut face_count: HashMap<[usize; 3], usize> = HashMap::new();
-    for t in tets {
-        for skip in 0..4 {
-            let mut f: Vec<usize> = t.iter().copied().filter(|n| *n != t[skip]).collect();
-            f.sort_unstable();
-            let key = [f[0], f[1], f[2]];
-            *face_count.entry(key).or_insert(0) += 1;
-        }
-    }
-    let mut bnd = std::collections::HashSet::new();
-    for (f, count) in &face_count {
-        if *count == 1 {
-            bnd.extend(f.iter().copied());
-        }
-    }
-    bnd
-}
-
-/// Attempt to collapse an edge by merging its two endpoints.
-///
-/// The survivor keeps its position (P4a precedent: the boundary /
-/// higher-valence endpoint wins, tie → lower index); re-placing the merged
-/// node at a metric-optimal position is deferred with the relocation pass.
-///
-/// Gates, mirroring the P4a optimizer's simulated-merge collapse
-/// (`mesh_optimize::edge_collapse_pass`) order:
-///
-/// 1. Metric gate: the edge is collapsed only when its length in the local
-///    metric (evaluated at the edge midpoint) is below `l_min`; a longer edge
-///    survives (`Ok`, no mutation).
-/// 2. Manifold gate: the edge ring (tets containing both endpoints) must have
-///    at least 3 tets; smaller rings (boundary / non-manifold edges) are left
-///    alone (documented v1 limitation — no surface coarsening yet).
-/// 3. Both endpoints on the boundary → never collapsed (keeps the domain
-///    boundary intact).
-/// 4. Survivor choice: the boundary endpoint when there is exactly one,
-///    otherwise the higher-valence endpoint (tie: lower index).
-/// 5. Link condition (vertex-link form): the common neighbours of the
-///    endpoints must be exactly the apex set of the ring.
-/// 6. Simulated merge: every tet touched by the merge (contains either
-///    endpoint, outside the ring) must keep positive signed volume and a
-///    minimum dihedral of at least [`COLLAPSE_MIN_DIHEDRAL_DEG`]; an inverting
-///    or degrading merge is refused with [`MeshAlgoError::InvalidInput`]
-///    naming the tetrahedron.
-///
-/// On success the ring tets are deleted, every remaining `remove` reference is
-/// retargeted to `keep`, and the removed node's slot is left orphaned in
-/// `nodes` (index stability, P4a precedent — the caller's pass drops orphaned
-/// nodes on write-back).
-///
-/// `tets` are expected positively oriented (the driver normalizes).
-fn collapse_edge_3d(
-    nodes: &mut [[f64; 3]],
-    tets: &mut Vec<[usize; 4]>,
-    edges: &[[usize; 2]],
-    edge_idx: usize,
-    field: &dyn MetricField3D,
-    l_min: f64,
-) -> Result<(), MeshAlgoError> {
-    let Some(&[a, b]) = edges.get(edge_idx) else {
-        return Err(MeshAlgoError::InvalidInput(format!(
-            "collapse edge index {edge_idx} out of range ({} edges)",
-            edges.len()
-        )));
-    };
-    if a == b || a >= nodes.len() || b >= nodes.len() {
-        return Err(MeshAlgoError::InvalidInput(format!(
-            "collapse edge {edge_idx} references invalid endpoints ({a}, {b})"
-        )));
-    }
-
-    // Gate 1 — metric length at the edge midpoint; longer edges survive.
-    let (pa, pb) = (nodes[a], nodes[b]);
-    let mid = [
-        (pa[0] + pb[0]) * 0.5,
-        (pa[1] + pb[1]) * 0.5,
-        (pa[2] + pb[2]) * 0.5,
-    ];
-    let metric = field.metric_at(mid[0], mid[1], mid[2]);
-    let len = metric.length([pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]]);
-    if len >= l_min {
-        return Ok(());
-    }
-
-    // Gate 2 — manifold interior edge: ring of >= 3 tets (the P4a gate;
-    // smaller rings are boundary / non-manifold edges, left alone in v1).
-    let ring: Vec<usize> = tets
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.contains(&a) && t.contains(&b))
-        .map(|(i, _)| i)
-        .collect();
-    if ring.len() < 3 {
-        return Ok(());
-    }
-
-    // Gate 3 — both endpoints on the boundary: never collapsed (keeps the
-    // domain boundary intact).
-    let bnd = boundary_nodes(tets);
-    let ab = bnd.contains(&a);
-    let bb = bnd.contains(&b);
-    if ab && bb {
-        return Ok(());
-    }
-
-    // Gate 4 — survivor choice: the boundary endpoint when there is exactly
-    // one; otherwise the higher-valence endpoint (tie: lower index).
-    let valence = |x: usize| tets.iter().filter(|t| t.contains(&x)).count();
-    let (keep, remove) = if ab {
-        (a, b)
-    } else if bb {
-        (b, a)
-    } else {
-        let ca = valence(a);
-        let cb = valence(b);
-        if ca > cb || (ca == cb && a < b) {
-            (a, b)
-        } else {
-            (b, a)
-        }
-    };
-
-    // Gate 5 — link condition (vertex-link form): the common neighbours of
-    // the endpoints must be exactly the apex set of the ring.
-    let neighbors = |x: usize| -> HashSet<usize> {
-        tets.iter()
-            .filter(|t| t.contains(&x))
-            .flat_map(|t| t.iter().copied().filter(|n| *n != x))
-            .collect()
-    };
-    let common: HashSet<usize> = neighbors(keep)
-        .intersection(&neighbors(remove))
-        .copied()
-        .collect();
-    let mut apexes: HashSet<usize> = HashSet::new();
-    for &ti in &ring {
-        for &n in tets[ti].iter() {
-            if n != keep && n != remove {
-                apexes.insert(n);
-            }
-        }
-    }
-    if common != apexes {
-        return Ok(());
-    }
-
-    // Gate 6 — simulated merge: every tet touched by the merge (contains
-    // either endpoint, outside the ring) must keep positive volume and at
-    // least COLLAPSE_MIN_DIHEDRAL_DEG.  Reuses the P4a measures
-    // signed_volume_tet / min_dihedral_deg_tet.
-    let ring_set: HashSet<usize> = ring.iter().copied().collect();
-    for (ti, t) in tets.iter().enumerate() {
-        if ring_set.contains(&ti) {
-            continue;
-        }
-        if t.contains(&keep) || t.contains(&remove) {
-            let mapped: [usize; 4] = t.map(|n| if n == remove { keep } else { n });
-            let p0 = nodes[mapped[0]];
-            let p1 = nodes[mapped[1]];
-            let p2 = nodes[mapped[2]];
-            let p3 = nodes[mapped[3]];
-            if signed_volume_tet(p0, p1, p2, p3) <= COLLAPSE_VOL_EPS {
-                return Err(MeshAlgoError::InvalidInput(format!(
-                    "edge collapse ({a}, {b}) would invert tetrahedron {ti} \
-                     (non-positive merged volume)"
-                )));
-            }
-            let dihedral = min_dihedral_deg_tet(p0, p1, p2, p3);
-            if dihedral < COLLAPSE_MIN_DIHEDRAL_DEG {
-                return Err(MeshAlgoError::InvalidInput(format!(
-                    "edge collapse ({a}, {b}) would degrade tetrahedron {ti} \
-                     (minimum dihedral {dihedral:.3} deg below \
-                     {COLLAPSE_MIN_DIHEDRAL_DEG:.1} deg)"
-                )));
-            }
-        }
-    }
-
-    // Apply — delete the ring (descending for swap_remove safety), retarget
-    // `remove` → `keep`.  The removed node's slot is left orphaned in `nodes`
-    // for index stability; the caller's pass drops orphans on write-back.
-    let mut ring_sorted = ring;
-    ring_sorted.sort_unstable();
-    ring_sorted.reverse();
-    for &ti in &ring_sorted {
-        tets.swap_remove(ti);
-    }
-    for t in tets.iter_mut() {
-        for n in t.iter_mut() {
-            if *n == remove {
-                *n = keep;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Metric coarsening pass over a pure tetrahedral volume mesh.
-///
-/// Extracts the compact node/tet representation (locally indexed in ascending
-/// node-id order for determinism), normalizes tet orientations, then runs
-/// collapse sweeps: every sweep rebuilds the edge list, classifies the edges
-/// whose metric length is below `l_min`, and tries
-/// [`collapse_edge_3d`] on each (refusals skip the edge).  Sweeps repeat until
-/// no collapse is accepted (cap [`COLLAPSE_SWEEPS_CAP`]).  Finally orphaned
-/// nodes are dropped and the mesh is rebuilt with the original node ids and
-/// fresh element ids `1..=n`; `physical_names` / `periodic` are preserved.
-///
-/// Returns the number of accepted collapses.  Errors with
-/// [`MeshAlgoError::InvalidInput`] when the mesh is not a pure `Tetrahedron4`
-/// volume mesh (same input contract as `mesh_optimize`).
-pub(crate) fn coarsen_pass(
+/// Collapse the edges shorter than `l_min` in the metric at their midpoint
+/// (see `edge_collapse_pass`). Returns the number of collapses; a mesh with
+/// flat tetrahedra is left as it is.
+fn coarsen_pass(
     mesh: &mut Mesh,
     field: &dyn MetricField3D,
     l_min: f64,
 ) -> Result<usize, MeshAlgoError> {
-    // Input contract: pure tetrahedral volume mesh (the mesh_optimize
-    // optimizer's documented contract).
-    if mesh.elements.is_empty()
-        || mesh
-            .elements
-            .iter()
-            .any(|e| e.etype != ElementType::Tetrahedron4 || e.node_ids.len() != 4)
-    {
-        return Err(MeshAlgoError::InvalidInput(
-            "metric coarsening requires a pure Tetrahedron4 volume mesh".to_string(),
-        ));
+    check_tet_mesh(mesh)?;
+    let mut tm = TetMesh::from_mesh(mesh);
+    if normalize_orientations(&mut tm).is_err() {
+        return Ok(0);
     }
-
-    // Deterministic local indexing: node slots assigned in ascending node-id
-    // order (Mesh stores nodes in a HashMap whose iteration order is random).
-    let mut node_ids: Vec<u64> = mesh.nodes.keys().copied().collect();
-    node_ids.sort_unstable();
-    let mut local: HashMap<u64, usize> = HashMap::new();
-    let mut nodes: Vec<[f64; 3]> = Vec::with_capacity(node_ids.len());
-    for (slot, id) in node_ids.iter().enumerate() {
-        local.insert(*id, slot);
-        let n = &mesh.nodes[id];
-        nodes.push([n.position.x, n.position.y, n.position.z]);
-    }
-    let mut tets: Vec<[usize; 4]> = Vec::with_capacity(mesh.elements.len());
-    for e in &mesh.elements {
-        tets.push([
-            local[&e.node_ids[0]],
-            local[&e.node_ids[1]],
-            local[&e.node_ids[2]],
-            local[&e.node_ids[3]],
-        ]);
-    }
-
-    // Normalize orientations (collapse_edge_3d expects positive tets; the
-    // same driver-level normalization the P4a optimizer performs).
-    for t in &mut tets {
-        let (a, b, c, d) = (nodes[t[0]], nodes[t[1]], nodes[t[2]], nodes[t[3]]);
-        if signed_volume_tet(a, b, c, d) < 0.0 {
-            t.swap(2, 3);
-        }
-    }
-
-    // Collapse sweeps: rebuild the edge list, classify the metric-short
-    // edges, try each (refusals skip the edge).  Node slots are stable within
-    // and across sweeps (collapsed nodes are orphaned, not erased), so edges
-    // captured at sweep start stay index-valid.
-    let mut collapses = 0usize;
-    for _sweep in 0..COLLAPSE_SWEEPS_CAP {
-        let mut edge_set: std::collections::BTreeSet<[usize; 2]> =
-            std::collections::BTreeSet::new();
-        for t in &tets {
-            for i in 0..4 {
-                for j in (i + 1)..4 {
-                    edge_set.insert([t[i].min(t[j]), t[i].max(t[j])]);
-                }
-            }
-        }
-        let edges: Vec<[usize; 2]> = edge_set.into_iter().collect();
-        let (_too_long, too_short, _good) =
-            classify_edges(&nodes, &edges, field, l_min, f64::INFINITY);
-        let mut accepted = 0usize;
-        for &ei in &too_short {
-            let before = tets.len();
-            // Refusals (inverting / degrading merges named by the operator)
-            // skip the edge — coarsening is best-effort, mirroring the P4a
-            // collapse pass's per-edge `continue`.
-            if collapse_edge_3d(&mut nodes, &mut tets, &edges, ei, field, l_min).is_ok()
-                && tets.len() != before
-            {
-                accepted += 1;
-            }
-        }
-        collapses += accepted;
-        if accepted == 0 {
-            break;
-        }
-    }
-
-    // Write-back: drop orphaned nodes, keep the original node ids, assign
-    // fresh element ids 1..=n; preserve physical_names / periodic.
-    let mut referenced: HashSet<usize> = HashSet::new();
-    for t in &tets {
-        referenced.extend(t.iter().copied());
-    }
-    let mut out = Mesh::new();
-    out.physical_names = mesh.physical_names.clone();
-    out.periodic = mesh.periodic.clone();
-    for (slot, id) in node_ids.iter().enumerate() {
-        if referenced.contains(&slot) {
-            let p = nodes[slot];
-            out.add_node(Node::new(*id, p[0], p[1], p[2]));
-        }
-    }
-    for (eid, t) in tets.iter().enumerate() {
-        out.add_element(Element::new(
-            eid as u64 + 1,
-            ElementType::Tetrahedron4,
-            vec![
-                node_ids[t[0]],
-                node_ids[t[1]],
-                node_ids[t[2]],
-                node_ids[t[3]],
-            ],
-        ));
-    }
-    *mesh = out;
-    Ok(collapses)
-}
-
-/// Relocate a node to its metric-weighted Laplacian centroid.
-///
-/// The new position minimises the sum of metric-distances to all neighbours.
-#[allow(dead_code)]
-fn metric_laplacian_relocation(
-    node_idx: usize,
-    nodes: &mut [[f64; 3]],
-    neighbor_indices: &[usize],
-    _field: &dyn MetricField3D,
-) {
-    if neighbor_indices.is_empty() {
-        return;
-    }
-    let mut sum = [0.0; 3];
-    for &idx in neighbor_indices {
-        sum[0] += nodes[idx][0];
-        sum[1] += nodes[idx][1];
-        sum[2] += nodes[idx][2];
-    }
-    nodes[node_idx] = [
-        sum[0] / neighbor_indices.len() as f64,
-        sum[1] / neighbor_indices.len() as f64,
-        sum[2] / neighbor_indices.len() as f64,
-    ];
+    let is_short = |a: [f64; 3], b: [f64; 3]| {
+        let [x, y, z] = [0, 1, 2].map(|k| (a[k] + b[k]) * 0.5);
+        field.metric_at(x, y, z).length(sub(b, a)) < l_min
+    };
+    let out = edge_collapse_pass(&mut tm, is_short, COLLAPSE_MIN_DIHEDRAL_DEG, 0.0);
+    write_back(&tm, mesh);
+    Ok(out.collapses)
 }
 
 #[cfg(test)]
@@ -923,7 +501,7 @@ mod tests {
         assert_metrics_close(same, Metric3::isotropic(0.7), 1e-12, "identical isotropic");
     }
 
-    // ── Edge collapse: unit pins ──────────────────────────────────────────
+    // ── Coarsening pass ───────────────────────────────────────────────────
 
     /// Two-node thin edge (nodes 0-1) closed by a 3-tet ring over apexes
     /// {2, 3, 4} plus the ball-closing tet (0, 2, 3, 4).  Node 0 is interior
@@ -931,7 +509,7 @@ mod tests {
     /// `x = x_ap`: `x_ap = 0.2` keeps both endpoints on one side of the
     /// apex plane (collapse viable); `x_ap = 0.025` puts the plane between
     /// the endpoints so the merged ball-closing tet inverts.
-    fn collapse_fixture(x_ap: f64) -> (Vec<[f64; 3]>, Vec<[usize; 4]>, Vec<[usize; 2]>) {
+    fn collapse_fixture(x_ap: f64) -> Mesh {
         let nodes: Vec<[f64; 3]> = vec![
             [0.0, 0.0, 0.0],
             [0.05, 0.0, 0.0],
@@ -939,78 +517,7 @@ mod tests {
             [x_ap, -1.0, 1.0],
             [x_ap, 0.0, -1.0],
         ];
-        let mut tets: Vec<[usize; 4]> =
-            vec![[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 3, 4], [0, 2, 3, 4]];
-        for t in &mut tets {
-            let (a, b, c, d) = (nodes[t[0]], nodes[t[1]], nodes[t[2]], nodes[t[3]]);
-            if signed_volume_tet(a, b, c, d) < 0.0 {
-                t.swap(2, 3);
-            }
-        }
-        (nodes, tets, vec![[0, 1]])
-    }
-
-    #[test]
-    fn collapse_metric_short_edge_merges_endpoints() {
-        let (mut nodes, mut tets, edges) = collapse_fixture(0.2);
-        let field = UniformMetricField3D::new(1.0);
-        collapse_edge_3d(&mut nodes, &mut tets, &edges, 0, &field, 0.707).unwrap();
-        // Ring deleted, ball-closing tet retargeted 0 → 1, node 0 orphaned.
-        // (The fixture normalizes orientations with `signed_volume_tet`'s
-        // `(a-d)·((b-d)×(c-d))/6` convention, so the surviving tet's stored
-        // node order is [1, 2, 4, 3].)
-        assert_eq!(tets.len(), 1);
-        assert_eq!(tets[0], [1, 2, 4, 3]);
-        assert_eq!(nodes.len(), 5, "orphaned slot kept for index stability");
-        assert!(tets.iter().all(|t| t.iter().all(|&n| n != 0)));
-        // The survivor keeps the boundary endpoint's position.
-        assert_eq!(nodes[1], [0.05, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn collapse_metric_long_edge_survives() {
-        let (nodes, tets, edges) = collapse_fixture(0.2);
-        let mut nodes = nodes;
-        let mut tets = tets.clone();
-        let field = UniformMetricField3D::new(1.0);
-        // Metric length 0.05 >= l_min 0.01: survives, no mutation.
-        collapse_edge_3d(&mut nodes, &mut tets, &edges, 0, &field, 0.01).unwrap();
-        assert_eq!(nodes.len(), 5);
-        assert_eq!(tets, tets.clone());
-        assert_eq!(tets.len(), 4);
-    }
-
-    #[test]
-    fn collapse_inverting_configuration_is_refused_by_name() {
-        // Apex plane at x = 0.025 lies between the endpoints: the merged
-        // ball-closing tet flips sign, the refusal must name the inversion.
-        let (nodes, tets, edges) = collapse_fixture(0.025);
-        let mut nodes = nodes;
-        let mut tets = tets.clone();
-        let field = UniformMetricField3D::new(1.0);
-        let err = collapse_edge_3d(&mut nodes, &mut tets, &edges, 0, &field, 0.707)
-            .expect_err("inverting collapse must be refused");
-        match &err {
-            MeshAlgoError::InvalidInput(msg) => {
-                assert!(
-                    msg.contains("invert"),
-                    "refusal must name the inversion: {msg}"
-                );
-                assert!(
-                    msg.contains("tetrahedron"),
-                    "refusal must name the tet: {msg}"
-                );
-            }
-            other => panic!("expected InvalidInput refusal, got {other:?}"),
-        }
-        assert_eq!(tets, tets.clone());
-        assert_eq!(tets.len(), 4, "refused collapse must not mutate");
-    }
-
-    // ── Coarsening pass ───────────────────────────────────────────────────
-
-    fn thin_edge_volume_mesh() -> Mesh {
-        let (nodes, tets, _edges) = collapse_fixture(0.2);
+        let tets: Vec<[usize; 4]> = vec![[0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 3, 4], [0, 2, 3, 4]];
         let mut mesh = Mesh::new();
         for (slot, xyz) in nodes.iter().enumerate() {
             mesh.add_node(Node::new(slot as u64 + 1, xyz[0], xyz[1], xyz[2]));
@@ -1027,7 +534,7 @@ mod tests {
 
     #[test]
     fn coarsen_pass_drops_orphans_and_reports_count() {
-        let mut mesh = thin_edge_volume_mesh();
+        let mut mesh = collapse_fixture(0.2);
         let field = UniformMetricField3D::new(1.0);
         let collapses = coarsen_pass(&mut mesh, &field, 0.707).unwrap();
         assert_eq!(collapses, 1);
@@ -1040,6 +547,16 @@ mod tests {
         );
         let elem = &mesh.elements[0];
         assert_eq!(elem.node_ids, vec![2, 3, 5, 4]);
+    }
+
+    #[test]
+    fn coarsen_pass_keeps_long_edges_and_refuses_inversions() {
+        let field = UniformMetricField3D::new(1.0);
+        for (x_ap, l_min) in [(0.2, 0.01), (0.025, 0.707)] {
+            let mut mesh = collapse_fixture(x_ap);
+            assert_eq!(coarsen_pass(&mut mesh, &field, l_min).unwrap(), 0);
+            assert_eq!(mesh.element_count(), 4);
+        }
     }
 
     #[test]
@@ -1126,17 +643,6 @@ mod tests {
             dev_ref < 2.5,
             "refined metric deviation {dev_ref} pinned below 2.5 (measured ~2.12)"
         );
-    }
-
-    #[test]
-    fn classify_edges_buckets_metric_lengths() {
-        let nodes = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.5, 0.0, 0.0]];
-        let edges = [[0usize, 1usize], [0, 2]];
-        let field = UniformMetricField3D::new(1.0);
-        let (too_long, too_short, good) = classify_edges(&nodes, &edges, &field, 0.7, 1.4);
-        assert_eq!(too_long, vec![0]);
-        assert_eq!(too_short, vec![1]);
-        assert!(good.is_empty());
     }
 
     #[test]

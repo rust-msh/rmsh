@@ -1,48 +1,22 @@
-//! 2-D boundary layers (ROADMAP P3c): structured quad/tri element rows
-//! inserted along a domain boundary, growing inward, with collision
-//! handling for thin features.
+//! 2-D boundary layers: rows of quads grown inward from the boundary of a
+//! triangle mesh.
 //!
-//! # Algorithm provenance
+//! Each boundary vertex moves along the bisector of its edge normals. Its total
+//! advance is at most `clamp_safety` times the distance along that ray to the
+//! nearest non-adjacent boundary segment. Rings that still cross themselves have
+//! the columns involved shortened, and in the end the whole depth halved. A column
+//! that has stopped reuses its last node, so its neighbours get triangles instead
+//! of quads.
 //!
-//! The algorithm follows Gmsh's 2-D boundary-layer machinery
-//! (`src/Mesh/meshGFaceBoundaryLayer.cpp` and
-//! `src/geo/boundaryLayersData.cpp`, GPL-2+). It was understood from those
-//! sources and re-implemented from scratch in Rust for rmsh (MIT); no code
-//! text was copied. What is carried over is the *architecture*:
+//! Only the boundary of the input mesh is used: the interior is triangulated
+//! again inside the last ring. The boundary must be a single loop.
 //!
-//! - the existing face mesh's boundary discretization becomes ring 0 of the
-//!   layer structure (Gmsh: the meshed `GEdge` lines);
-//! - inward normals come from the boundary geometry, one per boundary edge,
-//!   and per-vertex directions average the two adjacent edge normals
-//!   (Gmsh `interiorNormal` / angle-bisector columns);
-//! - layer elements are quads between consecutive rings where both rings
-//!   move, plus triangles where the front degenerates (Gmsh L93 quads and
-//!   the L106-120 transition triangle when the two columns differ in
-//!   height);
-//! - the old interior triangles are discarded and the region inside the
-//!   final ring is retriangulated (Gmsh: `deMeshGFace` kill + remesh with
-//!   the "hop" boundary, L468-470).
+//! # Reference
 //!
-//! # v1 scope (honest)
-//!
-//! - Single outer boundary loop, no holes. A mesh whose boundary does not
-//!   form exactly one closed loop on the polygon is rejected.
-//! - Collision handling is a *preventive local clamp*, not Gmsh's full
-//!   quality-layer engine: each boundary vertex's total advance is capped
-//!   at `clamp_safety * clearance(vertex)` where `clearance` is the vertex's
-//!   ray-cast distance along its own offset direction to the nearest
-//!   *non-adjacent* boundary segment (the first thing the advancing column
-//!   would hit). With `clamp_safety <= 0.5` two opposing walls cannot
-//!   cross. A ring self-intersection re-check (segment-segment tests)
-//!   catches the remaining cases — notably averaged-normal corner notches —
-//!   and clamps ONLY the columns involved in a crossing, with a global
-//!   depth-halving as the last resort. Layer quality optimization, Gmsh's
-//!   fan/cross/tail corner treatments, and per-node `hWall` profiles along
-//!   edges are out of v1 scope.
-//! - The input mesh contributes its *boundary discretization only*; the
-//!   interior is re-seeded and retriangulated (deterministically).
+//! Gmsh source: `Mesh/meshGFaceBoundaryLayer.cpp`, `geo/boundaryLayersData.cpp`
+//! (architecture only, re-implemented).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -51,6 +25,7 @@ use thiserror::Error;
 
 use crate::size_field::SizeField;
 use crate::triangulate2d::{Polygon2D, triangulate_points};
+use crate::vec2::orient;
 
 /// Everything that can go wrong while inserting boundary layers.
 #[derive(Error, Debug, Clone, PartialEq)]
@@ -157,11 +132,6 @@ pub fn cumulative_height(h: f64, g: f64, k: usize) -> f64 {
 
 // ─── Small 2-D geometry helpers ──────────────────────────────────────────────
 
-/// Twice the signed area of triangle (a, b, c); positive for CCW.
-fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
 /// Shoelace sum over a closed polyline (twice its signed area).
 fn signed_area2(pts: &[[f64; 2]]) -> f64 {
     let n = pts.len();
@@ -229,7 +199,8 @@ fn pos2(mesh: &Mesh, id: u64) -> Result<[f64; 2], BoundaryLayerError> {
 /// node-id list. The mesh must be a pure triangle mesh whose 1-incidence
 /// boundary forms one closed manifold loop.
 fn extract_boundary_loop(mesh: &Mesh) -> Result<Vec<u64>, BoundaryLayerError> {
-    let mut edge_count: HashMap<[u64; 2], usize> = HashMap::new();
+    // ordered, so that the loop below always runs the same way round
+    let mut edge_count: BTreeMap<[u64; 2], usize> = BTreeMap::new();
     for e in &mesh.elements {
         match e.etype {
             ElementType::Triangle3 => {
@@ -302,6 +273,11 @@ fn extract_boundary_loop(mesh: &Mesh) -> Result<Vec<u64>, BoundaryLayerError> {
                 "boundary loop walk did not close".to_string(),
             ));
         }
+    }
+    if loop_ids.len() != adj.len() {
+        return Err(BoundaryLayerError::InvalidInput(
+            "mesh boundary has more than one loop (holes are not supported)".to_string(),
+        ));
     }
     if loop_ids.len() < 3 {
         return Err(BoundaryLayerError::InvalidInput(
@@ -1242,6 +1218,42 @@ mod tests {
             insert_boundary_layers(&mesh, &elsewhere, &BoundaryLayer2D::new(1, 0.1, 1.0)),
             Err(BoundaryLayerError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn mesh_with_a_hole_is_rejected() {
+        let square = |lo: f64, hi: f64| vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+        let domain = crate::Domain2D::from_outer(square(0.0, 4.0)).with_hole(square(1.5, 2.5));
+        let mesh = crate::Mesher2D::mesh_2d(
+            &crate::FrontalDelaunay2D::default(),
+            &domain,
+            &crate::MeshParams::with_size(0.5),
+        )
+        .unwrap();
+        let poly = Polygon2D::new(square(0.0, 4.0));
+        assert!(matches!(
+            insert_boundary_layers(&mesh, &poly, &BoundaryLayer2D::new(1, 0.1, 1.0)),
+            Err(BoundaryLayerError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn output_is_the_same_every_time() {
+        let run = || {
+            // every map gets a new hash seed
+            let (poly, mesh) = rect_mesh(2.0, 1.0, 0.25);
+            let spec = BoundaryLayer2D::new(2, 0.05, 1.2);
+            let out = insert_boundary_layers(&mesh, &poly, &spec).unwrap();
+            let elements = out.elements.iter().map(|e| e.node_ids.clone());
+            let nodes: std::collections::BTreeMap<_, _> = out
+                .nodes
+                .iter()
+                .map(|(id, n)| (*id, (n.position.x.to_bits(), n.position.y.to_bits())))
+                .collect();
+            (elements.collect::<Vec<_>>(), nodes)
+        };
+        let first = run();
+        assert!((0..8).all(|_| run() == first));
     }
 
     // ── Round trip through rmsh-io (write MSH v2 + parse) ────────────────────

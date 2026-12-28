@@ -1,33 +1,10 @@
-//! Delaunay 3-D — incremental Delaunay tetrahedralization (Gmsh algorithm 1).
+//! Delaunay 3-D mesher (Gmsh algorithm 1).
 //!
-//! # Algorithm overview
-//!
-//! The 3-D Delaunay algorithm generalises the 2-D Bowyer-Watson method to
-//! tetrahedra.  Given a set of points in ℝ³ it builds the unique (up to
-//! degeneracies) tetrahedralization where no point lies strictly inside the
-//! circumsphere of any tetrahedron.
-//!
-//! When used for **mesh generation** the algorithm proceeds in two phases:
-//!
-//! ## Phase 1 — Boundary-conforming Delaunay (constrained)
-//!
-//! 1. Insert all surface vertices of the input shell mesh into a super-tetrahedron
-//!    that bounds the entire domain.
-//! 2. Recover the boundary faces by forcing them into the triangulation via
-//!    edge and face insertion (constrained Delaunay).
-//!
-//! ## Phase 2 — Delaunay refinement (Ruppert/Shewchuk in 3-D)
-//!
-//! 3. Compute the radius-edge ratio `ρ = R / l_min` for each tetrahedron
-//!    (`R` = circumradius, `l_min` = shortest edge).
-//! 4. While any tetrahedron has `ρ > ρ_max` (typically ≈ 2):
-//!    a. Insert the circumcenter of the worst tetrahedron.
-//!    b. Restore the Delaunay property via bistellar flips (3-D edge & face swaps).
-//!    c. If the circumcenter is outside the domain, reject and mark the face.
-//! 5. Remove the super-tetrahedron and all elements touching it.
-//!
-//! This is the algorithm implemented in TetGen and used as the basis of Gmsh's
-//! own Delaunay 3-D pipeline.
+//! [`Delaunay3D`] seeds the volume with a centroid star and splits the worst
+//! tetrahedron (radius-edge ratio, edge length, flatness) until all are good
+//! or the pass budget runs out; bistellar flips then settle the mesh. With
+//! the quality gate on, the constrained Delaunay mesher of
+//! `crate::delaunay_refine` runs next to it and the better mesh is returned.
 //!
 //! # Reference
 //!
@@ -35,24 +12,22 @@
 //! *SCG '98*, 1998.
 //! H. Si, "TetGen, a Delaunay-Based Quality Tetrahedral Mesh Generator",
 //! *ACM TOMS* 41(2), 2015.
-//! Gmsh source: `Mesh/meshGRegion.cpp`.
-//!
-//! # Status
-//!
-//! **Not yet implemented** — this module provides the public API skeleton only.
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
+use crate::delaunay_refine;
 use crate::local_flips::optimize_local_face_flips;
+use crate::mesh_optimize::{is_sliver_tet, signed_volume_tet, tetra_circumcenter};
 use crate::tetrahedralize3d::CentroidStarMesher3D;
 use crate::traits::{MeshAlgoError, MeshParams, Mesher3D};
+use crate::vec3::{cross, dist, dot, norm, sub};
 
 // ─── Public struct ────────────────────────────────────────────────────────────
 
 /// Delaunay 3-D mesher (Gmsh algorithm 1).
 ///
-/// Produces boundary-conforming Delaunay tetrahedral meshes via incremental
-/// point insertion and Delaunay refinement.
+/// Refines a centroid-star tetrahedralization by point insertion and flips; see
+/// the module docs.
 #[derive(Debug, Clone)]
 pub struct Delaunay3D {
     /// Maximum allowed radius-edge ratio `R / l_min`.
@@ -61,21 +36,8 @@ pub struct Delaunay3D {
     /// Shewchuk proves termination for `ρ_max ≥ 2.0`.  Defaults to `2.0`.
     pub max_radius_edge_ratio: f64,
 
-    /// Maximum allowed dihedral angle deterioration.
-    ///
-    /// Tetrahedra with the minimum dihedral angle below this threshold (degrees)
-    /// are candidates for refinement before the radius-edge ratio test.
-    /// Set to `0.0` to disable.  Defaults to `5.0`.
-    pub min_dihedral_angle_deg: f64,
-
-    /// When `true`, circumcenters that fall outside the domain are reflected
-    /// back inside (off-center insertion) rather than rejected.
-    pub use_off_center_insertion: bool,
-
-    /// When `true`, the refinement result is kept only when its quality score
-    /// is at least the centroid-star seed's. This prevents the refinement from
-    /// returning a worse mesh on a boundary with many short edges.
-    /// Defaults to `false` (the historical behavior).
+    /// Return the best of the seed, its refinement and the constrained Delaunay
+    /// mesh instead of the refinement. Defaults to `false`.
     pub quality_gate: bool,
 }
 
@@ -83,8 +45,6 @@ impl Default for Delaunay3D {
     fn default() -> Self {
         Self {
             max_radius_edge_ratio: 2.0,
-            min_dihedral_angle_deg: 5.0,
-            use_off_center_insertion: true,
             quality_gate: false,
         }
     }
@@ -95,8 +55,7 @@ impl Delaunay3D {
         Self::default()
     }
 
-    /// Enable the quality gate: never return a refined mesh worse than the
-    /// centroid-star seed.
+    /// Enable [`Self::quality_gate`].
     pub fn with_quality_gate(mut self) -> Self {
         self.quality_gate = true;
         self
@@ -113,10 +72,6 @@ impl Mesher3D for Delaunay3D {
     fn mesh_3d(&self, surface: &Mesh, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
         validate_params(self, params)?;
 
-        // Phase 0: seed with a robust closed-surface tetrahedralization.
-        //
-        // We then run a quality-driven refinement loop to move toward
-        // Delaunay-style radius-edge constraints.
         let seed = CentroidStarMesher3D.mesh_3d(surface, params)?;
         let refine = || {
             refine_bad_tetrahedra(
@@ -130,28 +85,20 @@ impl Mesher3D for Delaunay3D {
         if !self.quality_gate {
             return refine();
         }
-        // The TetGen-style constrained-Delaunay candidate (boundary
-        // bisection, Bowyer-Watson edge insertion, repair queue,
-        // lawsonflip3d, smoothing) is independent of the legacy mesh.
         let (refined, candidate) = rayon::join(refine, || {
-            crate::delaunay_refine::Mesher::tetrahedralize(
+            delaunay_refine::Mesher::tetrahedralize(
                 surface,
-                &crate::delaunay_refine::RefineParams::default(),
+                &delaunay_refine::RefineParams::default(),
             )
         });
         let refined = refined?;
-        // The refinement inserts interior points; on a boundary with many
-        // short edges it can create far worse elements than the seed. With
-        // the quality gate, never return a mesh whose quality score is below
-        // the seed's.
+        // On a boundary with many short edges the refinement can end up worse
+        // than its seed.
         let legacy_best = if quality_score(&refined) < quality_score(&seed) {
             seed
         } else {
             refined
         };
-        // The candidate is kept only when it passes the roadmap quality gate
-        // that the legacy mesh fails, or when both pass (or both fail) and it
-        // scores higher.
         if let Ok((candidate, _)) = candidate {
             // no element need be longer than this: the target size, or the
             // surface's own edges where those are coarser
@@ -208,6 +155,21 @@ pub(crate) fn quality_score(mesh: &Mesh) -> f64 {
     stats.min_dihedral_deg - 2.0 * stats.p95_radius_edge - 100.0 * stats.sliver_fraction
 }
 
+/// Tetrahedra flatter than this (degrees) are split whatever their size.
+const SLIVER_FLOOR_DEG: f64 = 0.25;
+
+/// The six edges `[i, j]` of a tetrahedron, each with the opposite edge.
+const EDGES: [[usize; 4]; 6] = [
+    [0, 1, 2, 3],
+    [0, 2, 1, 3],
+    [0, 3, 1, 2],
+    [1, 2, 0, 3],
+    [1, 3, 0, 2],
+    [2, 3, 0, 1],
+];
+
+type Tet = [[f64; 3]; 4];
+
 fn refine_bad_tetrahedra(
     mut mesh: Mesh,
     max_radius_edge_ratio: f64,
@@ -215,823 +177,406 @@ fn refine_bad_tetrahedra(
     max_size: f64,
     optimize_passes: u32,
 ) -> Result<Mesh, MeshAlgoError> {
-    let mut stats = RefinementStats::default();
-    let sliver_floor_deg = 0.25_f64;
-
-    // Hard edge-length stop criterion combines target and optional max-size cap.
     let edge_limit = target_size.min(max_size);
-
-    // Keep refinement bounded and predictable for UI usage, while still letting
-    // element_size effectively control mesh density.
+    // One split per pass: the budget bounds the run time.
     let size_factor = ((mesh.diagonal_length() / edge_limit).ceil() as u32).clamp(1, 32);
     let max_passes = (optimize_passes.max(1) * size_factor).min(256);
-    if max_passes == 0 {
-        return Ok(mesh);
-    }
 
-    let mut next_node_id = mesh
-        .nodes
-        .keys()
-        .copied()
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
-    let mut next_elem_id = mesh
-        .elements
-        .iter()
-        .map(|e| e.id)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
-
-    for _pass in 0..max_passes {
-        let Some((worst_idx, _score)) =
-            find_worst_tetrahedron(&mesh, max_radius_edge_ratio, edge_limit, sliver_floor_deg)
-        else {
-            stats.exits_no_worst += 1;
+    let mut next_elem_id = next_element_id(&mesh);
+    for _ in 0..max_passes {
+        let Some(worst) = find_worst_tetrahedron(&mesh, max_radius_edge_ratio, edge_limit) else {
             break;
         };
+        let ids = &mesh.elements[worst].node_ids;
+        let ids = [ids[0], ids[1], ids[2], ids[3]];
+        let tet = tet_points(&mesh, &ids)?;
 
-        let worst_nodes = match mesh.elements.get(worst_idx) {
-            Some(e) if e.etype == ElementType::Tetrahedron4 && e.node_ids.len() == 4 => {
-                [e.node_ids[0], e.node_ids[1], e.node_ids[2], e.node_ids[3]]
+        let sliver_like = min_dihedral_points(tet) < SLIVER_FLOOR_DEG * 2.0
+            && radius_edge_ratio(tet) > max_radius_edge_ratio * 1.1;
+        let point = if sliver_like {
+            sliver_split_point(tet).or_else(|| interior_split_point(tet))
+        } else {
+            interior_split_point(tet).or_else(|| sliver_split_point(tet))
+        }
+        .unwrap_or_else(|| centroid(tet));
+
+        match better_edge_split(tet, point) {
+            Some(([i, j, k, l], midpoint)) => {
+                let m = add_point(&mut mesh, midpoint);
+                let children = [[ids[i], m, ids[k], ids[l]], [m, ids[j], ids[k], ids[l]]];
+                replace_tet(&mut mesh, worst, &children, &mut next_elem_id);
             }
-            _ => break,
-        };
-        if worst_nodes.len() != 4 {
-            break;
+            None => split_tet_at(&mut mesh, worst, ids, point, &mut next_elem_id),
         }
-
-        let ratio = tetra_radius_edge_ratio_from_mesh(&mesh, &worst_nodes)?;
-        let longest_edge = tetra_max_edge_length_from_mesh(&mesh, &worst_nodes)?;
-        let min_dihedral = tetra_min_dihedral_from_mesh(&mesh, &worst_nodes)?;
-        if ratio <= max_radius_edge_ratio
-            && longest_edge <= edge_limit
-            && min_dihedral >= sliver_floor_deg
-        {
-            stats.exits_quality_satisfied += 1;
-            break;
-        }
-
-        let (p0, p1, p2, p3) = (
-            node_xyz_from_mesh(&mesh, worst_nodes[0])?,
-            node_xyz_from_mesh(&mesh, worst_nodes[1])?,
-            node_xyz_from_mesh(&mesh, worst_nodes[2])?,
-            node_xyz_from_mesh(&mesh, worst_nodes[3])?,
-        );
-
-        let centroid = [
-            (p0[0] + p1[0] + p2[0] + p3[0]) * 0.25,
-            (p0[1] + p1[1] + p2[1] + p3[1]) * 0.25,
-            (p0[2] + p1[2] + p2[2] + p3[2]) * 0.25,
-        ];
-
-        let sliver_like =
-            min_dihedral < sliver_floor_deg * 2.0 && ratio > max_radius_edge_ratio * 1.1;
-        let best_point = if sliver_like {
-            stats.sliver_priority_inserts += 1;
-            select_fallback_refinement_point(p0, p1, p2, p3)
-                .or_else(|| select_refinement_point(p0, p1, p2, p3))
-                .unwrap_or(centroid)
-        } else {
-            select_refinement_point(p0, p1, p2, p3)
-                .or_else(|| select_fallback_refinement_point(p0, p1, p2, p3))
-                .unwrap_or(centroid)
-        };
-        let mut insertion_point = best_point;
-        let mut edge_split = None::<(usize, usize, usize, usize)>;
-        let predicted_min = min_child_dihedral_for_point(p0, p1, p2, p3, best_point);
-        if predicted_min < sliver_floor_deg * 0.5 {
-            stats.edge_bisection_considered += 1;
-            if let Some((i, j, k, l, edge_point, edge_metrics)) =
-                best_edge_split_partition([p0, p1, p2, p3])
-            {
-                let point_metrics = split_quality_metrics(p0, p1, p2, p3, best_point)
-                    .map(|(_, md, mr, sf)| (md, sf, mr))
-                    .unwrap_or((predicted_min, 1.0, f64::INFINITY));
-
-                let edge_better = (edge_metrics.0 > point_metrics.0 + 1e-6)
-                    || ((edge_metrics.0 - point_metrics.0).abs() < 1e-6
-                        && ((edge_metrics.1 < point_metrics.1 - 1e-9)
-                            || ((edge_metrics.1 - point_metrics.1).abs() < 1e-9
-                                && edge_metrics.2 < point_metrics.2)));
-                let edge_not_exploding = edge_metrics.2 <= point_metrics.2 * 2.5;
-
-                if edge_better && edge_not_exploding {
-                    insertion_point = edge_point;
-                    edge_split = Some((i, j, k, l));
-                    stats.edge_bisection_fallback += 1;
-                } else {
-                    stats.edge_bisection_rejected += 1;
-                }
-            } else {
-                stats.edge_bisection_rejected += 1;
-            }
-        }
-
-        if insertion_point == centroid {
-            stats.centroid_fallback += 1;
-        } else {
-            stats.candidate_selected += 1;
-        }
-        let new_node_id = next_node_id;
-        next_node_id = next_node_id.saturating_add(1);
-
-        mesh.add_node(Node::new(
-            new_node_id,
-            insertion_point[0],
-            insertion_point[1],
-            insertion_point[2],
-        ));
-
-        // Replace one bad tetrahedron by four children sharing the inserted node,
-        // or two children via longest-edge bisection for strongly sliver-like cases.
-        let [n0, n1, n2, n3] = worst_nodes;
-        let ids = [n0, n1, n2, n3];
-
-        mesh.elements.swap_remove(worst_idx);
-        if let Some((i, j, k, l)) = edge_split {
-            mesh.add_element(Element::new(
-                next_elem_id,
-                ElementType::Tetrahedron4,
-                vec![ids[i], new_node_id, ids[k], ids[l]],
-            ));
-            next_elem_id = next_elem_id.saturating_add(1);
-            mesh.add_element(Element::new(
-                next_elem_id,
-                ElementType::Tetrahedron4,
-                vec![new_node_id, ids[j], ids[k], ids[l]],
-            ));
-            next_elem_id = next_elem_id.saturating_add(1);
-        } else {
-            mesh.add_element(Element::new(
-                next_elem_id,
-                ElementType::Tetrahedron4,
-                vec![n0, n1, n2, new_node_id],
-            ));
-            next_elem_id = next_elem_id.saturating_add(1);
-            mesh.add_element(Element::new(
-                next_elem_id,
-                ElementType::Tetrahedron4,
-                vec![n0, n1, n3, new_node_id],
-            ));
-            next_elem_id = next_elem_id.saturating_add(1);
-            mesh.add_element(Element::new(
-                next_elem_id,
-                ElementType::Tetrahedron4,
-                vec![n0, n2, n3, new_node_id],
-            ));
-            next_elem_id = next_elem_id.saturating_add(1);
-            mesh.add_element(Element::new(
-                next_elem_id,
-                ElementType::Tetrahedron4,
-                vec![n1, n2, n3, new_node_id],
-            ));
-            next_elem_id = next_elem_id.saturating_add(1);
-        }
-
-        stats.refined_tets += 1;
     }
 
-    // Final convergence through the wired optimizer cluster: bistellar
-    // flips run to their local quality optimum after the refinement
-    // loop. (Measured on the corpus cube: an annealing arm INSIDE the
-    // loop — flips after every split — misleads the worst-tet selection
-    // and explodes p95 to ~461; end-of-refine convergence converges the
-    // p95 from 20.6 to 8.9 instead. The loop stays flip-free.)
-    let convergence_budget = mesh.elements.len().saturating_mul(4) + 64;
-    let flips = optimize_local_face_flips(&mut mesh, &mut next_elem_id, convergence_budget);
-    stats.local_face_flips += flips.face;
-    stats.local_edge_flips += flips.edge;
-    stats.local_edge_sliver_accepts += flips.edge_sliver;
-
-    if should_log_refinement_stats() {
-        eprintln!(
-            "delaunay3d refinement stats: refined_tets={}, candidate_selected={}, centroid_fallback={}, sliver_priority_inserts={}, edge_bisection_considered={}, edge_bisection_fallback={}, edge_bisection_rejected={}, local_face_flips={}, local_edge_flips={}, local_edge_sliver_accepts={}, exits_no_worst={}, exits_quality_satisfied={}",
-            stats.refined_tets,
-            stats.candidate_selected,
-            stats.centroid_fallback,
-            stats.sliver_priority_inserts,
-            stats.edge_bisection_considered,
-            stats.edge_bisection_fallback,
-            stats.edge_bisection_rejected,
-            stats.local_face_flips,
-            stats.local_edge_flips,
-            stats.local_edge_sliver_accepts,
-            stats.exits_no_worst,
-            stats.exits_quality_satisfied
-        );
-    }
-
+    // The flips run once at the end: flipping after every split misleads the
+    // choice of the worst tetrahedron and ends in far worse meshes.
+    let budget = mesh.elements.len().saturating_mul(4) + 64;
+    optimize_local_face_flips(&mut mesh, &mut next_elem_id, budget);
     Ok(mesh)
 }
 
-#[derive(Default)]
-struct RefinementStats {
-    refined_tets: usize,
-    candidate_selected: usize,
-    centroid_fallback: usize,
-    sliver_priority_inserts: usize,
-    edge_bisection_considered: usize,
-    edge_bisection_fallback: usize,
-    edge_bisection_rejected: usize,
-    local_face_flips: usize,
-    local_edge_flips: usize,
-    local_edge_sliver_accepts: usize,
-    exits_no_worst: usize,
-    exits_quality_satisfied: usize,
-}
-
-fn should_log_refinement_stats() -> bool {
-    std::env::var("RMSH_DEBUG_REFINEMENT")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
-
+/// The tetrahedron that violates the bounds most, by index.
 fn find_worst_tetrahedron(
     mesh: &Mesh,
     max_radius_edge_ratio: f64,
     edge_limit: f64,
-    sliver_floor_deg: f64,
-) -> Option<(usize, f64)> {
+) -> Option<usize> {
     let mut worst: Option<(usize, f64)> = None;
     for (idx, elem) in mesh.elements.iter().enumerate() {
-        if elem.etype != ElementType::Tetrahedron4 || elem.node_ids.len() != 4 {
+        if elem.etype != ElementType::Tetrahedron4 {
             continue;
         }
-        let Ok(r) = tetra_radius_edge_ratio_from_mesh(mesh, &elem.node_ids) else {
+        let Ok(tet) = tet_points(mesh, &elem.node_ids) else {
             continue;
         };
-        let Ok(lmax) = tetra_max_edge_length_from_mesh(mesh, &elem.node_ids) else {
-            continue;
-        };
-        let Ok(dmin) = tetra_min_dihedral_from_mesh(mesh, &elem.node_ids) else {
-            continue;
-        };
-        if r <= max_radius_edge_ratio && lmax <= edge_limit && dmin >= sliver_floor_deg {
+        let ratio = radius_edge_ratio(tet);
+        let longest = longest_tet_edge(tet);
+        let dihedral = min_dihedral_points(tet);
+        let flat = dihedral < SLIVER_FLOOR_DEG;
+        if ratio <= max_radius_edge_ratio && longest <= edge_limit && !flat {
             continue;
         }
-
-        let quality_pressure = r / max_radius_edge_ratio;
-        let size_pressure = lmax / edge_limit;
-        let dihedral_pressure = if dmin < sliver_floor_deg {
-            1.0 + (sliver_floor_deg - dmin) / sliver_floor_deg
+        let flatness = if flat {
+            1.0 + (SLIVER_FLOOR_DEG - dihedral) / SLIVER_FLOOR_DEG
         } else {
             0.0
         };
-        let score = quality_pressure.max(size_pressure).max(dihedral_pressure);
-        match worst {
-            Some((_, w)) if score <= w => {}
-            _ => worst = Some((idx, score)),
+        let score = (ratio / max_radius_edge_ratio)
+            .max(longest / edge_limit)
+            .max(flatness);
+        if worst.is_none_or(|(_, w)| score > w) {
+            worst = Some((idx, score));
         }
     }
-    worst
+    worst.map(|(idx, _)| idx)
 }
 
-#[cfg(test)]
-fn tetra_centroid_from_mesh(mesh: &Mesh, tet: &[u64]) -> Result<[f64; 3], MeshAlgoError> {
-    if tet.len() != 4 {
-        return Err(MeshAlgoError::Generation(
-            "tetrahedron must have 4 nodes".to_string(),
+// ─── Mesh editing ─────────────────────────────────────────────────────────────
+
+pub(crate) fn next_element_id(mesh: &Mesh) -> u64 {
+    mesh.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1
+}
+
+fn add_point(mesh: &mut Mesh, p: [f64; 3]) -> u64 {
+    let id = mesh.nodes.keys().copied().max().unwrap_or(0) + 1;
+    mesh.add_node(Node::new(id, p[0], p[1], p[2]));
+    id
+}
+
+/// Replace the element at `idx` by the tetrahedra `children`.
+fn replace_tet(mesh: &mut Mesh, idx: usize, children: &[[u64; 4]], next_elem_id: &mut u64) {
+    mesh.elements.swap_remove(idx);
+    for child in children {
+        mesh.add_element(Element::new(
+            *next_elem_id,
+            ElementType::Tetrahedron4,
+            child.to_vec(),
         ));
+        *next_elem_id += 1;
     }
-    let mut sum = [0.0_f64; 3];
-    for &nid in tet {
-        let node = mesh
-            .nodes
-            .get(&nid)
-            .ok_or_else(|| MeshAlgoError::Generation(format!("missing node id {nid}")))?;
-        sum[0] += node.position.x;
-        sum[1] += node.position.y;
-        sum[2] += node.position.z;
-    }
-    Ok([sum[0] * 0.25, sum[1] * 0.25, sum[2] * 0.25])
+}
+
+/// Split the tetrahedron at `idx` (nodes `ids`) into four around `p`.
+pub(crate) fn split_tet_at(
+    mesh: &mut Mesh,
+    idx: usize,
+    ids: [u64; 4],
+    p: [f64; 3],
+    next_elem_id: &mut u64,
+) {
+    let m = add_point(mesh, p);
+    replace_tet(mesh, idx, &around_point(ids, m), next_elem_id);
+}
+
+/// The four tetrahedra that join the faces of `tet` to `p`.
+fn around_point<T: Copy>(tet: [T; 4], p: T) -> [[T; 4]; 4] {
+    let [a, b, c, d] = tet;
+    [[a, b, c, p], [a, b, d, p], [a, c, d, p], [b, c, d, p]]
 }
 
 pub(crate) fn node_xyz_from_mesh(mesh: &Mesh, node_id: u64) -> Result<[f64; 3], MeshAlgoError> {
-    let node = mesh
+    let p = mesh
         .nodes
         .get(&node_id)
-        .ok_or_else(|| MeshAlgoError::Generation(format!("missing node id {node_id}")))?;
-    Ok([node.position.x, node.position.y, node.position.z])
+        .ok_or_else(|| MeshAlgoError::Generation(format!("missing node id {node_id}")))?
+        .position;
+    Ok([p.x, p.y, p.z])
 }
 
-fn select_refinement_point(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<[f64; 3]> {
-    let parent_ratio = radius_edge_ratio_points(a, b, c, d);
-    let parent_dihedral = min_dihedral_points(a, b, c, d);
+pub(crate) fn tet_points(mesh: &Mesh, ids: &[u64]) -> Result<Tet, MeshAlgoError> {
+    let &[a, b, c, d] = ids else {
+        return Err(MeshAlgoError::Generation(
+            "tetrahedron must have 4 nodes".to_string(),
+        ));
+    };
+    Ok([
+        node_xyz_from_mesh(mesh, a)?,
+        node_xyz_from_mesh(mesh, b)?,
+        node_xyz_from_mesh(mesh, c)?,
+        node_xyz_from_mesh(mesh, d)?,
+    ])
+}
 
-    let centroid = [
-        (a[0] + b[0] + c[0] + d[0]) * 0.25,
-        (a[1] + b[1] + c[1] + d[1]) * 0.25,
-        (a[2] + b[2] + c[2] + d[2]) * 0.25,
-    ];
-    let mut candidates = Vec::<[f64; 3]>::with_capacity(16);
-    candidates.push(centroid);
+// ─── Split points ─────────────────────────────────────────────────────────────
 
-    // Barycentric interior points with controlled distance from faces.
-    for &(wa, wb, wc, wd) in &[
-        (0.40, 0.20, 0.20, 0.20),
-        (0.20, 0.40, 0.20, 0.20),
-        (0.20, 0.20, 0.40, 0.20),
-        (0.20, 0.20, 0.20, 0.40),
-        (0.55, 0.15, 0.15, 0.15),
-        (0.15, 0.55, 0.15, 0.15),
-        (0.15, 0.15, 0.55, 0.15),
-        (0.15, 0.15, 0.15, 0.55),
-    ] {
-        candidates.push([
-            wa * a[0] + wb * b[0] + wc * c[0] + wd * d[0],
-            wa * a[1] + wb * b[1] + wc * c[1] + wd * d[1],
-            wa * a[2] + wb * b[2] + wc * c[2] + wd * d[2],
-        ]);
+/// How good the tetrahedra of a split are.
+#[derive(Clone, Copy)]
+struct SplitQuality {
+    min_dihedral: f64,
+    sliver_fraction: f64,
+    max_ratio: f64,
+}
+
+impl SplitQuality {
+    /// `None` when one of `tets` is degenerate.
+    fn of(tets: &[Tet]) -> Option<Self> {
+        let mut min_dihedral = f64::MAX;
+        let mut max_ratio = 0.0_f64;
+        let mut slivers = 0usize;
+        for &t in tets {
+            if tetra_volume(t[0], t[1], t[2], t[3]) <= 1e-15 {
+                return None;
+            }
+            let dihedral = min_dihedral_points(t);
+            let ratio = radius_edge_ratio(t);
+            if !dihedral.is_finite() || !ratio.is_finite() {
+                return None;
+            }
+            min_dihedral = min_dihedral.min(dihedral);
+            max_ratio = max_ratio.max(ratio);
+            slivers += usize::from(is_sliver_tet(dihedral, ratio));
+        }
+        Some(Self {
+            min_dihedral,
+            sliver_fraction: slivers as f64 / tets.len() as f64,
+            max_ratio,
+        })
     }
 
-    for v in [a, b, c, d] {
-        candidates.push([
-            centroid[0] * 0.85 + v[0] * 0.15,
-            centroid[1] * 0.85 + v[1] * 0.15,
-            centroid[2] * 0.85 + v[2] * 0.15,
-        ]);
+    /// Larger worst angle, then fewer slivers, then smaller worst ratio.
+    fn improves_on(&self, other: &Self) -> bool {
+        let angle = self.min_dihedral - other.min_dihedral;
+        let slivers = self.sliver_fraction - other.sliver_fraction;
+        if angle.abs() >= 1e-9 {
+            angle > 0.0
+        } else if slivers.abs() >= 1e-9 {
+            slivers < 0.0
+        } else {
+            self.max_ratio < other.max_ratio
+        }
     }
+}
 
-    if let Some(ic) = tetra_incenter(a, b, c, d) {
-        candidates.push(ic);
-    }
-
-    let (cc, _r) = circumsphere(a, b, c, d);
-    if cc[0].is_finite() && cc[1].is_finite() && cc[2].is_finite() {
-        candidates.push([
-            centroid[0] * 0.70 + cc[0] * 0.30,
-            centroid[1] * 0.70 + cc[1] * 0.30,
-            centroid[2] * 0.70 + cc[2] * 0.30,
-        ]);
-    }
-
-    let mut best: Option<([f64; 3], f64, f64, f64)> = None;
-    let mut best_strict: Option<([f64; 3], f64, f64, f64)> = None;
-    for p in candidates {
-        if !point_in_tetrahedron(a, b, c, d, p, 1e-14) {
+/// The candidate inside `tet` that splits it best, among those `accept`
+/// allows.
+fn best_split_point(
+    tet: Tet,
+    candidates: &[[f64; 3]],
+    accept: impl Fn(&SplitQuality) -> bool,
+) -> Option<[f64; 3]> {
+    let mut best: Option<([f64; 3], SplitQuality)> = None;
+    for &p in candidates {
+        if !point_in_tetrahedron(tet, p, 1e-14, 32.0) {
             continue;
         }
-        let Some((_quality, child_min_dihedral, child_max_ratio, child_sliver_frac)) =
-            split_quality_metrics(a, b, c, d, p)
-        else {
+        let Some(quality) = SplitQuality::of(&around_point(tet, p)).filter(|q| accept(q)) else {
             continue;
         };
-
-        // Soft guard: reject only extreme blow-ups.
-        if child_max_ratio > parent_ratio * 3.0 && child_min_dihedral < parent_dihedral {
-            continue;
-        }
-        if child_sliver_frac > 0.75 && child_min_dihedral <= parent_dihedral {
-            continue;
-        }
-
-        if child_min_dihedral >= 0.5 {
-            match best_strict {
-                Some((_, bd, bs, br))
-                    if (child_min_dihedral < bd)
-                        || ((child_min_dihedral - bd).abs() < 1e-9
-                            && ((child_sliver_frac > bs)
-                                || ((child_sliver_frac - bs).abs() < 1e-9
-                                    && child_max_ratio >= br))) => {}
-                _ => {
-                    best_strict = Some((p, child_min_dihedral, child_sliver_frac, child_max_ratio))
-                }
-            }
-        }
-
-        match best {
-            Some((_, bd, bs, br))
-                if (child_min_dihedral < bd)
-                    || ((child_min_dihedral - bd).abs() < 1e-9
-                        && ((child_sliver_frac > bs)
-                            || ((child_sliver_frac - bs).abs() < 1e-9
-                                && child_max_ratio >= br))) => {}
-            _ => best = Some((p, child_min_dihedral, child_sliver_frac, child_max_ratio)),
+        if best.is_none_or(|(_, b)| quality.improves_on(&b)) {
+            best = Some((p, quality));
         }
     }
-    best_strict.or(best).map(|(p, _, _, _)| p)
+    best.map(|(p, _)| p)
 }
 
-fn split_quality_metrics(
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-    d: [f64; 3],
-    p: [f64; 3],
-) -> Option<(f64, f64, f64, f64)> {
-    let tets = [[a, b, c, p], [a, b, d, p], [a, c, d, p], [b, c, d, p]];
-    let mut min_d = f64::MAX;
-    let mut max_r: f64 = 0.0;
-    let mut sliver_like = 0usize;
-    for t in tets {
-        let v = tetra_volume(t[0], t[1], t[2], t[3]);
-        if v <= 1e-15 {
-            return None;
-        }
-        let dmin = min_dihedral_points(t[0], t[1], t[2], t[3]);
-        if !dmin.is_finite() {
-            return None;
-        }
-        min_d = min_d.min(dmin);
-        let r = radius_edge_ratio_points(t[0], t[1], t[2], t[3]);
-        if !r.is_finite() {
-            return None;
-        }
-        max_r = max_r.max(r);
-        if dmin < 6.0 && r > 1.8 {
-            sliver_like += 1;
+fn interior_split_point(tet: Tet) -> Option<[f64; 3]> {
+    let center = centroid(tet);
+    let mut candidates = vec![center];
+    for (near, far) in [(0.40, 0.20), (0.55, 0.15)] {
+        for i in 0..4 {
+            let mut w = [far; 4];
+            w[i] = near;
+            candidates.push(combine(tet, w));
         }
     }
-    let sliver_frac = sliver_like as f64 / 4.0;
-    // Keep a compact aggregate score for fallback callers; primary ranking uses tuple rules.
-    let score = 1.25 * min_d - 0.60 * max_r - 5.50 * sliver_frac;
-    Some((score, min_d, max_r, sliver_frac))
+    candidates.extend(tet.map(|v| mix(center, 0.85, v, 0.15)));
+    candidates.extend(incenter(tet));
+    let (circumcenter, _) = circumsphere(tet);
+    candidates.push(mix(center, 0.70, circumcenter, 0.30));
+
+    let parent_ratio = radius_edge_ratio(tet);
+    let parent_dihedral = min_dihedral_points(tet);
+    best_split_point(tet, &candidates, |q| {
+        let ratio_explodes = q.max_ratio > parent_ratio * 3.0 && q.min_dihedral < parent_dihedral;
+        let all_slivers = q.sliver_fraction > 0.75 && q.min_dihedral <= parent_dihedral;
+        !ratio_explodes && !all_slivers
+    })
 }
 
-fn point_in_tetrahedron(
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-    d: [f64; 3],
-    p: [f64; 3],
-    eps: f64,
-) -> bool {
-    let v = tetra_volume(a, b, c, d);
-    if v <= eps {
-        return false;
+fn sliver_split_point(tet: Tet) -> Option<[f64; 3]> {
+    let center = centroid(tet);
+    let mut candidates = vec![center];
+    if let Some(ic) = incenter(tet) {
+        candidates.extend([ic, mix(ic, 0.7, center, 0.3)]);
     }
-    let v0 = tetra_volume(p, b, c, d);
-    let v1 = tetra_volume(a, p, c, d);
-    let v2 = tetra_volume(a, b, p, d);
-    let v3 = tetra_volume(a, b, c, p);
-    let sum = v0 + v1 + v2 + v3;
-    if (sum - v).abs() > eps * 32.0 {
-        return false;
+    // Near the middle of the longest edge.
+    let mut longest = EDGES[0];
+    let edge_sq = |e: [usize; 4]| {
+        let v = sub(tet[e[0]], tet[e[1]]);
+        dot(v, v)
+    };
+    for e in EDGES {
+        if edge_sq(e) > edge_sq(longest) {
+            longest = e;
+        }
     }
-    v0 > eps && v1 > eps && v2 > eps && v3 > eps
+    candidates.push(combine(longest.map(|v| tet[v]), [0.40, 0.40, 0.10, 0.10]));
+    // From each vertex most of the way to the opposite face.
+    for (v, face) in [
+        (0, [1, 2, 3]),
+        (1, [0, 2, 3]),
+        (2, [0, 1, 3]),
+        (3, [0, 1, 2]),
+    ] {
+        let [f, g, h] = face.map(|i: usize| tet[i]);
+        let face_center = std::array::from_fn(|k| (f[k] + g[k] + h[k]) / 3.0);
+        candidates.push(mix(tet[v], 0.25, face_center, 0.75));
+    }
+    best_split_point(tet, &candidates, |_| true)
 }
 
-pub(crate) fn min_dihedral_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    [
-        dihedral(a, b, c, d),
-        dihedral(a, c, b, d),
-        dihedral(a, d, b, c),
-        dihedral(b, c, a, d),
-        dihedral(b, d, a, c),
-        dihedral(c, d, a, b),
-    ]
-    .into_iter()
-    .fold(f64::MAX, f64::min)
-}
-
-pub(crate) fn radius_edge_ratio_points(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    let nodes = [a, b, c, d];
-    radius_edge_ratio(&nodes, [0, 1, 2, 3])
-}
-
-fn tetra_incenter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<[f64; 3]> {
-    let sa = triangle_area(b, c, d);
-    let sb = triangle_area(a, c, d);
-    let sc = triangle_area(a, b, d);
-    let sd = triangle_area(a, b, c);
-    let sum = sa + sb + sc + sd;
-    if sum <= 1e-15 {
+/// The edge (as in [`EDGES`]) and midpoint to split at instead of `point`,
+/// when splitting at `point` leaves near-flat tetrahedra and the edge split
+/// does better.
+fn better_edge_split(tet: Tet, point: [f64; 3]) -> Option<([usize; 4], [f64; 3])> {
+    let children = around_point(tet, point);
+    let predicted = split_min_dihedral(tet, point);
+    if predicted >= SLIVER_FLOOR_DEG * 0.5 {
         return None;
     }
-    Some([
-        (sa * a[0] + sb * b[0] + sc * c[0] + sd * d[0]) / sum,
-        (sa * a[1] + sb * b[1] + sc * c[1] + sd * d[1]) / sum,
-        (sa * a[2] + sb * b[2] + sc * c[2] + sd * d[2]) / sum,
-    ])
-}
-
-fn triangle_area(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let cross = [
-        ab[1] * ac[2] - ab[2] * ac[1],
-        ab[2] * ac[0] - ab[0] * ac[2],
-        ab[0] * ac[1] - ab[1] * ac[0],
-    ];
-    0.5 * (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt()
-}
-
-fn min_child_dihedral_for_point(
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-    d: [f64; 3],
-    p: [f64; 3],
-) -> f64 {
-    [
-        min_dihedral_points(a, b, c, p),
-        min_dihedral_points(a, b, d, p),
-        min_dihedral_points(a, c, d, p),
-        min_dihedral_points(b, c, d, p),
-    ]
-    .into_iter()
-    .fold(f64::MAX, f64::min)
-}
-
-fn best_edge_split_partition(
-    points: [[f64; 3]; 4],
-) -> Option<(usize, usize, usize, usize, [f64; 3], (f64, f64, f64))> {
-    let edges = [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
-    let mut best: Option<(usize, usize, usize, usize, [f64; 3], f64, f64, f64)> = None;
-    for (i, j) in edges {
-        let mut others = [0usize; 2];
-        let mut oi = 0usize;
-        for k in 0..4 {
-            if k != i && k != j {
-                others[oi] = k;
-                oi += 1;
-            }
-        }
-        let k = others[0];
-        let l = others[1];
-
-        let Some((best_point, min_d, sliver_frac, max_r)) =
-            edge_split_quality_metrics(points, i, j, k, l)
-        else {
+    let mut best: Option<([usize; 4], [f64; 3], SplitQuality)> = None;
+    for e in EDGES {
+        let [i, j, k, l] = e.map(|v| tet[v]);
+        let m = mix(i, 0.5, j, 0.5);
+        let Some(quality) = SplitQuality::of(&[[i, m, k, l], [m, j, k, l]]) else {
             continue;
         };
-
-        match best {
-            Some((_, _, _, _, _, bd, bs, br))
-                if (min_d < bd)
-                    || ((min_d - bd).abs() < 1e-9
-                        && ((sliver_frac > bs)
-                            || ((sliver_frac - bs).abs() < 1e-9 && max_r >= br))) => {}
-            _ => best = Some((i, j, k, l, best_point, min_d, sliver_frac, max_r)),
+        if best.is_none_or(|(_, _, b)| quality.improves_on(&b)) {
+            best = Some((e, m, quality));
         }
     }
-    best.map(|(i, j, k, l, p, md, sf, mr)| (i, j, k, l, p, (md, sf, mr)))
+    let (edge, midpoint, quality) = best?;
+    let at_point = SplitQuality::of(&children).unwrap_or(SplitQuality {
+        min_dihedral: predicted,
+        sliver_fraction: 1.0,
+        max_ratio: f64::INFINITY,
+    });
+    (quality.improves_on(&at_point) && quality.max_ratio <= at_point.max_ratio * 2.5)
+        .then_some((edge, midpoint))
 }
 
-fn edge_split_quality_metrics(
-    points: [[f64; 3]; 4],
-    i: usize,
-    j: usize,
-    k: usize,
-    l: usize,
-) -> Option<([f64; 3], f64, f64, f64)> {
-    let alphas = [0.50_f64];
-    let mut best: Option<([f64; 3], f64, f64, f64)> = None;
+// ─── Tetrahedron geometry ─────────────────────────────────────────────────────
 
-    for alpha in alphas {
-        let p = [
-            points[i][0] * (1.0 - alpha) + points[j][0] * alpha,
-            points[i][1] * (1.0 - alpha) + points[j][1] * alpha,
-            points[i][2] * (1.0 - alpha) + points[j][2] * alpha,
-        ];
-
-        let tets = [
-            [points[i], p, points[k], points[l]],
-            [p, points[j], points[k], points[l]],
-        ];
-        let mut min_d = f64::MAX;
-        let mut max_r = 0.0_f64;
-        let mut sliver_like = 0usize;
-        let mut valid = true;
-        for t in tets {
-            let v = tetra_volume(t[0], t[1], t[2], t[3]);
-            if v <= 1e-15 {
-                valid = false;
-                break;
-            }
-            let d = min_dihedral_points(t[0], t[1], t[2], t[3]);
-            let r = radius_edge_ratio_points(t[0], t[1], t[2], t[3]);
-            if !d.is_finite() || !r.is_finite() {
-                valid = false;
-                break;
-            }
-            min_d = min_d.min(d);
-            max_r = max_r.max(r);
-            if d < 6.0 && r > 1.8 {
-                sliver_like += 1;
-            }
-        }
-        if !valid {
-            continue;
-        }
-        let sliver_frac = sliver_like as f64 / 2.0;
-        match best {
-            Some((_, bd, bs, br))
-                if (min_d < bd)
-                    || ((min_d - bd).abs() < 1e-9
-                        && ((sliver_frac > bs)
-                            || ((sliver_frac - bs).abs() < 1e-9 && max_r >= br))) => {}
-            _ => best = Some((p, min_d, sliver_frac, max_r)),
-        }
-    }
-
-    best
+/// `p * wp + q * wq`.
+pub(crate) fn mix(p: [f64; 3], wp: f64, q: [f64; 3], wq: f64) -> [f64; 3] {
+    std::array::from_fn(|k| p[k] * wp + q[k] * wq)
 }
 
-fn longest_edge_biased_point(
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-    d: [f64; 3],
-) -> Option<[f64; 3]> {
-    let verts = [a, b, c, d];
-    let edges = [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
-    let mut best = None::<((usize, usize), f64)>;
-    for (i, j) in edges {
-        let dx = verts[i][0] - verts[j][0];
-        let dy = verts[i][1] - verts[j][1];
-        let dz = verts[i][2] - verts[j][2];
-        let l2 = dx * dx + dy * dy + dz * dz;
-        match best {
-            Some((_, b2)) if l2 <= b2 => {}
-            _ => best = Some(((i, j), l2)),
-        }
-    }
-    let ((i, j), _) = best?;
-    let mut others = Vec::<usize>::with_capacity(2);
-    for k in 0..4 {
-        if k != i && k != j {
-            others.push(k);
-        }
-    }
-
-    let u = verts[i];
-    let v = verts[j];
-    let w = verts[others[0]];
-    let x = verts[others[1]];
-    Some([
-        0.40 * u[0] + 0.40 * v[0] + 0.10 * w[0] + 0.10 * x[0],
-        0.40 * u[1] + 0.40 * v[1] + 0.10 * w[1] + 0.10 * x[1],
-        0.40 * u[2] + 0.40 * v[2] + 0.10 * w[2] + 0.10 * x[2],
-    ])
+/// The weighted sum of the vertices.
+fn combine(tet: Tet, w: [f64; 4]) -> [f64; 3] {
+    let [a, b, c, d] = tet;
+    std::array::from_fn(|k| w[0] * a[k] + w[1] * b[k] + w[2] * c[k] + w[3] * d[k])
 }
 
-fn select_fallback_refinement_point(
-    a: [f64; 3],
-    b: [f64; 3],
-    c: [f64; 3],
-    d: [f64; 3],
-) -> Option<[f64; 3]> {
-    let centroid = [
-        (a[0] + b[0] + c[0] + d[0]) * 0.25,
-        (a[1] + b[1] + c[1] + d[1]) * 0.25,
-        (a[2] + b[2] + c[2] + d[2]) * 0.25,
-    ];
+pub(crate) fn centroid(tet: Tet) -> [f64; 3] {
+    let [a, b, c, d] = tet;
+    std::array::from_fn(|k| (a[k] + b[k] + c[k] + d[k]) * 0.25)
+}
 
-    let mut candidates = vec![centroid];
-    if let Some(ic) = tetra_incenter(a, b, c, d) {
-        candidates.push(ic);
-        // Blend toward centroid to avoid hugging near-degenerate face geometry.
-        candidates.push([
-            0.7 * ic[0] + 0.3 * centroid[0],
-            0.7 * ic[1] + 0.3 * centroid[1],
-            0.7 * ic[2] + 0.3 * centroid[2],
-        ]);
-    }
-    if let Some(lp) = longest_edge_biased_point(a, b, c, d) {
-        candidates.push(lp);
-    }
-
-    // Vertex-to-opposite-face-centroid interior candidates.
-    for (v, f1, f2, f3) in [(a, b, c, d), (b, a, c, d), (c, a, b, d), (d, a, b, c)] {
-        let fc = [
-            (f1[0] + f2[0] + f3[0]) / 3.0,
-            (f1[1] + f2[1] + f3[1]) / 3.0,
-            (f1[2] + f2[2] + f3[2]) / 3.0,
-        ];
-        candidates.push([
-            0.25 * v[0] + 0.75 * fc[0],
-            0.25 * v[1] + 0.75 * fc[1],
-            0.25 * v[2] + 0.75 * fc[2],
-        ]);
-    }
-
-    let mut best: Option<([f64; 3], f64, f64, f64)> = None;
-    let mut best_strict: Option<([f64; 3], f64, f64, f64)> = None;
-    for p in candidates {
-        if !point_in_tetrahedron(a, b, c, d, p, 1e-14) {
-            continue;
-        }
-        let Some((_score, min_d, max_r, sliver_frac)) = split_quality_metrics(a, b, c, d, p) else {
-            continue;
-        };
-
-        // Prefer non-sliver candidates first if available.
-        if min_d >= 0.5 {
-            match best_strict {
-                Some((_, bd, bs, br))
-                    if (min_d < bd)
-                        || ((min_d - bd).abs() < 1e-9
-                            && ((sliver_frac > bs)
-                                || ((sliver_frac - bs).abs() < 1e-9 && max_r >= br))) => {}
-                _ => best_strict = Some((p, min_d, sliver_frac, max_r)),
-            }
-        }
-
-        match best {
-            Some((_, bd, bs, br))
-                if (min_d < bd)
-                    || ((min_d - bd).abs() < 1e-9
-                        && ((sliver_frac > bs)
-                            || ((sliver_frac - bs).abs() < 1e-9 && max_r >= br))) => {}
-            _ => best = Some((p, min_d, sliver_frac, max_r)),
-        }
-    }
-    best_strict.or(best).map(|(p, _, _, _)| p)
+fn incenter(tet: Tet) -> Option<[f64; 3]> {
+    let [a, b, c, d] = tet;
+    let area = |p, q, r| 0.5 * norm(cross(sub(q, p), sub(r, p)));
+    let w = [area(b, c, d), area(a, c, d), area(a, b, d), area(a, b, c)];
+    let sum = w[0] + w[1] + w[2] + w[3];
+    (sum > 1e-15).then(|| combine(tet, w).map(|x| x / sum))
 }
 
 pub(crate) fn tetra_volume(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    let ad = [a[0] - d[0], a[1] - d[1], a[2] - d[2]];
-    let bd = [b[0] - d[0], b[1] - d[1], b[2] - d[2]];
-    let cd = [c[0] - d[0], c[1] - d[1], c[2] - d[2]];
-    let cross = [
-        bd[1] * cd[2] - bd[2] * cd[1],
-        bd[2] * cd[0] - bd[0] * cd[2],
-        bd[0] * cd[1] - bd[1] * cd[0],
-    ];
-    (ad[0] * cross[0] + ad[1] * cross[1] + ad[2] * cross[2]).abs() / 6.0
+    signed_volume_tet(a, b, c, d).abs()
 }
 
-fn dihedral(p: [f64; 3], q: [f64; 3], r: [f64; 3], s: [f64; 3]) -> f64 {
-    let pq = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-    let pr = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
-    let ps = [s[0] - p[0], s[1] - p[1], s[2] - p[2]];
-    let n1 = [
-        pq[1] * pr[2] - pq[2] * pr[1],
-        pq[2] * pr[0] - pq[0] * pr[2],
-        pq[0] * pr[1] - pq[1] * pr[0],
+fn longest_tet_edge(tet: Tet) -> f64 {
+    EDGES
+        .iter()
+        .map(|e| dist(tet[e[0]], tet[e[1]]))
+        .fold(0.0, f64::max)
+}
+
+/// Whether `p` is strictly inside `tet`: its four parts are larger than `eps`
+/// and add up to the whole within `slack * eps`.
+pub(crate) fn point_in_tetrahedron(tet: Tet, p: [f64; 3], eps: f64, slack: f64) -> bool {
+    let [a, b, c, d] = tet;
+    let whole = tetra_volume(a, b, c, d);
+    let parts = [
+        tetra_volume(p, b, c, d),
+        tetra_volume(a, p, c, d),
+        tetra_volume(a, b, p, d),
+        tetra_volume(a, b, c, p),
     ];
-    let n2 = [
-        pq[1] * ps[2] - pq[2] * ps[1],
-        pq[2] * ps[0] - pq[0] * ps[2],
-        pq[0] * ps[1] - pq[1] * ps[0],
-    ];
-    let dot = n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2];
-    let l1 = (n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]).sqrt();
-    let l2 = (n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]).sqrt();
+    let sum = parts[0] + parts[1] + parts[2] + parts[3];
+    whole > eps && (sum - whole).abs() <= eps * slack && parts.iter().all(|&v| v > eps)
+}
+
+/// The worst angle (degrees) of the four tetrahedra that join `p` to `tet`.
+pub(crate) fn split_min_dihedral(tet: Tet, p: [f64; 3]) -> f64 {
+    around_point(tet, p)
+        .map(min_dihedral_points)
+        .into_iter()
+        .fold(f64::MAX, f64::min)
+}
+
+pub(crate) fn min_dihedral_points(tet: Tet) -> f64 {
+    EDGES
+        .iter()
+        .map(|e| dihedral(e.map(|v| tet[v])))
+        .fold(f64::MAX, f64::min)
+}
+
+/// The angle (degrees) at the edge `pq` between the faces to `r` and `s`.
+fn dihedral([p, q, r, s]: Tet) -> f64 {
+    let n1 = cross(sub(q, p), sub(r, p));
+    let n2 = cross(sub(q, p), sub(s, p));
+    let (l1, l2) = (norm(n1), norm(n2));
     if l1 < 1e-12 || l2 < 1e-12 {
         return 0.0;
     }
-    (dot / (l1 * l2)).clamp(-1.0, 1.0).acos().to_degrees()
+    (dot(n1, n2) / (l1 * l2))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
 }
 
-fn tetra_radius_edge_ratio_from_mesh(mesh: &Mesh, tet: &[u64]) -> Result<f64, MeshAlgoError> {
-    if tet.len() != 4 {
-        return Err(MeshAlgoError::Generation(
-            "tetrahedron must have 4 nodes".to_string(),
-        ));
+/// Circumcentre and circumradius; the centroid and `+inf` when degenerate.
+fn circumsphere(tet: Tet) -> ([f64; 3], f64) {
+    match tetra_circumcenter(tet) {
+        Some(center) => (center, dist(center, tet[0])),
+        None => (centroid(tet), f64::INFINITY),
     }
-    let mut pts = [[0.0_f64; 3]; 4];
-    for (i, &nid) in tet.iter().enumerate() {
-        let node = mesh
-            .nodes
-            .get(&nid)
-            .ok_or_else(|| MeshAlgoError::Generation(format!("missing node id {nid}")))?;
-        pts[i] = [node.position.x, node.position.y, node.position.z];
-    }
-    Ok(radius_edge_ratio(&pts, [0, 1, 2, 3]))
 }
 
-fn tetra_max_edge_length_from_mesh(mesh: &Mesh, tet: &[u64]) -> Result<f64, MeshAlgoError> {
-    if tet.len() != 4 {
-        return Err(MeshAlgoError::Generation(
-            "tetrahedron must have 4 nodes".to_string(),
-        ));
+/// Circumradius over the shortest edge; `+inf` when degenerate.
+pub(crate) fn radius_edge_ratio(tet: Tet) -> f64 {
+    let shortest = EDGES
+        .iter()
+        .map(|e| dist(tet[e[0]], tet[e[1]]))
+        .fold(f64::INFINITY, f64::min);
+    let (_, radius) = circumsphere(tet);
+    if shortest <= 1e-15 || !radius.is_finite() {
+        return f64::INFINITY;
     }
-    let mut pts = [[0.0_f64; 3]; 4];
-    for (i, &nid) in tet.iter().enumerate() {
-        let node = mesh
-            .nodes
-            .get(&nid)
-            .ok_or_else(|| MeshAlgoError::Generation(format!("missing node id {nid}")))?;
-        pts[i] = [node.position.x, node.position.y, node.position.z];
-    }
-
-    let edges = [(0usize, 1usize), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
-    let mut lmax = 0.0_f64;
-    for (i, j) in edges {
-        let dx = pts[i][0] - pts[j][0];
-        let dy = pts[i][1] - pts[j][1];
-        let dz = pts[i][2] - pts[j][2];
-        let l = (dx * dx + dy * dy + dz * dz).sqrt();
-        lmax = lmax.max(l);
-    }
-    Ok(lmax)
-}
-
-fn tetra_min_dihedral_from_mesh(mesh: &Mesh, tet: &[u64]) -> Result<f64, MeshAlgoError> {
-    if tet.len() != 4 {
-        return Err(MeshAlgoError::Generation(
-            "tetrahedron must have 4 nodes".to_string(),
-        ));
-    }
-    let a = node_xyz_from_mesh(mesh, tet[0])?;
-    let b = node_xyz_from_mesh(mesh, tet[1])?;
-    let c = node_xyz_from_mesh(mesh, tet[2])?;
-    let d = node_xyz_from_mesh(mesh, tet[3])?;
-    Ok(min_dihedral_points(a, b, c, d))
+    radius / shortest
 }
 
 fn validate_params(algo: &Delaunay3D, params: &MeshParams) -> Result<(), MeshAlgoError> {
@@ -1055,184 +600,7 @@ fn validate_params(algo: &Delaunay3D, params: &MeshParams) -> Result<(), MeshAlg
             "max_radius_edge_ratio must be finite and >= 2.0".to_string(),
         ));
     }
-    if !algo.min_dihedral_angle_deg.is_finite() || algo.min_dihedral_angle_deg < 0.0 {
-        return Err(MeshAlgoError::InvalidInput(
-            "min_dihedral_angle_deg must be finite and >= 0.0".to_string(),
-        ));
-    }
     Ok(())
-}
-
-// ─── Internal helpers (stubs) ─────────────────────────────────────────────────
-
-/// Compute the circumsphere of a tetrahedron with vertices `a, b, c, d`.
-///
-/// Returns `(centre, radius)`.
-#[allow(dead_code)]
-fn circumsphere(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> ([f64; 3], f64) {
-    // Solve linear system from |x-a|^2 = |x-b|^2 = |x-c|^2 = |x-d|^2.
-    // This yields A * x = rhs with 3 equations.
-    let rows = [
-        (
-            [
-                2.0 * (b[0] - a[0]),
-                2.0 * (b[1] - a[1]),
-                2.0 * (b[2] - a[2]),
-            ],
-            b[0] * b[0] + b[1] * b[1] + b[2] * b[2] - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]),
-        ),
-        (
-            [
-                2.0 * (c[0] - a[0]),
-                2.0 * (c[1] - a[1]),
-                2.0 * (c[2] - a[2]),
-            ],
-            c[0] * c[0] + c[1] * c[1] + c[2] * c[2] - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]),
-        ),
-        (
-            [
-                2.0 * (d[0] - a[0]),
-                2.0 * (d[1] - a[1]),
-                2.0 * (d[2] - a[2]),
-            ],
-            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]),
-        ),
-    ];
-
-    if let Some(center) = solve_3x3(rows) {
-        let dx = center[0] - a[0];
-        let dy = center[1] - a[1];
-        let dz = center[2] - a[2];
-        let radius = (dx * dx + dy * dy + dz * dz).sqrt();
-        (center, radius)
-    } else {
-        // Degenerate tetrahedron: return finite fallback center + infinite radius.
-        let center = [
-            (a[0] + b[0] + c[0] + d[0]) * 0.25,
-            (a[1] + b[1] + c[1] + d[1]) * 0.25,
-            (a[2] + b[2] + c[2] + d[2]) * 0.25,
-        ];
-        (center, f64::INFINITY)
-    }
-}
-
-/// Test whether point `p` lies strictly inside the circumsphere of `(a,b,c,d)`.
-///
-/// Uses the in-sphere predicate.  Returns `> 0` if inside, `< 0` if outside,
-/// `0` on the sphere (degenerate).
-#[allow(dead_code)]
-fn in_sphere_test(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], p: [f64; 3]) -> f64 {
-    // Sign convention here is "radius - distance":
-    // > 0 => inside, 0 => on sphere, < 0 => outside.
-    let (center, radius) = circumsphere(a, b, c, d);
-    if !radius.is_finite() {
-        return 0.0;
-    }
-    let dx = p[0] - center[0];
-    let dy = p[1] - center[1];
-    let dz = p[2] - center[2];
-    radius - (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-/// Perform a 3-D bistellar flip on the set of tetrahedra sharing an edge or face.
-///
-/// * 2-to-3 flip: split the two tets sharing a face into three new tets.
-/// * 3-to-2 flip: merge three tets sharing an edge into two new tets.
-///
-/// Returns `Err` if the flip is geometrically invalid (e.g. concave cavity).
-#[allow(dead_code)]
-fn bistellar_flip(
-    _tets: &mut Vec<[usize; 4]>,
-    _flip_type: BistellarFlipType,
-    _edge_or_face: &[usize],
-) -> Result<(), MeshAlgoError> {
-    // Not wired into the first implementation yet.
-    Err(MeshAlgoError::NotImplemented)
-}
-
-#[allow(dead_code)]
-enum BistellarFlipType {
-    /// Replace 2 tets sharing a face with 3 tets sharing an edge.
-    TwoToThree,
-    /// Replace 3 tets sharing an edge with 2 tets sharing a face.
-    ThreeToTwo,
-    /// Replace 4 tets sharing a degree-2 edge with 4 tets (4-to-4).
-    FourToFour,
-}
-
-/// Compute the radius-edge ratio `R / l_min` of a tetrahedron.
-///
-/// `R` is the circumradius; `l_min` is the length of the shortest edge.
-#[allow(dead_code)]
-fn radius_edge_ratio(nodes: &[[f64; 3]], tet: [usize; 4]) -> f64 {
-    if tet.iter().any(|&i| i >= nodes.len()) {
-        return f64::INFINITY;
-    }
-
-    let a = nodes[tet[0]];
-    let b = nodes[tet[1]];
-    let c = nodes[tet[2]];
-    let d = nodes[tet[3]];
-
-    let (_, radius) = circumsphere(a, b, c, d);
-    if !radius.is_finite() {
-        return f64::INFINITY;
-    }
-
-    let mut min_edge = f64::INFINITY;
-    let edges = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)];
-    for (u, v) in edges {
-        let dx = u[0] - v[0];
-        let dy = u[1] - v[1];
-        let dz = u[2] - v[2];
-        let l = (dx * dx + dy * dy + dz * dz).sqrt();
-        min_edge = min_edge.min(l);
-    }
-
-    if min_edge <= 1e-15 {
-        return f64::INFINITY;
-    }
-    radius / min_edge
-}
-
-fn solve_3x3(rows: [([f64; 3], f64); 3]) -> Option<[f64; 3]> {
-    let mut m = [
-        [rows[0].0[0], rows[0].0[1], rows[0].0[2], rows[0].1],
-        [rows[1].0[0], rows[1].0[1], rows[1].0[2], rows[1].1],
-        [rows[2].0[0], rows[2].0[1], rows[2].0[2], rows[2].1],
-    ];
-
-    for col in 0..3 {
-        let mut pivot = col;
-        for r in (col + 1)..3 {
-            if m[r][col].abs() > m[pivot][col].abs() {
-                pivot = r;
-            }
-        }
-        if m[pivot][col].abs() < 1e-15 {
-            return None;
-        }
-        if pivot != col {
-            m.swap(pivot, col);
-        }
-
-        let pivot_val = m[col][col];
-        for j in col..4 {
-            m[col][j] /= pivot_val;
-        }
-
-        for r in 0..3 {
-            if r == col {
-                continue;
-            }
-            let factor = m[r][col];
-            for j in col..4 {
-                m[r][j] -= factor * m[col][j];
-            }
-        }
-    }
-
-    Some([m[0][3], m[1][3], m[2][3]])
 }
 
 #[cfg(test)]
@@ -1265,12 +633,8 @@ mod tests {
                 .iter()
                 .filter(|e| e.etype == ElementType::Tetrahedron4 && e.node_ids.len() == 4)
                 .map(|e| {
-                    tetra_volume(
-                        node_xyz_from_mesh(mesh, e.node_ids[0]).expect("node"),
-                        node_xyz_from_mesh(mesh, e.node_ids[1]).expect("node"),
-                        node_xyz_from_mesh(mesh, e.node_ids[2]).expect("node"),
-                        node_xyz_from_mesh(mesh, e.node_ids[3]).expect("node"),
-                    )
+                    let [a, b, c, d] = tet_points(mesh, &e.node_ids).expect("nodes");
+                    tetra_volume(a, b, c, d)
                 })
                 .sum()
         };
@@ -1386,16 +750,6 @@ mod tests {
             MeshAlgoError::InvalidInput(msg) => assert!(msg.contains("max_radius_edge_ratio")),
             other => panic!("unexpected error: {other:?}"),
         }
-
-        let mut algo = Delaunay3D::default();
-        algo.min_dihedral_angle_deg = -1.0;
-        let err = algo
-            .mesh_3d(&cube_surface_mesh(), &params)
-            .expect_err("negative dihedral angle should error");
-        match err {
-            MeshAlgoError::InvalidInput(msg) => assert!(msg.contains("min_dihedral_angle_deg")),
-            other => panic!("unexpected error: {other:?}"),
-        }
     }
 
     #[test]
@@ -1406,50 +760,16 @@ mod tests {
     }
 
     #[test]
-    fn circumsphere_and_in_sphere_work_for_regular_tet() {
-        let a = [0.0, 0.0, 0.0];
-        let b = [1.0, 0.0, 0.0];
-        let c = [0.0, 1.0, 0.0];
-        let d = [0.0, 0.0, 1.0];
-
-        let (center, radius) = circumsphere(a, b, c, d);
-        assert!(radius.is_finite());
-        assert!((center[0] - 0.5).abs() < 1e-9);
-        assert!((center[1] - 0.5).abs() < 1e-9);
-        assert!((center[2] - 0.5).abs() < 1e-9);
-
-        let inside = [0.5, 0.5, 0.5];
-        let outside = [2.0, 2.0, 2.0];
-        assert!(in_sphere_test(a, b, c, d, inside) > 0.0);
-        assert!(in_sphere_test(a, b, c, d, outside) < 0.0);
-    }
-
-    #[test]
-    fn radius_edge_ratio_is_finite_for_non_degenerate_tet() {
-        let nodes = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ];
-        let ratio = radius_edge_ratio(&nodes, [0, 1, 2, 3]);
-        assert!(ratio.is_finite());
-        assert!(ratio > 0.0);
-    }
-
-    #[test]
-    fn tetra_max_edge_length_from_mesh_works() {
+    fn longest_tet_edge_is_found() {
         let mut mesh = Mesh::new();
         mesh.add_node(Node::new(1, 0.0, 0.0, 0.0));
         mesh.add_node(Node::new(2, 2.0, 0.0, 0.0));
         mesh.add_node(Node::new(3, 0.0, 1.0, 0.0));
         mesh.add_node(Node::new(4, 0.0, 0.0, 1.0));
 
-        let lmax = tetra_max_edge_length_from_mesh(&mesh, &[1, 2, 3, 4]).expect("valid tet");
+        let lmax = longest_tet_edge(tet_points(&mesh, &[1, 2, 3, 4]).expect("valid tet"));
         assert!((lmax - 2.2360679).abs() < 1e-5);
     }
-
-    // ── P1: circumsphere & in_sphere_test ─────────────────────────────────────
 
     #[test]
     fn circumsphere_of_unit_tet_is_at_center_with_known_radius() {
@@ -1459,7 +779,7 @@ mod tests {
         let b = [1.0, 0.0, 0.0];
         let c = [0.0, 1.0, 0.0];
         let d = [0.0, 0.0, 1.0];
-        let (center, radius) = circumsphere(a, b, c, d);
+        let (center, radius) = circumsphere([a, b, c, d]);
         assert!((center[0] - 0.5).abs() < 1e-9, "cx={}", center[0]);
         assert!((center[1] - 0.5).abs() < 1e-9, "cy={}", center[1]);
         assert!((center[2] - 0.5).abs() < 1e-9, "cz={}", center[2]);
@@ -1474,28 +794,12 @@ mod tests {
         let b = [1.0, 0.0, 0.0];
         let c = [0.0, 1.0, 0.0];
         let d = [0.5, 0.5, 0.0]; // same plane
-        let (_, radius) = circumsphere(a, b, c, d);
+        let (_, radius) = circumsphere([a, b, c, d]);
         assert!(
             !radius.is_finite(),
             "degenerate tet should give infinite radius"
         );
     }
-
-    #[test]
-    fn in_sphere_test_classifies_points_correctly() {
-        let a = [0.0f64, 0.0, 0.0];
-        let b = [1.0, 0.0, 0.0];
-        let c = [0.0, 1.0, 0.0];
-        let d = [0.0, 0.0, 1.0];
-        // Circumcenter (0.5,0.5,0.5): clearly inside
-        let inside = [0.5, 0.5, 0.5];
-        assert!(in_sphere_test(a, b, c, d, inside) > 0.0);
-        // Far away: clearly outside
-        let outside = [10.0, 10.0, 10.0];
-        assert!(in_sphere_test(a, b, c, d, outside) < 0.0);
-    }
-
-    // ── P1: radius_edge_ratio ─────────────────────────────────────────────────
 
     #[test]
     fn radius_edge_ratio_of_regular_tet_is_known_value() {
@@ -1509,17 +813,10 @@ mod tests {
             [s / 2.0, h, 0.0],
             [s / 2.0, h / 3.0, (2.0_f64 / 3.0).sqrt() * h],
         ];
-        let ratio = radius_edge_ratio(&nodes, [0, 1, 2, 3]);
+        let ratio = radius_edge_ratio(nodes);
         assert!(ratio.is_finite());
         // Regular tet ratio ≈ 0.6124 – 0.9; just confirm in range and > 0.
         assert!(ratio > 0.0 && ratio < 2.0, "ratio={ratio}");
-    }
-
-    #[test]
-    fn radius_edge_ratio_out_of_bounds_index_returns_infinity() {
-        let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let ratio = radius_edge_ratio(&nodes, [0, 1, 2, 3]);
-        assert!(!ratio.is_finite());
     }
 
     #[test]
@@ -1611,12 +908,8 @@ mod tests {
                 .iter()
                 .filter(|e| e.etype == ElementType::Tetrahedron4 && e.node_ids.len() == 4)
                 .map(|e| {
-                    tetra_volume(
-                        node_xyz_from_mesh(mesh, e.node_ids[0]).expect("node"),
-                        node_xyz_from_mesh(mesh, e.node_ids[1]).expect("node"),
-                        node_xyz_from_mesh(mesh, e.node_ids[2]).expect("node"),
-                        node_xyz_from_mesh(mesh, e.node_ids[3]).expect("node"),
-                    )
+                    let [a, b, c, d] = tet_points(mesh, &e.node_ids).expect("nodes");
+                    tetra_volume(a, b, c, d)
                 })
                 .sum()
         };
@@ -1645,77 +938,10 @@ mod tests {
             [2.0, 0.0, 0.0],
             [3.0, 0.0, 0.0],
         ];
-        let ratio = radius_edge_ratio(&nodes, [0, 1, 2, 3]);
+        let ratio = radius_edge_ratio(nodes);
         // Either infinite or astronomically large (degenerate path).
         assert!(ratio > 1e10 || !ratio.is_finite(), "ratio={ratio}");
     }
-
-    // ── P1: solve_3x3 ─────────────────────────────────────────────────────────
-
-    #[test]
-    fn solve_3x3_identity_system() {
-        let result = solve_3x3([
-            ([1.0, 0.0, 0.0], 3.0),
-            ([0.0, 1.0, 0.0], 5.0),
-            ([0.0, 0.0, 1.0], 7.0),
-        ]);
-        let sol = result.expect("identity system has unique solution");
-        assert!((sol[0] - 3.0).abs() < 1e-12);
-        assert!((sol[1] - 5.0).abs() < 1e-12);
-        assert!((sol[2] - 7.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn solve_3x3_general_system() {
-        // 2x + y + z = 4, x + 3y + z = 7, x + y + 4z = 9 → x=0.4, y=1.8, z=1.8
-        let result = solve_3x3([
-            ([2.0, 1.0, 1.0], 4.0),
-            ([1.0, 3.0, 1.0], 7.0),
-            ([1.0, 1.0, 4.0], 9.0),
-        ]);
-        let sol = result.expect("general system should have solution");
-        // Verify A*x = b.
-        let residual_0 = (2.0 * sol[0] + sol[1] + sol[2] - 4.0).abs();
-        let residual_1 = (sol[0] + 3.0 * sol[1] + sol[2] - 7.0).abs();
-        let residual_2 = (sol[0] + sol[1] + 4.0 * sol[2] - 9.0).abs();
-        assert!(residual_0 < 1e-10, "row 0 residual={residual_0}");
-        assert!(residual_1 < 1e-10, "row 1 residual={residual_1}");
-        assert!(residual_2 < 1e-10, "row 2 residual={residual_2}");
-    }
-
-    #[test]
-    fn solve_3x3_singular_returns_none() {
-        // Rows 0 and 1 are identical → rank-deficient.
-        let result = solve_3x3([
-            ([1.0, 2.0, 3.0], 6.0),
-            ([1.0, 2.0, 3.0], 6.0),
-            ([0.0, 0.0, 1.0], 1.0),
-        ]);
-        assert!(result.is_none(), "singular system should return None");
-    }
-
-    // ── P1: tetra_centroid_from_mesh ──────────────────────────────────────────
-
-    #[test]
-    fn tetra_centroid_is_average_of_four_nodes() {
-        let mut mesh = Mesh::new();
-        mesh.add_node(Node::new(1, 0.0, 0.0, 0.0));
-        mesh.add_node(Node::new(2, 4.0, 0.0, 0.0));
-        mesh.add_node(Node::new(3, 0.0, 4.0, 0.0));
-        mesh.add_node(Node::new(4, 0.0, 0.0, 4.0));
-        let c = tetra_centroid_from_mesh(&mesh, &[1, 2, 3, 4]).expect("centroid ok");
-        assert!((c[0] - 1.0).abs() < 1e-12);
-        assert!((c[1] - 1.0).abs() < 1e-12);
-        assert!((c[2] - 1.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn tetra_centroid_wrong_arity_errors() {
-        let mesh = Mesh::new();
-        assert!(tetra_centroid_from_mesh(&mesh, &[1, 2, 3]).is_err());
-    }
-
-    // ── P1: refinement reduces worst ratio ────────────────────────────────────
 
     #[test]
     fn refinement_produces_more_elements_than_seed() {
