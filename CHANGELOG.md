@@ -20,6 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   workflow (`.github/workflows/bench.yml`) that gates quality on every
   PR/push (`--quality-only`, so cross-machine wall time is ignored) and
   runs the distro Gmsh/TetGen adapters on a weekly schedule.
+- `benchmarks/docker/Dockerfile`: pinned Gmsh 4.14.0, TetGen 1.6.3,
+  MMG 5.8.0, Netgen 6.2.2608 and Triangle 2005/32-bit on Ubuntu 24.04,
+  built and run by `bench-docker.yml` on a weekly schedule or manually.
 
 ### Changed
 

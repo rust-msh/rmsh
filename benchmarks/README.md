@@ -209,7 +209,31 @@ from the distro and runs the full matrix without a gate; `mmg`, `netgen` and
 
 The checked-in baseline was produced by
 `cargo xtask-release bench --tool rmsh --reps 3 --update-baseline` on
-2026-12-28 (Windows 10, x86-64, 24 logical cores, rustc 1.99.1).
+2026-12-28 (Windows 10, x86-64, 24 logical cores, rustc 1.99.1). The CI gate
+uses `--reps 1`: quality is deterministic, and only time needs repetitions
+(which CI does not gate).
+
+### Docker toolchain
+
+`benchmarks/docker/Dockerfile` pins all five external meshers (Gmsh 4.14.0,
+TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608, Triangle 2005/32-bit) on top of
+Ubuntu 24.04 and a Rust toolchain. It is built by
+`.github/workflows/bench-docker.yml` on a weekly schedule and on manual
+dispatch. To run it locally:
+
+```sh
+docker build -f benchmarks/docker/Dockerfile -t rmsh-bench .
+mkdir -p bench-out
+docker run --rm \
+  -v "$PWD:/rmsh" -w /rmsh \
+  -v "$PWD/bench-out:/out" \
+  -e CARGO_TARGET_DIR=/tmp/rmsh-target \
+  rmsh-bench \
+  cargo xtask-release bench --reps 3 --out /out
+```
+
+The repository is mounted at run time, so the image measures the checked-out
+code rather than a snapshot. Reports land in `bench-out/`.
 
 The gate flags a time regression above `--time-tol` (default 1.25x), a
 min-angle drop below 0.9x, a min-dihedral drop below 1 degree, a

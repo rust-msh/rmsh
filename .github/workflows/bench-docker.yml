@@ -1,0 +1,59 @@
+name: Bench (docker)
+
+# The pinned-source toolchain image builds all five external meshers. It is
+# intentionally manual/weekly: the image build is long, and the versions are
+# pinned so a run is comparable to benchmarks/README.md. The rmsh quality
+# gate in bench.yml runs on every PR/push and does not need this image.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 8 * * 0"
+
+concurrency:
+  group: bench-docker
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  full-matrix:
+    name: full matrix in pinned toolchain
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build the toolchain image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: benchmarks/docker/Dockerfile
+          tags: rmsh-bench:latest
+          load: true
+          cache-from: type=gha,scope=rmsh-bench
+          cache-to: type=gha,mode=max,scope=rmsh-bench
+
+      - name: Run the full matrix
+        run: |
+          mkdir -p bench-out
+          docker run --rm \
+            -v "$PWD:/rmsh" -w /rmsh \
+            -v "$PWD/bench-out:/out" \
+            -e CARGO_TARGET_DIR=/tmp/rmsh-target \
+            rmsh-bench:latest \
+            cargo xtask-release bench --reps 2 --out /out
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-docker
+          path: bench-out
+          if-no-files-found: warn

@@ -1,0 +1,12 @@
+# Keep the benchmark image build context small: the image only COPYs the
+# Netgen batch driver, and the repository is mounted at run time.
+target/
+.git/
+.github/
+mdbook/
+docs/
+benchmarks/
+*.md
+*.msh
+*.step
+*.log

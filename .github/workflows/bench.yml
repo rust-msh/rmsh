@@ -12,6 +12,7 @@ on:
       - "crates/**"
       - "xtask/**"
       - "benchmarks/**"
+      - "!benchmarks/docker/**"
       - ".github/workflows/bench.yml"
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - "crates/**"
       - "xtask/**"
       - "benchmarks/**"
+      - "!benchmarks/docker/**"
       - ".github/workflows/bench.yml"
   schedule:
     - cron: "0 7 * * 1"
@@ -49,7 +51,7 @@ jobs:
       - name: Run rmsh implementations and gate quality
         run: >-
           cargo xtask-release bench
-          --tool rmsh --reps 3
+          --tool rmsh --reps 1
           --gate --quality-only
           --out target/bench-ci
 
