@@ -543,7 +543,7 @@ fn assert_boundary_is_constrained(m: &Mesher, when: &str) {
         for i in 0..4 {
             if m.cx.face_neighbor(t, i).is_none() {
                 assert!(
-                    m.cx.is_constrained(face_key(m.cx.face(t, i))),
+                    m.cx.face_constrained(t, i),
                     "a boundary face lost its constraint {when}"
                 );
             }

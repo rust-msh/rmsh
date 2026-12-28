@@ -2,7 +2,7 @@
 //!
 //! This is the kernel behind the constrained Delaunay pipeline
 //! (`crate::delaunay_refine`): a slot-stable table of positively oriented
-//! tetrahedra, a face index and vertex stars, plus the local operations the
+//! tetrahedra with their neighbours and vertex stars, plus the local operations the
 //! pipeline is built from:
 //!
 //! * **Bowyer–Watson insertion** ([`TetComplex::insert`]): the cavity is the
@@ -54,6 +54,7 @@
 //! every structural change is a delete + create, so [`TetComplex::verify`]
 //! can rebuild the whole index from scratch and compare.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -85,9 +86,6 @@ pub(crate) struct Vertex {
 pub(crate) struct TetQuality {
     pub circumradius: f64,
     pub shortest_edge: f64,
-    pub min_dihedral_deg: f64,
-    /// Largest dihedral angle (TetGen's sliver measure).
-    pub max_dihedral_deg: f64,
 }
 
 impl TetQuality {
@@ -106,25 +104,12 @@ impl TetQuality {
 pub(crate) struct TetRec {
     /// Four vertices, positively oriented.
     pub v: [u32; 4],
+    /// The tetrahedron across the face opposite each vertex, or [`NO_TET`].
+    adjacent: [TetId; 4],
+    /// Bit `i`: face `i` is constrained. Both tetrahedra of a face agree.
+    constrained: u8,
     pub alive: bool,
     pub q: TetQuality,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FaceEntry {
-    t0: TetId,
-    t1: TetId,
-    constrained: bool,
-}
-
-impl Default for FaceEntry {
-    fn default() -> Self {
-        FaceEntry {
-            t0: NO_TET,
-            t1: NO_TET,
-            constrained: false,
-        }
-    }
 }
 
 /// A kernel failure. Every variant leaves the complex untouched.
@@ -207,7 +192,7 @@ pub(crate) struct EdgeRing {
 /// Multiply-rotate hasher for the small fixed-size integer keys of the index
 /// (lookup-only maps: nothing ever iterates them in a result-bearing order).
 #[derive(Default, Clone, Copy)]
-struct FastHasher(u64);
+pub(crate) struct FastHasher(u64);
 
 impl Hasher for FastHasher {
     #[inline]
@@ -238,7 +223,8 @@ impl Hasher for FastHasher {
     }
 }
 
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+pub(crate) type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
 
 /// The sorted key of a face.
 #[inline]
@@ -290,12 +276,9 @@ pub(crate) fn tet_quality(p: [[f64; 3]; 4]) -> TetQuality {
         Some(c) => dist(c, p[0]),
         None => f64::INFINITY,
     };
-    let dihedral = crate::mesh_optimize::min_dihedral_deg_tet(p[0], p[1], p[2], p[3]);
     TetQuality {
         circumradius,
         shortest_edge: lmin,
-        min_dihedral_deg: dihedral,
-        max_dihedral_deg: max_dihedral_deg(p),
     }
 }
 
@@ -370,7 +353,10 @@ fn strictly_inside_triangle(tri: [[f64; 3]; 3], p: [f64; 3]) -> bool {
 pub(crate) struct TetComplex {
     pub verts: Vec<Vertex>,
     tets: Vec<TetRec>,
-    faces: FastMap<[u32; 3], FaceEntry>,
+    /// The faces with a single live tetrahedron. A constrained face that lost
+    /// both stays as [`NO_TET`]: the operation that deleted them fills the
+    /// same solid again and re-creates the face.
+    open: FastMap<[u32; 3], TetId>,
     /// Vertex -> tetrahedron ids (dead ids are tombstones).
     stars: Vec<Vec<TetId>>,
     star_tombstones: usize,
@@ -393,7 +379,7 @@ impl TetComplex {
         TetComplex {
             verts: Vec::new(),
             tets: Vec::new(),
-            faces: FastMap::default(),
+            open: FastMap::default(),
             stars: Vec::new(),
             star_tombstones: 0,
             positions: FastMap::default(),
@@ -477,6 +463,14 @@ impl TetComplex {
         self.tets[t as usize].q
     }
 
+    /// The smallest and the largest dihedral angle in degrees (the largest
+    /// is TetGen's sliver measure).
+    pub(crate) fn dihedral_range(&self, t: TetId) -> (f64, f64) {
+        let p = self.points(t);
+        let min = crate::mesh_optimize::min_dihedral_deg_tet(p[0], p[1], p[2], p[3]);
+        (min, max_dihedral_deg(p))
+    }
+
     #[inline]
     pub(crate) fn vertices_of(&self, t: TetId) -> [u32; 4] {
         self.tets[t as usize].v
@@ -516,41 +510,75 @@ impl TetComplex {
         ]
     }
 
-    /// The (up to two) live tetrahedra sharing a face (sorted key).
-    #[inline]
+    /// A live tetrahedron with the face, and the face's index in it.
+    fn find_face(&self, key: [u32; 3]) -> Option<(TetId, usize)> {
+        let v = key
+            .into_iter()
+            .min_by_key(|&v| self.stars[v as usize].len())?;
+        self.star(v).find_map(|t| {
+            let quad = self.tets[t as usize].v;
+            key.iter().all(|x| quad.contains(x)).then(|| {
+                let i = quad.iter().position(|x| !key.contains(x));
+                (t, i.expect("a tetrahedron has four distinct vertices"))
+            })
+        })
+    }
+
+    /// The (up to two) live tetrahedra sharing a face, the older one first.
     pub(crate) fn face_tets(&self, key: [u32; 3]) -> (Option<TetId>, Option<TetId>) {
-        match self.faces.get(&key) {
-            Some(e) => (
-                (e.t0 != NO_TET).then_some(e.t0),
-                (e.t1 != NO_TET).then_some(e.t1),
-            ),
+        match self.find_face(key) {
+            Some((t, i)) => match self.face_neighbor(t, i) {
+                Some(nb) => (Some(t.min(nb)), Some(t.max(nb))),
+                None => (Some(t), None),
+            },
             None => (None, None),
         }
     }
 
-    #[inline]
     pub(crate) fn has_face(&self, key: [u32; 3]) -> bool {
-        self.face_tets(key).0.is_some()
+        self.find_face(key).is_some()
     }
 
-    #[inline]
+    /// Whether the face with these vertices is constrained. Where the
+    /// tetrahedron is at hand, [`Self::face_constrained`] is a plain read.
     pub(crate) fn is_constrained(&self, key: [u32; 3]) -> bool {
-        self.faces.get(&key).is_some_and(|e| e.constrained)
+        self.find_face(key)
+            .is_some_and(|(t, i)| self.face_constrained(t, i))
+    }
+
+    /// Whether face `i` of `t` is constrained.
+    #[inline]
+    pub(crate) fn face_constrained(&self, t: TetId, i: usize) -> bool {
+        self.tets[t as usize].constrained >> i & 1 != 0
     }
 
     /// Flag an existing face as constrained: insertion cavities do not cross
     /// it, flips do not remove it.
     pub(crate) fn constrain_face(&mut self, key: [u32; 3]) {
-        if let Some(e) = self.faces.get_mut(&key) {
-            e.constrained = true;
+        if let Some((t, i)) = self.find_face(key) {
+            self.tets[t as usize].constrained |= 1 << i;
+            if let Some(nb) = self.face_neighbor(t, i) {
+                let j = self.index_of(nb, t);
+                self.tets[nb as usize].constrained |= 1 << j;
+            }
         }
     }
 
     /// The live tetrahedron across face `i` of `t`, if any.
     #[inline]
     pub(crate) fn face_neighbor(&self, t: TetId, i: usize) -> Option<TetId> {
-        let (a, b) = self.face_tets(face_key(self.face(t, i)));
-        if a == Some(t) { b } else { a }
+        let nb = self.tets[t as usize].adjacent[i];
+        (nb != NO_TET).then_some(nb)
+    }
+
+    /// The face of `t` its neighbour `nb` is across.
+    #[inline]
+    fn index_of(&self, t: TetId, nb: TetId) -> usize {
+        let adjacent = &self.tets[t as usize].adjacent;
+        adjacent
+            .iter()
+            .position(|&x| x == nb)
+            .expect("adjacency is mutual")
     }
 
     /// Live tetrahedra around vertex `v`, in id order.
@@ -730,52 +758,70 @@ impl TetComplex {
         let id = self.tets.len() as TetId;
         self.tets.push(TetRec {
             v,
+            adjacent: [NO_TET; 4],
+            constrained: 0,
             alive: true,
             q: tet_quality(p),
         });
         self.marks.push(0);
         self.alive += 1;
-        for i in 0..4 {
-            let key = face_key(self.face(id, i));
-            let entry = self.faces.entry(key).or_default();
-            if entry.t0 == NO_TET {
-                entry.t0 = id;
-            } else {
-                debug_assert_eq!(entry.t1, NO_TET, "face shared by three tetrahedra");
-                entry.t1 = id;
-            }
-        }
+        self.link(id);
         for x in v {
             self.stars[x as usize].push(id);
         }
         Ok(id)
     }
 
-    fn delete_tet(&mut self, t: TetId) {
-        debug_assert!(self.tets[t as usize].alive);
-        self.tets[t as usize].alive = false;
-        self.alive -= 1;
+    /// Join the faces of `t` to the open faces they coincide with, taking
+    /// over their constraints.
+    fn link(&mut self, t: TetId) {
         for i in 0..4 {
-            let key = face_key(self.face(t, i));
-            let remove = match self.faces.get_mut(&key) {
-                Some(e) => {
-                    if e.t0 == t {
-                        e.t0 = e.t1;
-                        e.t1 = NO_TET;
-                    } else if e.t1 == t {
-                        e.t1 = NO_TET;
-                    }
-                    // The flag of a domain-boundary face must outlive its
-                    // only tetrahedron: the operation that deletes it fills
-                    // the same solid again and re-creates the face.
-                    e.t0 == NO_TET && !e.constrained
+            match self.open.entry(face_key(self.face(t, i))) {
+                Entry::Vacant(slot) => {
+                    slot.insert(t);
                 }
-                None => false,
-            };
-            if remove {
-                self.faces.remove(&key);
+                Entry::Occupied(mut slot) if *slot.get() == NO_TET => {
+                    slot.insert(t);
+                    self.tets[t as usize].constrained |= 1 << i;
+                }
+                Entry::Occupied(slot) => {
+                    let (key, nb) = slot.remove_entry();
+                    let rec = &mut self.tets[nb as usize];
+                    let j = (0..4).find(|&j| !key.contains(&rec.v[j]));
+                    let j = j.expect("a tetrahedron has four distinct vertices");
+                    debug_assert_eq!(rec.adjacent[j], NO_TET);
+                    rec.adjacent[j] = t;
+                    let constrained = rec.constrained >> j & 1;
+                    self.tets[t as usize].adjacent[i] = nb;
+                    self.tets[t as usize].constrained |= constrained << i;
+                }
             }
         }
+    }
+
+    /// Undo [`Self::link`].
+    fn unlink(&mut self, t: TetId) {
+        for i in 0..4 {
+            let key = face_key(self.face(t, i));
+            if let Some(nb) = self.face_neighbor(t, i) {
+                let j = self.index_of(nb, t);
+                self.tets[nb as usize].adjacent[j] = NO_TET;
+                self.open.insert(key, nb);
+            } else if self.face_constrained(t, i) {
+                self.open.insert(key, NO_TET);
+            } else {
+                self.open.remove(&key);
+            }
+        }
+        self.tets[t as usize].adjacent = [NO_TET; 4];
+        self.tets[t as usize].constrained = 0;
+    }
+
+    fn delete_tet(&mut self, t: TetId) {
+        debug_assert!(self.tets[t as usize].alive);
+        self.unlink(t);
+        self.tets[t as usize].alive = false;
+        self.alive -= 1;
         self.star_tombstones += 4;
         if self.star_tombstones > 2 * (self.alive * 4) + 64 {
             self.rebuild_stars();
@@ -785,8 +831,8 @@ impl TetComplex {
     /// Forget a constrained face an operation replaced for good (split, or
     /// flipped inside its surface patch).
     fn release_face(&mut self, key: [u32; 3]) {
-        if self.faces.get(&key).is_some_and(|e| e.t0 == NO_TET) {
-            self.faces.remove(&key);
+        if self.open.get(&key) == Some(&NO_TET) {
+            self.open.remove(&key);
         }
     }
 
@@ -802,32 +848,6 @@ impl TetComplex {
             }
         }
         self.star_tombstones = 0;
-    }
-
-    /// Rebuild the face index from the alive tetrahedra, re-applying the
-    /// constraints of `constrained` (whose keys must still exist). Used when
-    /// a re-pointing changed the vertex ids without changing the tets.
-    fn rebuild_faces(&mut self, constrained: &[[u32; 3]]) {
-        let mut entries: Vec<([u32; 3], TetId)> = Vec::new();
-        for t in self.alive_tets() {
-            for i in 0..4 {
-                entries.push((face_key(self.face(t, i)), t));
-            }
-        }
-        self.faces.clear();
-        for (key, t) in entries {
-            let entry = self.faces.entry(key).or_default();
-            if entry.t0 == NO_TET {
-                entry.t0 = t;
-            } else {
-                entry.t1 = t;
-            }
-        }
-        for key in constrained {
-            if let Some(entry) = self.faces.get_mut(key) {
-                entry.constrained = true;
-            }
-        }
     }
 
     /// Delete tetrahedra (exterior removal).
@@ -1032,8 +1052,7 @@ impl TetComplex {
         while let Some(t) = queue.pop_front() {
             cavity.push(t);
             for i in 0..4 {
-                let key = face_key(self.face(t, i));
-                if self.is_constrained(key) {
+                if self.face_constrained(t, i) {
                     continue;
                 }
                 let Some(nb) = self.face_neighbor(t, i) else {
@@ -1057,7 +1076,7 @@ impl TetComplex {
             'search: for &t in &cavity {
                 for i in 0..4 {
                     let key = face_key(self.face(t, i));
-                    if will_split.contains(&key) || !self.is_constrained(key) {
+                    if !self.face_constrained(t, i) || will_split.contains(&key) {
                         continue;
                     }
                     if !self
@@ -1104,12 +1123,11 @@ impl TetComplex {
             let mut bad: Vec<TetId> = Vec::new();
             for &t in &cavity {
                 for i in 0..4 {
-                    let face = self.face(t, i);
                     let nb = self.face_neighbor(t, i);
                     if nb.is_some_and(|nb| self.marks[nb as usize] == epoch) {
                         continue; // interior to the cavity
                     }
-                    if !self.face_accepted(face, nb, p)? {
+                    if !self.face_accepted(t, i, p)? {
                         bad.push(t);
                         break;
                     }
@@ -1154,7 +1172,7 @@ impl TetComplex {
             (0..4).any(|i| {
                 let face = self.face(t, i);
                 let key = face_key(face);
-                if Some(key) == except || !self.is_constrained(key) {
+                if !self.face_constrained(t, i) || Some(key) == except {
                     return false;
                 }
                 let fp = self.face_points(face);
@@ -1231,7 +1249,7 @@ impl TetComplex {
                 if nb.is_some_and(|nb| self.marks[nb as usize] == epoch) {
                     // interior to the cavity: admissible only as a facet
                     // split (p exactly on the constrained face)
-                    if self.is_constrained(face_key(face)) {
+                    if self.face_constrained(t, i) {
                         let fp = self.face_points(face);
                         if orient3d(fp[0], fp[1], fp[2], p).ok_or(TetError::Arithmetic)? != 0 {
                             for &u in cavity {
@@ -1242,7 +1260,7 @@ impl TetComplex {
                     }
                     continue;
                 }
-                if !self.face_accepted(face, nb, p)? {
+                if !self.face_accepted(t, i, p)? {
                     for &u in cavity {
                         self.marks[u as usize] = 0;
                     }
@@ -1253,16 +1271,17 @@ impl TetComplex {
         self.fan(p, kind, cavity, epoch)
     }
 
-    /// The acceptance rule of the module docs for cavity boundary `face`
-    /// (outward from the cavity) with live neighbour `nb`. A constrained
+    /// The acceptance rule of the module docs for face `i` of the
+    /// cavity tetrahedron `t`. A constrained
     /// face without a neighbour is a domain boundary: the complex never
     /// extends across it.
-    fn face_accepted(&self, face: [u32; 3], nb: Option<TetId>, p: [f64; 3]) -> TetResult<bool> {
-        let fp = self.face_points(face);
+    fn face_accepted(&self, t: TetId, i: usize, p: [f64; 3]) -> TetResult<bool> {
+        let fp = self.face_points(self.face(t, i));
+        let nb = self.face_neighbor(t, i);
         let o = orient3d(fp[0], fp[1], fp[2], p).ok_or(TetError::Arithmetic)?;
         Ok(match o {
             -1 => true,
-            1 => nb.is_none() && !self.is_constrained(face_key(face)),
+            1 => nb.is_none() && !self.face_constrained(t, i),
             _ => nb.is_none() && strictly_inside_triangle(fp, p),
         })
     }
@@ -1285,7 +1304,7 @@ impl TetComplex {
             for i in 0..4 {
                 let face = self.face(t, i);
                 let key = face_key(face);
-                let constrained = self.is_constrained(key);
+                let constrained = self.face_constrained(t, i);
                 if self
                     .face_neighbor(t, i)
                     .is_some_and(|nb| self.marks[nb as usize] == epoch)
@@ -1372,8 +1391,7 @@ impl TetComplex {
         while let Some(t) = queue.pop_front() {
             cavity.push(t);
             for i in 0..4 {
-                let key = face_key(self.face(t, i));
-                if self.is_constrained(key) {
+                if self.face_constrained(t, i) {
                     continue;
                 }
                 let Some(nb) = self.face_neighbor(t, i) else {
@@ -1402,7 +1420,7 @@ impl TetComplex {
                     if through(&face) {
                         continue;
                     }
-                    if !self.face_accepted(face, nb, p)? {
+                    if !self.face_accepted(t, i, p)? {
                         bad.push(t);
                         break;
                     }
@@ -1432,7 +1450,7 @@ impl TetComplex {
                 let face = self.face(t, i);
                 let key = face_key(face);
                 if through(&face) {
-                    if self.is_constrained(key)
+                    if self.face_constrained(t, i)
                         && !split_constrained.iter().any(|g| face_key(*g) == key)
                     {
                         split_constrained.push(face);
@@ -1443,7 +1461,7 @@ impl TetComplex {
                     .face_neighbor(t, i)
                     .is_some_and(|nb| self.marks[nb as usize] == epoch)
                 {
-                    if self.is_constrained(key) {
+                    if self.face_constrained(t, i) {
                         return Err(TetError::Invalid);
                     }
                     continue; // interior to the cavity
@@ -1504,8 +1522,7 @@ impl TetComplex {
     /// exactly the same solid).
     pub(crate) fn flip23(&mut self, t: TetId, i: usize) -> TetResult<Vec<TetId>> {
         let face = self.face(t, i);
-        let key = face_key(face);
-        if self.is_constrained(key) {
+        if self.face_constrained(t, i) {
             return Err(TetError::Invalid);
         }
         let Some(t2) = self.face_neighbor(t, i) else {
@@ -1752,6 +1769,12 @@ impl TetComplex {
             }
             for i in 0..4 {
                 let key = face_key(self.face(t, i));
+                if let Some(nb) = self.face_neighbor(t, i)
+                    && self.face_constrained(nb, self.index_of(nb, t))
+                        != self.face_constrained(t, i)
+                {
+                    return Err(format!("tets {t} and {nb} disagree on face {key:?}"));
+                }
                 let e = rebuilt.entry(key).or_insert((None, None));
                 if e.0.is_none() {
                     e.0 = Some(t);
@@ -1762,11 +1785,11 @@ impl TetComplex {
                 }
             }
         }
-        if rebuilt.len() != self.faces.len() {
+        let open = rebuilt.values().filter(|(_, b)| b.is_none()).count();
+        if open != self.open.len() {
             return Err(format!(
-                "face index has {} entries, rebuilt {}",
-                self.faces.len(),
-                rebuilt.len()
+                "{} open faces indexed, rebuilt {open}",
+                self.open.len()
             ));
         }
         for (key, (a, b)) in &rebuilt {
@@ -1880,13 +1903,10 @@ impl TetComplex {
             }
         }
         // the constrained faces do not contain the interior vertex `a`, so
-        // their keys survive the re-pointing
-        let constrained: Vec<[u32; 3]> = self
-            .faces
-            .iter()
-            .filter(|(_, e)| e.constrained)
-            .map(|(k, _)| *k)
-            .collect();
+        // re-linking finds them again
+        for &t in &star {
+            self.unlink(t);
+        }
         for &t in &star {
             let v = &mut self.tets[t as usize].v;
             for x in v.iter_mut() {
@@ -1897,8 +1917,9 @@ impl TetComplex {
             let q = tet_quality(self.points(t));
             self.tets[t as usize].q = q;
         }
-        // the vertex ids changed: rebuild the face index
-        self.rebuild_faces(&constrained);
+        for &t in &star {
+            self.link(t);
+        }
         let moved: Vec<TetId> = self.stars[a as usize]
             .iter()
             .copied()

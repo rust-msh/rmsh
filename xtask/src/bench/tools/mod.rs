@@ -90,6 +90,7 @@ pub fn all() -> Vec<Box<dyn ToolAdapter>> {
         Box::new(gmsh::Gmsh),
         Box::new(gmsh::GmshFrontal),
         Box::new(gmsh::GmshHxt),
+        Box::new(gmsh::GmshPdel3d),
         Box::new(tetgen::Tetgen),
         Box::new(mmg::Mmg),
         Box::new(netgen::Netgen),

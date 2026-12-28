@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Benchmark toolchain image: Gmsh 4.14.0, TetGen 1.6.3, MMG 5.8.0,
+# Benchmark toolchain image: Gmsh 5.0.0, TetGen 1.6.3, MMG 5.8.0,
 # Netgen 6.2.2608 (nglib) and Triangle (2005 source, 32-bit), plus a Rust
 # toolchain. The versions match benchmarks/README.md.
 #
@@ -16,8 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxcursor1 libxinerama1 libfontconfig1 libfreetype6 \
     && rm -rf /var/lib/apt/lists/*
 
-# Gmsh 4.14.0 Linux64 SDK (CLI with OpenCASCADE and HXT).
-ARG GMSH_VERSION=4.14.0
+# Gmsh 5.0.0 Linux64 SDK (CLI with OpenCASCADE and HXT).
+ARG GMSH_VERSION=5.0.0
 RUN curl -fsSLo /tmp/gmsh.tgz \
         "https://gmsh.info/bin/Linux/gmsh-${GMSH_VERSION}-Linux64-sdk.tgz" \
     && tar -xzf /tmp/gmsh.tgz -C /opt \

@@ -420,7 +420,7 @@ fn comparison_section(report: &Report) -> String {
             "rmsh-frontal-delaunay-2d" => &["gmsh", "triangle"],
             "rmsh-delaunay-3d" => &["gmsh", "tetgen"],
             "rmsh-frontal-3d" => &["gmsh-frontal"],
-            "rmsh-hxt-3d" => &["gmsh-hxt"],
+            "rmsh-hxt-3d" => &["gmsh-hxt", "gmsh-pdel3d"],
             _ => &[],
         }
     }

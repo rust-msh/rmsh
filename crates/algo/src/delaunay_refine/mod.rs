@@ -30,12 +30,12 @@ pub(crate) mod refine;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::mesh_optimize::signed_volume_tet;
-use crate::tet_complex::{TetComplex, TetId, VertexKind, face_key};
+use crate::tet_complex::{FastMap, FastSet, TetComplex, TetId, VertexKind, face_key};
 use crate::vec3::dist;
 
 /// Parameters of the candidate mesher.
@@ -112,10 +112,10 @@ pub(crate) struct Mesher {
     pub ins_radius: Vec<f64>,
     /// The boundary edges (split segments replace their parent).
     pub segments: Vec<[u32; 2]>,
-    pub seg_set: HashSet<[u32; 2]>,
+    pub seg_set: FastSet<[u32; 2]>,
     /// The other end points of the segments at each vertex, in step with
     /// `segments`.
-    pub seg_ends: HashMap<u32, Vec<u32>>,
+    pub seg_ends: FastMap<u32, Vec<u32>>,
     /// The boundary facets, outward oriented (splits replace their parent).
     pub facets: Vec<[u32; 3]>,
     /// The facets that are their own planar patch (curved facets): those
@@ -239,8 +239,8 @@ impl Mesher {
             node_ids: Vec::new(),
             ins_radius: Vec::new(),
             segments: Vec::new(),
-            seg_set: HashSet::new(),
-            seg_ends: HashMap::new(),
+            seg_set: FastSet::default(),
+            seg_ends: FastMap::default(),
             skipped_facets: HashSet::new(),
             facets: Vec::new(),
             singles: Vec::new(),
@@ -293,24 +293,24 @@ impl Mesher {
             sup([1.0, -1.0, -1.0]),
             sup([-1.0, -1.0, 1.0]),
         ];
-        let mut hint =
-            m.cx.create_tet(t)
-                .map_err(|_| "super tetrahedron is degenerate".to_string())?;
-        // Insert the boundary vertices in random order (expected O(n log n)).
-        let order = shuffle(b.points.len(), 0x0de1a0);
-        for i in order {
+        m.cx.create_tet(t)
+            .map_err(|_| "super tetrahedron is degenerate".to_string())?;
+        let mut nearby = Nearby::new(lo, 2.0 * r);
+        // Random order: expected O(n log n).
+        for i in shuffle(b.points.len(), 0x0de1a0) {
             let node = b.node_ids[i];
             let p = b.points[i];
             let before = m.cx.verts.len();
+            let hint = nearby.find(p).and_then(|v| m.cx.star(v).next());
             let out =
-                m.cx.insert(p, VertexKind::Boundary, Some(hint))
+                m.cx.insert(p, VertexKind::Boundary, hint)
                     .map_err(|e| format!("boundary vertex {} could not be inserted: {e:?}", i))?;
             while m.node_ids.len() < m.cx.verts.len() {
                 let idx = m.node_ids.len();
                 m.node_ids.push(if idx == before { node } else { u64::MAX });
                 m.ins_radius.push(0.0);
             }
-            hint = *out.new_tets.last().unwrap();
+            nearby.add(p, out.vertex);
         }
         // segments and facets in kernel ids
         let mut id_of = vec![u32::MAX; b.points.len()];
@@ -464,8 +464,50 @@ pub(crate) fn key2(a: u32, b: u32) -> [u32; 2] {
     if a < b { [a, b] } else { [b, a] }
 }
 
+/// The vertices inserted so far, by cell, to start the walk to the next point
+/// close to it. The points come in random order, so without this every walk
+/// crosses the whole complex.
+struct Nearby {
+    lo: [f64; 3],
+    extent: f64,
+    /// The latest vertex in each cell of the grids in [`Self::GRIDS`].
+    cells: FastMap<[u32; 4], u32>,
+}
+
+impl Nearby {
+    /// Cells per axis, finest grid first.
+    const GRIDS: [u32; 4] = [128, 32, 8, 2];
+
+    fn new(lo: [f64; 3], extent: f64) -> Self {
+        Self {
+            lo,
+            extent,
+            cells: FastMap::default(),
+        }
+    }
+
+    fn keys(&self, p: [f64; 3]) -> [[u32; 4]; 4] {
+        Self::GRIDS.map(|n| {
+            let [x, y, z] =
+                [0, 1, 2].map(|k| ((p[k] - self.lo[k]) / self.extent * f64::from(n)) as u32);
+            [n, x, y, z]
+        })
+    }
+
+    /// A vertex near `p`.
+    fn find(&self, p: [f64; 3]) -> Option<u32> {
+        (self.keys(p).iter()).find_map(|key| self.cells.get(key).copied())
+    }
+
+    fn add(&mut self, p: [f64; 3], v: u32) {
+        for key in self.keys(p) {
+            self.cells.insert(key, v);
+        }
+    }
+}
+
 /// Deterministic Fisher–Yates shuffle of `0..n`.
-pub(crate) fn shuffle(n: usize, seed: u64) -> Vec<usize> {
+fn shuffle(n: usize, seed: u64) -> Vec<usize> {
     let mut order: Vec<usize> = (0..n).collect();
     let mut state = seed | 1;
     for k in (1..n).rev() {

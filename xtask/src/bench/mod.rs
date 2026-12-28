@@ -91,6 +91,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
         "gmsh",
         "gmsh-frontal",
         "gmsh-hxt",
+        "gmsh-pdel3d",
         "tetgen",
         "mmg",
         "netgen",

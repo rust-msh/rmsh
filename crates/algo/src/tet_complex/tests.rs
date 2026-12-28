@@ -197,7 +197,7 @@ fn lattice_degeneracies_stay_valid_and_delaunay() {
     check_hull(&cx);
     // no flat tetrahedron survived the exact degeneracies
     for t in cx.alive_tets() {
-        assert!(cx.quality(t).min_dihedral_deg > 1.0e-6);
+        assert!(cx.dihedral_range(t).0 > 1.0e-6);
     }
     let volume = total_volume(&cx);
     assert!(

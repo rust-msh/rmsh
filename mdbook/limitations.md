@@ -34,7 +34,7 @@ This page records the real boundaries of the current version. Performance and qu
 ## Benchmark coverage
 
 - The default matrix is mostly a single h=0.4/0.5 point; scaling needs explicit `--size`, and h=0.1 waits until the h=0.2 candidate is fixed.
-- External tools are pinned to Gmsh 4.14.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608 and Triangle (2005 source, 32-bit build); changing versions requires recalibration.
+- External tools are pinned to Gmsh 5.0.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608 and Triangle (2005 source, 32-bit build); changing versions requires recalibration.
 - External tool builds are currently Windows/MSVC-centric; the pinned Docker image covers Linux, but other machines must rebuild following the benchmarks README.
 - fTetWild has no Windows release and needs CGAL/Eigen; it is not included.
 

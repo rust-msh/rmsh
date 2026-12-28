@@ -11,14 +11,15 @@
 //! (`checkflipeligibility`): shared vertices excepted, and — along
 //! pre-existing edges only — a segment running in the new face's plane.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::Mesher;
 use crate::intersect::{self, SegTri, Spot};
 use crate::mesh_optimize::min_dihedral_deg_tet;
 use crate::predicates::{insphere, orient3d};
-use crate::tet_complex::{Direction, EdgeRing, TetId, VertexKind, face_key, max_dihedral_cos};
+use crate::tet_complex::{
+    Direction, EdgeRing, FastSet, TetId, VertexKind, face_key, max_dihedral_cos,
+};
 use crate::vec3::{cross, dist, dot, sub};
 
 /// The feature a flip must stay clear of (TetGen's `flipconstraints`).
@@ -396,7 +397,7 @@ fn lawson_flip(m: &mut Mesher, t: TetId) -> Lawson {
     let q = m.cx.points(t);
     for i in 0..4 {
         let face = m.cx.face(t, i);
-        if m.cx.is_constrained(face_key(face)) {
+        if m.cx.face_constrained(t, i) {
             continue;
         }
         let Some(t2) = m.cx.face_neighbor(t, i) else {
@@ -504,7 +505,7 @@ pub(crate) fn recover_edge_by_flips(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx
             }
             Direction::Face(t, i) => {
                 // a recovered facet is in the way
-                if m.cx.is_constrained(face_key(m.cx.face(t, i))) {
+                if m.cx.face_constrained(t, i) {
                     dbg_recover(|| {
                         format!(
                             "[{}->{}] constrained face",
@@ -582,7 +583,7 @@ fn recover_edge_by_flips_full(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx) -> b
         for c in crossings {
             match c {
                 Crossed::Face(t, i) => {
-                    if !m.cx.is_alive(t) || m.cx.is_constrained(face_key(m.cx.face(t, i))) {
+                    if !m.cx.is_alive(t) || m.cx.face_constrained(t, i) {
                         continue;
                     }
                     if remove_face_by_flips(m, t, i, fc) {
@@ -1299,7 +1300,7 @@ fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
                 if !(f.contains(&v) && f.contains(&w)) {
                     continue;
                 }
-                if !(m.cx.is_constrained(face_key(f)) || m.cx.face_neighbor(t, i).is_none()) {
+                if !(m.cx.face_constrained(t, i) || m.cx.face_neighbor(t, i).is_none()) {
                     continue;
                 }
                 let p = m.cx.face_points(f);
@@ -1717,38 +1718,121 @@ fn tri_area(t: &[[f64; 3]; 3]) -> f64 {
         .sqrt()
 }
 
+/// The triangles of a planar region, binned so that finding the one under a
+/// point does not visit them all.
+struct PlanarRegion {
+    tris: Vec<[[f64; 3]; 3]>,
+    /// The two coordinates the region is projected on.
+    axes: [usize; 2],
+    origin: [f64; 2],
+    cell: [f64; 2],
+    /// Cells per axis.
+    n: usize,
+    bins: Vec<Vec<u32>>,
+}
+
+impl PlanarRegion {
+    fn new(tris: Vec<[[f64; 3]; 3]>) -> Self {
+        let normal = tris.iter().fold([0.0f64; 3], |sum, t| {
+            let c = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            [0, 1, 2].map(|k| sum[k] + c[k].abs())
+        });
+        let widest = (0..3).fold(0, |w, k| if normal[k] > normal[w] { k } else { w });
+        let axes = [(widest + 1) % 3, (widest + 2) % 3];
+        let (lo, hi) = Self::extent(tris.iter().flatten(), axes);
+        let n = (tris.len() as f64).sqrt().ceil().max(1.0) as usize;
+        let mut region = Self {
+            tris,
+            axes,
+            origin: lo,
+            cell: [0, 1].map(|k| (hi[k] - lo[k]) / n as f64),
+            n,
+            bins: vec![Vec::new(); n * n],
+        };
+        // wider than the rounding of a centroid
+        let pad = [0, 1].map(|k| 1.0e-9 * (hi[k] - lo[k]));
+        for i in 0..region.tris.len() {
+            let (lo, hi) = Self::extent(region.tris[i].iter(), axes);
+            for x in region.index(0, lo[0] - pad[0])..=region.index(0, hi[0] + pad[0]) {
+                for y in region.index(1, lo[1] - pad[1])..=region.index(1, hi[1] + pad[1]) {
+                    region.bins[x * n + y].push(i as u32);
+                }
+            }
+        }
+        region
+    }
+
+    fn extent<'a>(
+        pts: impl Iterator<Item = &'a [f64; 3]>,
+        axes: [usize; 2],
+    ) -> ([f64; 2], [f64; 2]) {
+        pts.fold(
+            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+            |(lo, hi), p| {
+                (
+                    [0, 1].map(|k| lo[k].min(p[axes[k]])),
+                    [0, 1].map(|k| hi[k].max(p[axes[k]])),
+                )
+            },
+        )
+    }
+
+    /// The cell of a coordinate; points beyond the region go to its border.
+    fn index(&self, k: usize, x: f64) -> usize {
+        // a negative or NaN quotient casts to zero
+        (((x - self.origin[k]) / self.cell[k]) as usize).min(self.n - 1)
+    }
+
+    /// Whether a point of the plane lies in the region.
+    fn contains(&self, p: [f64; 3]) -> bool {
+        let [x, y] = [0, 1].map(|k| self.index(k, p[self.axes[k]]));
+        self.bins[x * self.n + y]
+            .iter()
+            .any(|&i| intersect::spot_in_plane(p, self.tris[i as usize]).is_some())
+    }
+}
+
 /// Constrain every face of the complex that lies in the patch's plane with
 /// its interior in the patch's region; verify that they cover the region.
+///
+/// The faces are found from the patch's own vertices outward: whatever covers
+/// the region is connected to them.
 fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
-    let tris: Vec<[[f64; 3]; 3]> = patch
-        .iter()
-        .map(|&i| m.cx.face_points(m.facets[i]))
-        .collect();
-    let plane = tris[0];
-    let mut covered: HashSet<[u32; 3]> = HashSet::new();
+    let region = PlanarRegion::new(
+        patch
+            .iter()
+            .map(|&i| m.cx.face_points(m.facets[i]))
+            .collect(),
+    );
+    let plane = region.tris[0];
+    let own: FastSet<[u32; 3]> = patch.iter().map(|&i| face_key(m.facets[i])).collect();
+    let mut front: Vec<u32> = patch.iter().flat_map(|&i| m.facets[i]).collect();
+    let mut reached: FastSet<u32> = front.iter().copied().collect();
+    let mut seen: FastSet<[u32; 3]> = FastSet::default();
+    let mut covered: Vec<[u32; 3]> = Vec::new();
     let mut area = 0.0;
-    for t in m.cx.alive_tets() {
-        for i in 0..4 {
-            let face = m.cx.face(t, i);
-            let key = face_key(face);
-            if m.cx.is_constrained(key) || covered.contains(&key) {
-                continue;
-            }
-            let fp = m.cx.face_points(face);
-            if !in_plane(plane, &fp) {
-                continue;
-            }
-            let c = centroid(&fp);
-            if tris
-                .iter()
-                .any(|tri| intersect::spot_in_plane(c, *tri).is_some())
-            {
-                covered.insert(key);
+    front.sort_unstable();
+    front.dedup();
+    while let Some(v) = front.pop() {
+        for t in m.cx.star(v) {
+            for i in 0..4 {
+                let face = m.cx.face(t, i);
+                let key = face_key(face);
+                if !face.contains(&v) || !seen.insert(key) || m.cx.face_constrained(t, i) {
+                    continue;
+                }
+                let fp = m.cx.face_points(face);
+                if !own.contains(&key) && !(in_plane(plane, &fp) && region.contains(centroid(&fp)))
+                {
+                    continue;
+                }
+                covered.push(key);
                 area += tri_area(&fp);
+                front.extend(face.into_iter().filter(|&x| reached.insert(x)));
             }
         }
     }
-    let want: f64 = tris.iter().map(tri_area).sum();
+    let want: f64 = region.tris.iter().map(tri_area).sum();
     if covered.is_empty() || (area - want).abs() > 1.0e-9 * want.max(1.0) {
         return Err(format!(
             "a planar boundary region is not covered by the mesh ({area:.6} of {want:.6})"
@@ -1927,7 +2011,7 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
         for t in m.cx.alive_tets() {
             for i in 0..4 {
                 let k = face_key(m.cx.face(t, i));
-                if m.cx.is_constrained(k) {
+                if m.cx.face_constrained(t, i) {
                     keys.insert(k);
                 }
             }
@@ -1942,7 +2026,8 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
             missing_segments(m)
         )
     });
-    let mut layer: HashMap<TetId, u32> = HashMap::new();
+    const UNSEEN: u32 = u32::MAX;
+    let mut layer = vec![UNSEEN; m.cx.next_tet() as usize];
     let mut queue = VecDeque::new();
     for t in m.cx.alive_tets() {
         let touches_super =
@@ -1950,7 +2035,7 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
                 .iter()
                 .any(|&v| m.cx.vertex(v).kind == VertexKind::Super);
         if touches_super {
-            layer.insert(t, 0);
+            layer[t as usize] = 0;
             queue.push_back(t);
         }
     }
@@ -1964,18 +2049,18 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
                 let Some(nb) = m.cx.face_neighbor(t, i) else {
                     continue;
                 };
-                if m.cx.is_constrained(face_key(m.cx.face(t, i))) {
+                if m.cx.face_constrained(t, i) {
                     next.push(nb);
-                } else if let Entry::Vacant(slot) = layer.entry(nb) {
-                    slot.insert(depth);
+                } else if layer[nb as usize] == UNSEEN {
+                    layer[nb as usize] = depth;
                     queue.push_back(nb);
                 }
             }
         }
         depth += 1;
         for t in next.drain(..) {
-            if let Entry::Vacant(slot) = layer.entry(t) {
-                slot.insert(depth);
+            if layer[t as usize] == UNSEEN {
+                layer[t as usize] = depth;
                 queue.push_back(t);
             }
         }
@@ -1983,30 +2068,15 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
             break;
         }
     }
-    let removed = m.cx.alive_tets().filter(|t| layer[t] % 2 == 0);
+    let removed = m.cx.alive_tets().filter(|&t| layer[t as usize] % 2 == 0);
     let removed: Vec<TetId> = removed.collect();
     m.cx.delete_tets(&removed);
     // every constrained face — a recovered facet or a face of a planar
     // patch — is now the face of exactly one tetrahedron
-    let mut constrained: HashSet<[u32; 3]> = HashSet::new();
     for t in m.cx.alive_tets() {
         for i in 0..4 {
-            let key = face_key(m.cx.face(t, i));
-            if m.cx.is_constrained(key) {
-                constrained.insert(key);
-            }
-        }
-    }
-    for key in constrained {
-        let (a, b) = m.cx.face_tets(key);
-        match (a, b) {
-            (Some(_), None) => {}
-            (None, _) => {
-                return Err(format!(
-                    "the boundary face {key:?} is not a face of the mesh"
-                ));
-            }
-            (Some(_), Some(_)) => {
+            if m.cx.face_constrained(t, i) && m.cx.face_neighbor(t, i).is_some() {
+                let key = face_key(m.cx.face(t, i));
                 return Err(format!(
                     "the boundary does not separate the domain from its exterior at {key:?}"
                 ));
@@ -2014,4 +2084,35 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bins only skip triangles that cannot contain the point.
+    #[test]
+    fn a_planar_region_is_the_union_of_its_triangles() {
+        // an L of unit squares in a slanted plane, next to a long sliver
+        let at = |x: f64, y: f64| [x, y, 0.5 * x - 0.25 * y];
+        let mut tris = vec![[at(0.0, 3.0), at(9.0, 3.0), at(9.0, 3.125)]];
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0)] {
+            let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let [a, b, c, d] = corners.map(|(u, v)| at(x + u, y + v));
+            tris.extend([[a, b, c], [a, c, d]]);
+        }
+        let region = PlanarRegion::new(tris.clone());
+        let mut inside = 0;
+        for i in -8..80 {
+            for j in -8..32 {
+                let p = at(f64::from(i) * 0.125, f64::from(j) * 0.125);
+                let expected = tris
+                    .iter()
+                    .any(|t| intersect::spot_in_plane(p, *t).is_some());
+                assert_eq!(region.contains(p), expected, "{p:?}");
+                inside += usize::from(expected);
+            }
+        }
+        assert!(inside > 0);
+    }
 }

@@ -4,12 +4,14 @@
 //! 3-D: writes the case's analytic CAD primitive (box / sphere) in a `.geo`
 //! and meshes with `-3`. Output is parsed back with `rmsh_io`.
 //!
-//! Three algorithm variants are registered so the 3-D comparison is
+//! Four algorithm variants are registered so the 3-D comparison is
 //! algorithm-matched with the rmsh meshers:
 //!
 //! - `gmsh`          — 2-D Frontal-Delaunay, 3-D Delaunay (`Algorithm3D = 1`)
 //! - `gmsh-frontal`  — 3-D Frontal (`Algorithm3D = 4`)
 //! - `gmsh-hxt`      — 3-D HXT (`Algorithm3D = 10`)
+//! - `gmsh-pdel3d`   — the parallel Delaunay mesher that is the default of
+//!   Gmsh 5 (`Algorithm3D = 11`), on every core like the rmsh meshers
 
 use std::path::Path;
 use std::process::Command;
@@ -29,6 +31,10 @@ pub struct Gmsh;
 pub struct GmshFrontal;
 /// The Gmsh 3-D HXT variant.
 pub struct GmshHxt;
+/// The Gmsh 5 parallel Delaunay variant.
+pub struct GmshPdel3d;
+
+const ALGO_PDEL3D: u32 = 11;
 
 impl ToolAdapter for Gmsh {
     fn id(&self) -> &'static str {
@@ -110,6 +116,42 @@ impl ToolAdapter for GmshHxt {
         workdir: &Path,
     ) -> Result<AdapterOutput, AdapterError> {
         run_gmsh(bin, case, timeout, workdir, 10, "HXT")
+    }
+
+    fn startup(&self, bin: &ToolBinary, timeout: Duration, workdir: &Path) -> Option<f64> {
+        gmsh_startup(bin, timeout, workdir)
+    }
+}
+
+impl ToolAdapter for GmshPdel3d {
+    fn id(&self) -> &'static str {
+        "gmsh-pdel3d"
+    }
+
+    fn supported_dims(&self) -> &'static [u8] {
+        &[3]
+    }
+
+    fn discover(&self) -> Option<ToolBinary> {
+        discover_gmsh("gmsh-pdel3d")
+    }
+
+    fn run(
+        &self,
+        bin: &ToolBinary,
+        case: &Case,
+        _surface: Option<&Mesh>,
+        timeout: Duration,
+        workdir: &Path,
+    ) -> Result<AdapterOutput, AdapterError> {
+        run_gmsh(
+            bin,
+            case,
+            timeout,
+            workdir,
+            ALGO_PDEL3D,
+            "parallel Delaunay",
+        )
     }
 
     fn startup(&self, bin: &ToolBinary, timeout: Duration, workdir: &Path) -> Option<f64> {
@@ -310,6 +352,10 @@ pub fn write_geo_3d(cad: &CadPrimitive, size: f64, algo_3d: u32) -> String {
     out.push_str(&format!("Mesh.CharacteristicLengthMin = {size:.17};\n"));
     out.push_str(&format!("Mesh.CharacteristicLengthMax = {size:.17};\n"));
     out.push_str(&format!("Mesh.Algorithm3D = {algo_3d};\n"));
+    if algo_3d == ALGO_PDEL3D {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        out.push_str(&format!("General.NumThreads = {threads};\n"));
+    }
     out
 }
 
@@ -353,6 +399,8 @@ mod tests {
         let geo = write_geo_3d(&cad, 0.4, 10);
         assert!(geo.contains("Sphere(1) = { 0.00000000000000000, 0.00000000000000000, 0.00000000000000000, 1.00000000000000000 };"));
         assert!(geo.contains("Mesh.Algorithm3D = 10;"));
+        assert!(!geo.contains("NumThreads"));
+        assert!(write_geo_3d(&cad, 0.4, ALGO_PDEL3D).contains("General.NumThreads = "));
     }
 
     #[test]

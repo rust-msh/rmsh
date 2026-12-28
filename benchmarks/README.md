@@ -80,6 +80,8 @@ external (discovered via env var, `PATH`, or a known install root):
   primitive (box / sphere).
 - `gmsh-frontal` — 3-D Frontal (`Mesh.Algorithm3D = 4`), verified.
 - `gmsh-hxt` — 3-D HXT (`Mesh.Algorithm3D = 10`), verified.
+- `gmsh-pdel3d` — the parallel Delaunay mesher that is the default of Gmsh 5
+  (`Mesh.Algorithm3D = 11`), on every core. Needs Gmsh 5; verified.
 - `tetgen` (`TETGEN_EXE`) — verified against TetGen 1.6.3; writes the closed
   surface as a PLC and runs `-pq1.414 -o1 -a<h³/6√2>`.
 - `mmg` (`MMG_EXE`, `mmg3d`) — verified against MMG 5.8.0, built from the
@@ -107,7 +109,7 @@ needs CGAL/Eigen.
 
 The tools are not shipped with the repo. Two verified setups exist:
 
-- **Pinned Linux image**: `benchmarks/docker/Dockerfile` builds Gmsh 4.14.0,
+- **Pinned Linux image**: `benchmarks/docker/Dockerfile` builds Gmsh 5.0.0,
   TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608 and Triangle 2005/32-bit on Ubuntu
   24.04. This is the reference toolchain for the weekly full matrix.
 - **Local Windows/MSVC** (the setup used for the numbers below):
@@ -227,7 +229,7 @@ above `1.5x + 1e-3`. `--strict` also fails on runs missing from the baseline.
 
 ### Docker toolchain
 
-`benchmarks/docker/Dockerfile` pins all five external meshers (Gmsh 4.14.0,
+`benchmarks/docker/Dockerfile` pins all five external meshers (Gmsh 5.0.0,
 TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608, Triangle 2005/32-bit) on top of
 Ubuntu 24.04 and a Rust toolchain. It is built by
 `.github/workflows/bench-docker.yml` on a weekly schedule and on manual
@@ -247,7 +249,30 @@ docker run --rm \
 The repository is mounted at run time, so the image measures the checked-out
 code rather than a snapshot. Reports land in `bench-out/`.
 
+## Against Gmsh 5 on larger meshes
+
+Unit cube, uniform target size `h`, volume meshing only, 24 logical cores,
+one run each. rmsh is `volume_mesh_from_surface` on 24 threads; Gmsh 5.0.0 is
+`pdel3d`. Interior elements of rmsh follow the surface by grading and grow to
+about `2h`, so the element counts differ: compare the rates.
+
+| h | mesher | threads | tets | s | tets/s | min dihedral |
+|---:|---|---:|---:|---:|---:|---:|
+| 0.05 | rmsh | 24 | 20397 | 0.62 | 33 k | 26.8° |
+| 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
+| 0.03 | rmsh | 24 | 61733 | 1.66 | 37 k | 25.2° |
+| 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
+| 0.015 | rmsh | 24 | 274146 | 12.67 | 22 k | 24.9° |
+| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.20 | 971 k | – |
+| 0.015 | gmsh-pdel3d | 8 | 1166617 | 0.53 | 2196 k | – |
+
+rmsh reaches a better worst angle and is far slower. Its insertion and
+refinement run on one thread; the optimizer is parallel and takes most of the
+time at `h = 0.015` (4.8 s without it).
+
 ## What the numbers say (release, 2026-12-27, reps 3)
+
+> The gmsh rows below are from Gmsh 4.14.0.
 
 > **The rmsh rows below predate the recovery / optimizer fixes of
 > 2026-12-28** (see `CHANGELOG.md`); `baseline.json` holds the current ones.
@@ -631,7 +656,7 @@ correctness.
 
 - Performance numbers are only meaningful in release builds; the harness
   warns in debug.
-- Verified adapters: gmsh 4.14.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608
+- Verified adapters: gmsh 4.14.0 and 5.0.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608
   (`nglib` batch driver), Triangle (2005 source, 32-bit build).
 - The pinned Docker image is the reference Linux toolchain; the Windows/MSVC
   setup above is the one used for the tables.

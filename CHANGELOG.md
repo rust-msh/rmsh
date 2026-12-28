@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   overlapping solids into pieces with matching faces, and `mesh_parts` meshes
   them with shared nodes and triangles on the contacts. In Python,
   `occ.fragment` is available and `mesh.generate` uses it.
+- Benchmark tool `gmsh-pdel3d`: the parallel Delaunay mesher of Gmsh 5.
 - CI (`.github/workflows/ci.yml`): `cargo test` on Ubuntu and Windows,
   a blocking clippy gate, a rustfmt check, and a Python wheel + e2e job.
 - Dependency audit workflow (`.github/workflows/audit.yml`).
@@ -24,7 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   workflow (`.github/workflows/bench.yml`) that gates quality on every
   PR/push over a fast case subset (`--quality-only`, so cross-machine wall
   time is ignored) and runs the full matrix on a weekly schedule.
-- `benchmarks/docker/Dockerfile`: pinned Gmsh 4.14.0, TetGen 1.6.3,
+- `benchmarks/docker/Dockerfile`: pinned Gmsh 5.0.0, TetGen 1.6.3,
   MMG 5.8.0, Netgen 6.2.2608 and Triangle 2005/32-bit on Ubuntu 24.04,
   built and run by `bench-docker.yml` on a weekly schedule or manually.
   The first full run exercised all five adapters on all ten cases.
@@ -81,6 +82,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The constrained Delaunay mesher scales to fine meshes. A planar face with
+  many triangles took quadratic time to match with the mesh, tetrahedra now
+  store their neighbours instead of looking them up in a map of all faces, and
+  each point is located from a nearby vertex. Before optimization, a cube with
+  76 thousand surface triangles takes 4.8 s instead of 35.5 s. Meshes of parts
+  with planar faces differ slightly where points are co-spherical.
 - `surface_remesh` meshes open sheets at the requested size instead of falling
   back to the display tessellation.
 - Python: `mesh.generate(2)` meshes surfaces at the requested size,

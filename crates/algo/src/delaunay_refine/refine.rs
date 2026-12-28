@@ -19,13 +19,11 @@
 //! little p95, so [`Mesher::tetrahedralize`] runs both the bisected and the
 //! guarded refinement and returns the better mesh.
 
-use std::collections::HashSet;
-
 use super::recover;
 use super::{Mesher, RefineParams};
 use crate::intersect;
 use crate::predicates::orient3d;
-use crate::tet_complex::{TetId, VertexKind, circumcenter, face_key};
+use crate::tet_complex::{TetId, VertexKind, circumcenter};
 use crate::vec3::{cross, dist, dot, sub};
 
 /// Why the circumcentre of a tetrahedron cannot be inserted (TetGen's
@@ -233,14 +231,14 @@ fn locate_visible(m: &Mesher, start: TetId, p: [f64; 3]) -> Option<TetId> {
             let fp = m.cx.face_points(face);
             match orient3d(fp[0], fp[1], fp[2], p) {
                 Some(1) => {
-                    if m.cx.is_constrained(face_key(face)) {
+                    if m.cx.face_constrained(t, i) {
                         return None;
                     }
                     next = m.cx.face_neighbor(t, i);
                     break;
                 }
                 // exactly on a facet of the domain boundary
-                Some(0) if m.cx.is_constrained(face_key(face)) => return None,
+                Some(0) if m.cx.face_constrained(t, i) => return None,
                 _ => {}
             }
         }
@@ -281,12 +279,8 @@ fn tri_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
 fn admissible(m: &Mesher, p: [f64; 3], cavity: &[TetId], t: TetId) -> Result<f64, Rejection> {
     let tiny = 1.0e-9 * m.scale;
     let mut radius = m.cx.quality(t).shortest_edge;
-    let mut seen: HashSet<u32> = HashSet::new();
     for &u in cavity {
         for v in m.cx.vertices_of(u) {
-            if !seen.insert(v) {
-                continue;
-            }
             let d = dist(p, m.cx.pos(v));
             radius = radius.min(d);
             if d < tiny {
@@ -302,16 +296,13 @@ fn admissible(m: &Mesher, p: [f64; 3], cavity: &[TetId], t: TetId) -> Result<f64
     }
     // TetGen collects the encroached segments of the whole cavity first; if
     // there is any, the point is rejected before the subfaces are looked at.
-    let mut seen_seg: HashSet<[u32; 2]> = HashSet::new();
     for &u in cavity {
         let v = m.cx.vertices_of(u);
+        let inner = v.map(|x| m.cx.vertex(x).kind == VertexKind::Interior);
         for a in 0..4 {
             for b in (a + 1)..4 {
                 let (x, y) = (v[a], v[b]);
-                if !seen_seg.insert(super::key2(x, y)) {
-                    continue;
-                }
-                if !m.is_segment(x, y) {
+                if inner[a] || inner[b] || !m.is_segment(x, y) {
                     continue;
                 }
                 // strictly inside the diametral ball of the segment
@@ -325,7 +316,7 @@ fn admissible(m: &Mesher, p: [f64; 3], cavity: &[TetId], t: TetId) -> Result<f64
     for &u in cavity {
         for i in 0..4 {
             let face = m.cx.face(u, i);
-            if !m.cx.is_constrained(face_key(face)) {
+            if !m.cx.face_constrained(u, i) {
                 continue;
             }
             let tri = m.cx.face_points(face);

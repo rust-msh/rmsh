@@ -14,12 +14,12 @@
 
 use std::collections::HashSet;
 
+use rayon::prelude::*;
+
 use super::recover::{FLIP_ATTEMPT_BUDGET, FlipCtx, remove_edge_by_flips, remove_face_by_flips};
 use super::{Mesher, RefineParams};
 use crate::predicates::orient3d;
-use crate::tet_complex::{
-    TetId, VertexKind, circumcenter, dihedral_cosines, face_key, max_dihedral_cos,
-};
+use crate::tet_complex::{TetId, VertexKind, circumcenter, dihedral_cosines, max_dihedral_cos};
 use crate::vec3::{cross, dist, dot, sub};
 
 /// Tetrahedra with a dihedral angle at least this large are flat
@@ -38,8 +38,8 @@ const MAX_STALLED_ROUNDS: usize = 3;
 
 /// Whether a tetrahedron is a sliver the optimizer must repair.
 fn is_sliver(m: &Mesher, t: TetId, sliver_deg: f64) -> bool {
-    let q = m.cx.quality(t);
-    q.min_dihedral_deg < SLIVER_MIN_DIH_DEG || q.max_dihedral_deg > sliver_deg
+    let (min, max) = m.cx.dihedral_range(t);
+    min < SLIVER_MIN_DIH_DEG || max > sliver_deg
 }
 
 pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), String> {
@@ -120,16 +120,13 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
 
 /// The slivers to repair, flattest (largest dihedral) first.
 fn pending_slivers(m: &Mesher, sliver_deg: f64) -> Vec<TetId> {
-    let mut pending: Vec<TetId> =
-        m.cx.alive_tets()
-            .filter(|&t| is_sliver(m, t, sliver_deg))
-            .collect();
-    pending.sort_by(|&x, &y| {
-        m.cx.quality(y)
-            .max_dihedral_deg
-            .total_cmp(&m.cx.quality(x).max_dihedral_deg)
-    });
-    pending
+    let mut pending: Vec<(f64, TetId)> = (0..m.cx.next_tet())
+        .into_par_iter()
+        .filter(|&t| m.cx.is_alive(t) && is_sliver(m, t, sliver_deg))
+        .map(|t| (m.cx.dihedral_range(t).1, t))
+        .collect();
+    pending.sort_by(|x, y| y.0.total_cmp(&x.0));
+    pending.into_iter().map(|(_, t)| t).collect()
 }
 
 /// TetGen's `repair_tet` with flips only: remove the sliver's worst edge,
@@ -141,7 +138,7 @@ fn repair_sliver_by_flips(m: &mut Mesher, t: TetId, sliver_deg: f64) -> bool {
     if !is_sliver(m, t, sliver_deg) {
         return false;
     }
-    let angle = m.cx.quality(t).max_dihedral_deg;
+    let angle = m.cx.dihedral_range(t).1;
     let cos_in = angle.to_radians().cos();
     let fc = FlipCtx {
         seg: None,
@@ -176,8 +173,7 @@ fn repair_sliver_by_flips(m: &mut Mesher, t: TetId, sliver_deg: f64) -> bool {
         if !m.cx.is_alive(t) {
             return true;
         }
-        let key = face_key(m.cx.face(t, i));
-        if m.cx.is_constrained(key) {
+        if m.cx.face_constrained(t, i) {
             continue;
         }
         m.reset_flip_budget(FLIP_ATTEMPT_BUDGET);
@@ -256,7 +252,7 @@ fn perturb_sliver(m: &mut Mesher, t: TetId) -> bool {
     {
         return false;
     }
-    let cos_in = m.cx.quality(t).max_dihedral_deg.to_radians().cos();
+    let cos_in = m.cx.dihedral_range(t).1.to_radians().cos();
     if move_vertex_to_improve(m, start, cos_in) {
         m.stats.slivers_repaired += 1;
         return true;
@@ -409,7 +405,7 @@ fn collapse_sliver(m: &mut Mesher, t: TetId) -> bool {
     let Some((_len, free, fixed)) = best else {
         return false;
     };
-    let cos_in = m.cx.quality(t).max_dihedral_deg.to_radians().cos();
+    let cos_in = m.cx.dihedral_range(t).1.to_radians().cos();
     // the free vertex moves onto the fixed one: check its star first
     let star: Vec<TetId> = m.cx.star(free).collect();
     if star.is_empty() {
@@ -586,7 +582,7 @@ fn boundary_neighbours(m: &Mesher, v: u32) -> Vec<u32> {
             if !face.contains(&v) {
                 continue;
             }
-            if m.cx.is_constrained(face_key(face)) || m.cx.face_neighbor(t, i).is_none() {
+            if m.cx.face_constrained(t, i) || m.cx.face_neighbor(t, i).is_none() {
                 for &x in &face {
                     if x != v {
                         set.push(x);
@@ -611,7 +607,7 @@ fn incident_normal(m: &Mesher, v: u32) -> Option<[f64; 3]> {
             if !face.contains(&v) {
                 continue;
             }
-            if !(m.cx.is_constrained(face_key(face)) || m.cx.face_neighbor(t, i).is_none()) {
+            if !(m.cx.face_constrained(t, i) || m.cx.face_neighbor(t, i).is_none()) {
                 continue;
             }
             let p = m.cx.face_points(face);

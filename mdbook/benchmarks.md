@@ -44,7 +44,7 @@ rmsh:
 
 External tools:
 
-- Gmsh 4.14.0: Delaunay, Frontal, HXT variants
+- Gmsh 5.0.0: Delaunay, Frontal, HXT and parallel Delaunay (`pdel3d`) variants
 - TetGen 1.6.3: PLC input, `-pq1.414 -o1`
 - MMG 5.8.0: remeshes a coarse quality-gated rmsh volume
 - Netgen 6.2.2608: `nglib` batch driver, STL input
@@ -88,7 +88,7 @@ The committed baseline is generated with `--tool rmsh` (only rmsh implementation
 
 ### Docker toolchain
 
-`benchmarks/docker/Dockerfile` pins all five external meshers (Gmsh 4.14.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608, Triangle 2005/32-bit) on Ubuntu 24.04 with a Rust toolchain. `.github/workflows/bench-docker.yml` builds it weekly or on manual dispatch. To run it locally:
+`benchmarks/docker/Dockerfile` pins all five external meshers (Gmsh 5.0.0, TetGen 1.6.3, MMG 5.8.0, Netgen 6.2.2608, Triangle 2005/32-bit) on Ubuntu 24.04 with a Rust toolchain. `.github/workflows/bench-docker.yml` builds it weekly or on manual dispatch. To run it locally:
 
 ```sh
 docker build -f benchmarks/docker/Dockerfile -t rmsh-bench .
