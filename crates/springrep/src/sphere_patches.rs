@@ -6,7 +6,7 @@
 //! three mature alternatives:
 //!
 //! - [`SphereStrategy::CubeSphere`]: six pole-free cube patches (cube-sphere);
-//! - [`SphereStrategy::BandCaps`]: a lat-long band plus two pole-cap fans;
+//! - [`SphereStrategy::BandCaps`]: a lat-long band plus two pole caps;
 //! - [`SphereStrategy::EquatorSplit`]: two hemispheres split at the equator,
 //!   each a band with one pole cap, welded at the equator ring.
 //!
@@ -15,7 +15,7 @@
 //! relocate + swap optimization passes).
 
 use std::collections::HashMap;
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 use rmsh_algo::{Domain2D, FrontalDelaunay2D, MeshParams, Mesher2D};
 use rmsh_model::{Element, ElementType, Mesh, Node};
@@ -23,6 +23,11 @@ use springrep::geom::Surface;
 
 use crate::surface_remesh::{NodeRegistry, RemeshOptions, RemeshReport, SphereStrategy};
 use crate::{Result, SpringrepError};
+
+/// Where the lat-long band ends and the pole caps begin. Every parallel of the
+/// band carries as many vertices as the equator, so they crowd toward the
+/// poles; up to here their spacing shrinks by no more than a factor 0.71.
+const CAP_LATITUDE: f64 = FRAC_PI_4;
 
 /// Remesh a sphere face with the selected strategy.
 pub(crate) fn remesh_sphere(
@@ -222,8 +227,8 @@ fn band_mesh(
 
     let mut boundary: Vec<[f64; 2]> = Vec::new();
     let mut node_of_uv: HashMap<(u64, u64), u64> = HashMap::new();
-    let mut bottom_ring: Vec<u64> = Vec::new();
-    let mut top_ring: Vec<u64> = Vec::new();
+    let mut bottom_ring: Vec<(f64, u64)> = Vec::new();
+    let mut top_ring: Vec<(f64, u64)> = Vec::new();
 
     // Bottom ring (u 0 -> 2*pi at v_lo).
     for i in 0..=n_u {
@@ -235,7 +240,7 @@ fn band_mesh(
             registry.add([p.x, p.y, p.z])
         };
         if i < n_u {
-            bottom_ring.push(node);
+            bottom_ring.push((u, node));
         }
         push_boundary([u, v_lo], node, &mut boundary, &mut node_of_uv);
     }
@@ -253,7 +258,7 @@ fn band_mesh(
             let p = surface.eval(u, v_hi);
             registry.add([p.x, p.y, p.z])
         };
-        top_ring.push(node);
+        top_ring.push((u, node));
         push_boundary([u, v_hi], node, &mut boundary, &mut node_of_uv);
     }
     // Left seam (v_hi -> v_lo at u = 0), excluding both endpoints.
@@ -320,64 +325,78 @@ fn band_mesh(
         ]);
     }
 
-    if cap_hi {
-        cap_ring(
-            &mut registry,
-            &mut triangles,
-            &top_ring,
-            center,
-            true,
-            surface,
-        );
-    }
-    if cap_lo {
-        cap_ring(
-            &mut registry,
-            &mut triangles,
-            &bottom_ring,
-            center,
-            false,
-            surface,
-        );
+    for (wanted, ring, v) in [(cap_hi, &top_ring, v_hi), (cap_lo, &bottom_ring, v_lo)] {
+        if wanted {
+            cap_mesh(
+                &mut registry,
+                &mut triangles,
+                ring,
+                v,
+                surface,
+                center,
+                &params,
+            )?;
+        }
     }
 
     Ok(registry.into_mesh(triangles))
 }
 
-/// Fan the boundary ring to the pole at `v = +/- pi/2`.
-fn cap_ring(
+/// Mesh the cap between a ring of constant latitude and its pole. The plane
+/// is the stereographic projection from the opposite pole, which keeps
+/// angles and changes lengths by less than a fifth over a 45 degree cap.
+/// `ring` holds the longitude and the node of every ring vertex.
+fn cap_mesh(
     registry: &mut NodeRegistry,
     triangles: &mut Vec<[u64; 3]>,
-    ring: &[u64],
-    center: [f64; 3],
-    north: bool,
+    ring: &[(f64, u64)],
+    ring_v: f64,
     surface: &Surface,
-) {
-    if ring.len() < 3 {
-        return;
+    center: [f64; 3],
+    params: &MeshParams,
+) -> Result<()> {
+    let mut ring = ring.to_vec();
+    ring.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let side = ring_v.signum();
+    let rho = 2.0 * (0.5 * (FRAC_PI_2 - ring_v.abs())).tan();
+    let mut outer: Vec<[f64; 2]> = Vec::with_capacity(ring.len());
+    let mut node_of: HashMap<(u64, u64), u64> = HashMap::new();
+    for &(u, node) in &ring {
+        push_boundary(
+            [rho * u.cos(), rho * u.sin()],
+            node,
+            &mut outer,
+            &mut node_of,
+        );
     }
-    let pole_v = if north { FRAC_PI_2 } else { -FRAC_PI_2 };
-    let pole = surface.eval(0.0, pole_v);
-    let pole_point = [pole.x, pole.y, pole.z];
-    let pole_id = registry.add(pole_point);
-    for i in 0..ring.len() {
-        let a = ring[i];
-        let b = ring[(i + 1) % ring.len()];
+    let mesh2d = FrontalDelaunay2D::new()
+        .mesh_2d(&Domain2D::from_outer(outer), params)
+        .map_err(|e| SpringrepError::Remesh(format!("pole cap: {e}")))?;
+    let mut map: HashMap<u64, u64> = HashMap::new();
+    for (id, node) in nodes_by_id(&mesh2d) {
+        let (x, y) = (node.position.x, node.position.y);
+        let gid = match node_of.get(&(x.to_bits(), y.to_bits())) {
+            Some(&g) => g,
+            None => {
+                let v = side * (FRAC_PI_2 - 2.0 * (0.5 * x.hypot(y)).atan());
+                let p = surface.eval(y.atan2(x), v);
+                registry.add([p.x, p.y, p.z])
+            }
+        };
+        map.insert(id, gid);
+    }
+    for element in mesh2d.elements.iter().filter(|e| e.node_ids.len() == 3) {
+        let [a, b, c] = [0, 1, 2].map(|k| map[&element.node_ids[k]]);
         let pa = registry.position(a);
-        let pb = registry.position(b);
-        let normal = cross(sub(pb, pa), sub(pole_point, pa));
-        let outward = [
-            (pa[0] - center[0]) + (pb[0] - center[0]),
-            (pa[1] - center[1]) + (pb[1] - center[1]),
-            (pa[2] - center[2]) + (pb[2] - center[2]),
-        ];
-        let dot = normal[0] * outward[0] + normal[1] * outward[1] + normal[2] * outward[2];
-        if dot < 0.0 {
-            triangles.push([pole_id, b, a]);
+        let n = cross(sub(registry.position(b), pa), sub(registry.position(c), pa));
+        let out = sub(pa, center);
+        if n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0.0 {
+            triangles.push([a, c, b]);
         } else {
-            triangles.push([pole_id, a, b]);
+            triangles.push([a, b, c]);
         }
     }
+    Ok(())
 }
 
 fn remesh_band_caps(
@@ -386,10 +405,16 @@ fn remesh_band_caps(
     radius: f64,
     options: &RemeshOptions,
 ) -> Result<Mesh> {
-    let delta = (options.element_size / radius).clamp(0.15, 0.6);
-    let v0 = -FRAC_PI_2 + delta;
-    let v1 = FRAC_PI_2 - delta;
-    band_mesh(surface, center, radius, v0, v1, true, true, options)
+    band_mesh(
+        surface,
+        center,
+        radius,
+        -CAP_LATITUDE,
+        CAP_LATITUDE,
+        true,
+        true,
+        options,
+    )
 }
 
 fn remesh_equator_split(
@@ -398,9 +423,7 @@ fn remesh_equator_split(
     radius: f64,
     options: &RemeshOptions,
 ) -> Result<Mesh> {
-    let delta = (options.element_size / radius).clamp(0.15, 0.6);
-    let v1 = FRAC_PI_2 - delta;
-    let v0 = -FRAC_PI_2 + delta;
+    let (v0, v1) = (-CAP_LATITUDE, CAP_LATITUDE);
     let north = band_mesh(surface, center, radius, 0.0, v1, false, true, options)?;
     let south = band_mesh(surface, center, radius, v0, 0.0, true, false, options)?;
     // Merge the two hemispheres, welding the shared equator ring by

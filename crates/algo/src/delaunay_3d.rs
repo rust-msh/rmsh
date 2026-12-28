@@ -154,7 +154,10 @@ impl Mesher3D for Delaunay3D {
         // that the legacy mesh fails, or when both pass (or both fail) and it
         // scores higher.
         if let Ok((candidate, _)) = candidate {
-            if candidate_is_better(&candidate, &legacy_best) {
+            // no element need be longer than this: the target size, or the
+            // surface's own edges where those are coarser
+            let size = params.element_size.max(longest_edge(surface));
+            if candidate_is_better(&candidate, &legacy_best, size) {
                 return Ok(candidate);
             }
         }
@@ -164,8 +167,11 @@ impl Mesher3D for Delaunay3D {
 
 /// Whether the TetGen-style candidate should replace the legacy gated mesh:
 /// a candidate that satisfies the roadmap quality gate beats one that does
-/// not; when both do (or both do not), the higher quality score wins.
-fn candidate_is_better(candidate: &Mesh, legacy: &Mesh) -> bool {
+/// not; when both do (or both do not), a legacy mesh with edges beyond twice
+/// `size` loses to a finer candidate, and otherwise the higher quality score
+/// wins. Without the size rule a sphere is best served by joining every
+/// surface triangle to its centre, whatever element size was asked for.
+fn candidate_is_better(candidate: &Mesh, legacy: &Mesh, size: f64) -> bool {
     let gate = crate::corpus::QualityGate::roadmap_hard_gate();
     let candidate_stats = crate::corpus::tet_quality_stats(candidate);
     let legacy_stats = crate::corpus::tet_quality_stats(legacy);
@@ -174,7 +180,26 @@ fn candidate_is_better(candidate: &Mesh, legacy: &Mesh) -> bool {
     if candidate_ok != legacy_ok {
         return candidate_ok;
     }
+    let legacy_edge = longest_edge(legacy);
+    if legacy_edge > 2.0 * size && longest_edge(candidate) < legacy_edge {
+        return true;
+    }
     quality_score(candidate) > quality_score(legacy)
+}
+
+/// The longest element edge of a simplex mesh.
+fn longest_edge(mesh: &Mesh) -> f64 {
+    let mut longest = 0.0_f64;
+    for e in &mesh.elements {
+        for (i, a) in e.node_ids.iter().enumerate() {
+            for b in &e.node_ids[i + 1..] {
+                if let (Some(a), Some(b)) = (mesh.nodes.get(a), mesh.nodes.get(b)) {
+                    longest = longest.max((a.position - b.position).norm());
+                }
+            }
+        }
+    }
+    longest
 }
 
 /// A scalar quality score: higher is better. The minimum dihedral angle

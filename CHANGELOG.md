@@ -48,6 +48,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The `BandCaps` and `EquatorSplit` sphere surfaces no longer crowd nodes at
+  the poles: the band ends at 45 degrees and the caps are meshed in a
+  conformal plane. The smallest surface angle at size 0.1 rises from 5.7 to
+  34 degrees with a quarter fewer triangles, and the volume mesh has no
+  slivers.
+- With the quality gate `Delaunay3D` prefers a finer mesh over one whose
+  edges exceed twice the element size, even when the coarse one has better
+  angles.
 - `Delaunay3D` no longer hangs on some fine surfaces (a sphere at
   `element_size` 0.07): two local flips could undo each other until the pass
   budget ran out. With the quality gate its two candidates now run in

@@ -104,6 +104,66 @@ fn sphere_remesh_strategies_are_closed_and_preserve_volume() {
     }
 }
 
+/// The smallest corner angle of a triangle surface, in degrees.
+fn min_corner_angle(surface: &rmsh_model::Mesh) -> f64 {
+    let mut smallest = 180.0_f64;
+    for e in &surface.elements {
+        let p: Vec<_> = e
+            .node_ids
+            .iter()
+            .map(|n| surface.nodes[n].position)
+            .collect();
+        for i in 0..3 {
+            let (u, v) = (p[(i + 1) % 3] - p[i], p[(i + 2) % 3] - p[i]);
+            let cos = u.dot(&v) / (u.norm() * v.norm());
+            smallest = smallest.min(cos.clamp(-1.0, 1.0).acos().to_degrees());
+        }
+    }
+    smallest
+}
+
+#[test]
+fn sphere_bands_stay_well_shaped_at_the_poles() {
+    use rmsh_springrep::SphereStrategy;
+    // the pole caps used to be fans of one needle per equator segment, the
+    // sharper the finer the mesh (5.7 degrees at size 0.1)
+    let solid = primitives::sphere([0.5, -1.0, 2.0], 2.0).expect("sphere builds");
+    for strategy in [SphereStrategy::BandCaps, SphereStrategy::EquatorSplit] {
+        for size in [0.8, 0.4, 0.2] {
+            let options = RemeshOptions::with_size(size).with_sphere_strategy(strategy);
+            let (surface, _) = surface_remesh(&solid, &options).expect("remesh succeeds");
+            assert!(is_closed(&surface), "{strategy:?} at {size} is not closed");
+            let angle = min_corner_angle(&surface);
+            assert!(angle > 25.0, "{strategy:?} at {size}: {angle:.1} degrees");
+            for node in surface.nodes.values() {
+                let p = node.position;
+                let r = ((p.x - 0.5).powi(2) + (p.y + 1.0).powi(2) + (p.z - 2.0).powi(2)).sqrt();
+                assert!((r - 2.0).abs() < 1e-9, "node off the sphere: {r}");
+            }
+        }
+    }
+}
+
+#[test]
+fn volume_mesh_respects_the_element_size() {
+    use rmsh_algo::{Delaunay3D, MeshParams, Mesher3D};
+    use rmsh_springrep::SphereStrategy;
+    // joining every surface triangle to the centre gives good angles but
+    // elements as long as the radius
+    let solid = primitives::sphere([0.0, 0.0, 0.0], 1.0).expect("sphere builds");
+    let options = RemeshOptions::with_size(0.4).with_sphere_strategy(SphereStrategy::BandCaps);
+    let (surface, _) = surface_remesh(&solid, &options).expect("remesh succeeds");
+    let mesh = Delaunay3D::new()
+        .with_quality_gate()
+        .mesh_3d(&surface, &MeshParams::with_size(0.4))
+        .expect("meshes");
+    assert!(
+        mesh.elements.len() > surface.elements.len() * 3 / 2,
+        "{} tets",
+        mesh.elements.len()
+    );
+}
+
 #[test]
 fn cylinder_remesh_is_closed() {
     let solid =
