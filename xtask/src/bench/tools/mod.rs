@@ -141,12 +141,11 @@ pub fn discover(env_var: &str, exe_names: &[&str], dir_prefixes: &[&str]) -> Opt
 }
 
 fn exe_candidates(path: &Path) -> Vec<PathBuf> {
-    let mut out = vec![path.to_path_buf()];
     #[cfg(windows)]
     if path.extension().is_none() {
-        out.push(path.with_extension("exe"));
+        return vec![path.to_path_buf(), path.with_extension("exe")];
     }
-    out
+    vec![path.to_path_buf()]
 }
 
 /// Run a tool and capture its output, killing it after `timeout`.
