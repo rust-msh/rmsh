@@ -6,10 +6,11 @@
 //! three nodes, fanned from its first node. The pipeline needs more than the
 //! centroid star: an edge-manifold, consistently oriented surface, outward.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use rmsh_model::Mesh;
 
+use crate::tet_complex::{FastMap, FastSet};
 use crate::vec3::{cross, dot, sub};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,11 +40,11 @@ impl Boundary {
             return Err("no boundary polygons".to_string());
         }
         // Fan every polygon; index the vertices by node id.
-        let mut index: HashMap<u64, u32> = HashMap::new();
+        let mut index: FastMap<u64, u32> = FastMap::default();
         let mut points = Vec::new();
         let mut node_ids = Vec::new();
         let mut tris: Vec<[u32; 3]> = Vec::new();
-        let mut lookup = |nid: u64, index: &mut HashMap<u64, u32>| -> Result<u32, String> {
+        let mut lookup = |nid: u64, index: &mut FastMap<u64, u32>| -> Result<u32, String> {
             if let Some(&i) = index.get(&nid) {
                 return Ok(i);
             }
@@ -79,7 +80,7 @@ impl Boundary {
             return Err("the boundary has no triangles".to_string());
         }
         // Distinct positions: the kernel keys its vertices by exact position.
-        let mut seen: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut seen: FastMap<[u64; 3], u32> = FastMap::default();
         for (i, p) in points.iter().enumerate() {
             let key = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
             if seen.insert(key, i as u32).is_some() {
@@ -190,7 +191,7 @@ fn boundary_polygons(mesh: &Mesh) -> Vec<Vec<u64>> {
 /// limit). An edge with other than two triangles is a feature edge. Also
 /// returns the maximal coplanar patches (union-find over the merged edges).
 fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
-    let mut users: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+    let mut users: FastMap<[u32; 2], Vec<usize>> = FastMap::default();
     for (k, t) in b.tris.iter().enumerate() {
         for i in 0..3 {
             let (p, q) = (t[i], t[(i + 1) % 3]);
@@ -237,7 +238,7 @@ fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
             out.push(key);
         }
     }
-    let mut patches: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut patches: FastMap<usize, Vec<usize>> = FastMap::default();
     for k in 0..b.tris.len() {
         let r = find(&mut parent, k);
         patches.entry(r).or_default().push(k);
@@ -251,7 +252,7 @@ fn feature_edges(b: &Boundary) -> (Vec<[u32; 2]>, Vec<Vec<usize>>) {
 /// exactly two triangles walking it in opposite directions, and a single
 /// fan of triangles around every vertex.
 fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), String> {
-    let mut edge_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+    let mut edge_tris: FastMap<[u32; 2], Vec<usize>> = FastMap::default();
     for (k, t) in tris.iter().enumerate() {
         for i in 0..3 {
             let (a, b) = (t[i], t[(i + 1) % 3]);
@@ -330,7 +331,7 @@ fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), Strin
         if fan.is_empty() {
             return Err(format!("boundary vertex {v} has no triangle"));
         }
-        let mut next: HashMap<u32, u32> = HashMap::new();
+        let mut next: FastMap<u32, u32> = FastMap::default();
         for &(a, b) in fan {
             if next.insert(a, b).is_some() {
                 return Err(format!("boundary vertex {v} has a non-manifold link"));
@@ -349,7 +350,7 @@ fn orient_consistently(tris: &mut [[u32; 3]], nverts: usize) -> Result<(), Strin
         }
     }
     // every vertex is used (indices are dense)
-    let used: HashSet<u32> = tris.iter().flat_map(|t| t.iter().copied()).collect();
+    let used: FastSet<u32> = tris.iter().flat_map(|t| t.iter().copied()).collect();
     if used.len() != nverts {
         return Err("a boundary vertex is not used by any triangle".to_string());
     }

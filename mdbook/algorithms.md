@@ -53,7 +53,7 @@ The benchmark and real product path use `Delaunay3D::with_quality_gate()`. When 
 
 1. Recover the boundary with the constrained Delaunay mesher and remove the outside.
 2. Insert the points of a body-centred cubic lattice of the element size, then circumcentres where tetrahedra are still too large or badly shaped. The insertion is parallel and gives the same mesh for every number of threads.
-3. Run the parallel volume optimizer.
+3. Run the parallel volume optimizer, and once more if the result misses the bounds of step 4.
 4. If the smallest dihedral angle is below 15°, or the p95 radius-edge ratio or the sliver fraction misses the hard gate, also build the `Delaunay3D` mesh above, optimize it, and take the better of the two. That mesh is used directly when step 1 or 2 fails, or when `optimize_passes` is 0.
 
 The "raw" variants (`rmsh-delaunay-3d-raw` etc.) are the pure algorithm output with the gate off; their quality is poor on dense curved boundaries. Comparisons against external tools use the product path.

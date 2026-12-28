@@ -39,10 +39,11 @@ mod tests;
 use std::collections::HashSet;
 
 use rayon::prelude::*;
-use rmsh_model::{Element, ElementType, Mesh, Node};
+use rmsh_model::Mesh;
 
 use crate::mesh_optimize::signed_volume_tet;
 use crate::tet_complex::{FastMap, FastSet, TetComplex, TetId, VertexKind, face_key};
+use crate::tet_mesh::{Tet, TetMesh};
 use crate::vec3::dist;
 
 /// Parameters of the candidate mesher.
@@ -235,7 +236,7 @@ impl Mesher {
     /// Fill a closed surface with tetrahedra of the size `h`, smaller only
     /// where the surface triangles are. The result is the same for every
     /// number of threads. It has slivers: they are left to the optimizer.
-    pub(crate) fn fill(surface: &Mesh, h: f64) -> Result<Mesh, String> {
+    pub(crate) fn fill(surface: &Mesh, h: f64) -> Result<TetMesh, String> {
         /// Vertices, and tetrahedra in proportion, fit the 32-bit indices.
         const MAX_POINTS: f64 = 1.5e8;
         let mut m = Mesher::new(boundary::Boundary::from_mesh(surface)?)?;
@@ -483,7 +484,7 @@ impl Mesher {
         let tets: Vec<[u32; 4]> = (self.cx.alive_tets())
             .map(|t| self.cx.vertices_of(t))
             .collect();
-        tet_mesh(&points, &self.node_ids, &tets)
+        Ok(tet_mesh(&points, &self.node_ids, &tets)?.to_mesh())
     }
 }
 
@@ -499,29 +500,30 @@ fn curve_position(p: [f64; 3], h: f64) -> u64 {
     })
 }
 
-/// The mesh of `tets`, with the vertices they use.
-fn tet_mesh(points: &[[f64; 3]], ids: &[u64], tets: &[[u32; 4]]) -> Result<Mesh, String> {
-    let mut mesh = Mesh::new();
-    let mut referenced = vec![false; points.len()];
+/// The mesh of `tets`, with the vertices they use in the order of their ids.
+fn tet_mesh(points: &[[f64; 3]], ids: &[u64], tets: &[[u32; 4]]) -> Result<TetMesh, String> {
+    const UNUSED: u32 = u32::MAX;
+    let mut index = vec![UNUSED; points.len()];
     for &v in tets.iter().flatten() {
-        referenced[v as usize] = true;
+        index[v as usize] = 0;
     }
-    for (vi, p) in points.iter().enumerate().filter(|&(vi, _)| referenced[vi]) {
-        let id = ids[vi];
-        if id == u64::MAX {
-            return Err(format!("vertex {vi} has no node id"));
-        }
-        mesh.add_node(Node::new(id, p[0], p[1], p[2]));
+    let mut order: Vec<usize> = (0..points.len()).filter(|&v| index[v] != UNUSED).collect();
+    order.par_sort_unstable_by_key(|&v| ids[v]);
+    if let Some(&v) = order.last().filter(|&&v| ids[v] == u64::MAX) {
+        return Err(format!("vertex {v} has no node id"));
     }
-    for (k, t) in tets.iter().enumerate() {
-        let nodes = t.iter().map(|&x| ids[x as usize]).collect();
-        mesh.add_element(Element::new(
-            (k + 1) as u64,
-            ElementType::Tetrahedron4,
-            nodes,
-        ));
+    for (i, &v) in (0..).zip(&order) {
+        index[v] = i;
     }
-    Ok(mesh)
+    Ok(TetMesh {
+        nodes: order.iter().map(|&v| points[v]).collect(),
+        node_ids: order.iter().map(|&v| ids[v]).collect(),
+        tets: (tets.par_iter())
+            .map(|t| Tet {
+                nodes: t.map(|v| index[v as usize]),
+            })
+            .collect(),
+    })
 }
 
 #[inline]

@@ -2,443 +2,443 @@
   "schema": 1,
   "runs": {
     "bracket/rmsh-delaunay-3d": {
-      "time_min_ms": 28.564,
+      "time_min_ms": 27.7945,
       "min_dihedral_deg": 6.246506193644568,
       "p95_radius_edge": 1.9562240394383348,
       "sliver_fraction": 0.0
     },
     "bracket/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 98.09700000000001,
+      "time_min_ms": 92.3422,
       "min_dihedral_deg": 21.407249303522995,
       "p95_radius_edge": 1.9863110065245064,
       "sliver_fraction": 0.0
     },
     "bracket/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 4.083,
+      "time_min_ms": 4.6641,
       "min_dihedral_deg": 0.13833351204720637,
       "p95_radius_edge": 68331.38412671523,
       "sliver_fraction": 0.2079207920792079
     },
     "bracket/rmsh-frontal-3d": {
-      "time_min_ms": 29.385499999999997,
+      "time_min_ms": 27.5146,
       "min_dihedral_deg": 6.246506193644568,
       "p95_radius_edge": 1.9562240394383348,
       "sliver_fraction": 0.0
     },
     "bracket/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 103.58720000000001,
+      "time_min_ms": 87.7712,
       "min_dihedral_deg": 21.407249303522995,
       "p95_radius_edge": 1.9863110065245064,
       "sliver_fraction": 0.0
     },
     "bracket/rmsh-frontal-3d-raw": {
-      "time_min_ms": 3.7176,
+      "time_min_ms": 4.2676,
       "min_dihedral_deg": 0.13833351204720637,
       "p95_radius_edge": 68331.38412671523,
       "sliver_fraction": 0.2079207920792079
     },
     "bracket/rmsh-hxt-3d": {
-      "time_min_ms": 71.30250000000001,
-      "min_dihedral_deg": 21.450784919673197,
-      "p95_radius_edge": 1.9058161896137036,
+      "time_min_ms": 67.5701,
+      "min_dihedral_deg": 21.476464112221734,
+      "p95_radius_edge": 1.9116580698204542,
       "sliver_fraction": 0.0
     },
     "bracket/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 82.6323,
-      "min_dihedral_deg": 21.450784919673197,
-      "p95_radius_edge": 1.9058161896137036,
+      "time_min_ms": 75.3891,
+      "min_dihedral_deg": 21.476464112221734,
+      "p95_radius_edge": 1.9116580698204542,
       "sliver_fraction": 0.0
     },
     "bracket/rmsh-hxt-3d-raw": {
-      "time_min_ms": 7.1612,
+      "time_min_ms": 7.1893,
       "min_dihedral_deg": 0.13833351204720637,
       "p95_radius_edge": 68331.38412671523,
       "sliver_fraction": 0.2079207920792079
     },
     "cube/rmsh-delaunay-3d": {
-      "time_min_ms": 1.7386000000000001,
+      "time_min_ms": 1.5809000000000002,
       "min_dihedral_deg": 54.735610317245346,
       "p95_radius_edge": 0.7071067811865475,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 2.1481999999999997,
+      "time_min_ms": 2.2788,
       "min_dihedral_deg": 54.735610317245346,
       "p95_radius_edge": 0.7071067811865475,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 1.0609,
+      "time_min_ms": 1.0721,
       "min_dihedral_deg": 22.499999999999986,
       "p95_radius_edge": 3.1611138364695575,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-frontal-3d": {
-      "time_min_ms": 1.6499,
+      "time_min_ms": 1.7051,
       "min_dihedral_deg": 54.735610317245346,
       "p95_radius_edge": 0.7071067811865475,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 2.1660999999999997,
+      "time_min_ms": 2.3703000000000003,
       "min_dihedral_deg": 54.735610317245346,
       "p95_radius_edge": 0.7071067811865475,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-frontal-3d-raw": {
-      "time_min_ms": 1.0230000000000001,
+      "time_min_ms": 1.0279,
       "min_dihedral_deg": 22.499999999999986,
       "p95_radius_edge": 3.1611138364695575,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-hxt-3d": {
-      "time_min_ms": 4.064,
-      "min_dihedral_deg": 31.268001952421397,
-      "p95_radius_edge": 1.386084268512553,
+      "time_min_ms": 5.5114,
+      "min_dihedral_deg": 30.858803674533284,
+      "p95_radius_edge": 1.337524207473526,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 4.765499999999999,
-      "min_dihedral_deg": 31.268001952421397,
-      "p95_radius_edge": 1.386084268512553,
+      "time_min_ms": 3.6330999999999998,
+      "min_dihedral_deg": 30.858803674533284,
+      "p95_radius_edge": 1.337524207473526,
       "sliver_fraction": 0.0
     },
     "cube/rmsh-hxt-3d-raw": {
-      "time_min_ms": 7.895900000000001,
+      "time_min_ms": 6.649699999999999,
       "min_dihedral_deg": 29.87973089976159,
       "p95_radius_edge": 2.744792731891622,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-delaunay-3d": {
-      "time_min_ms": 3.0254000000000003,
+      "time_min_ms": 3.364,
       "min_dihedral_deg": 8.11938750583199,
       "p95_radius_edge": 1.1208142436326292,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 7.0215,
+      "time_min_ms": 7.1059,
       "min_dihedral_deg": 28.19672579961206,
       "p95_radius_edge": 1.1258888680780665,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 1.8066,
+      "time_min_ms": 1.7411,
       "min_dihedral_deg": 0.23300029543152412,
       "p95_radius_edge": 10195.27363034832,
       "sliver_fraction": 0.09876543209876543
     },
     "cube_h/rmsh-frontal-3d": {
-      "time_min_ms": 3.2813,
+      "time_min_ms": 3.284,
       "min_dihedral_deg": 8.11938750583199,
       "p95_radius_edge": 1.1208142436326292,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 7.3744,
+      "time_min_ms": 6.9468000000000005,
       "min_dihedral_deg": 28.19672579961206,
       "p95_radius_edge": 1.1258888680780665,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-frontal-3d-raw": {
-      "time_min_ms": 1.4009999999999998,
+      "time_min_ms": 1.4784,
       "min_dihedral_deg": 0.23300029543152412,
       "p95_radius_edge": 10195.27363034832,
       "sliver_fraction": 0.09876543209876543
     },
     "cube_h/rmsh-hxt-3d": {
-      "time_min_ms": 6.3821,
+      "time_min_ms": 5.676900000000001,
       "min_dihedral_deg": 25.89425883601759,
       "p95_radius_edge": 1.1262641342903805,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 7.9822,
+      "time_min_ms": 7.2402,
       "min_dihedral_deg": 25.89425883601759,
       "p95_radius_edge": 1.1262641342903805,
       "sliver_fraction": 0.0
     },
     "cube_h/rmsh-hxt-3d-raw": {
-      "time_min_ms": 6.386,
+      "time_min_ms": 4.9641,
       "min_dihedral_deg": 0.23300029543152412,
       "p95_radius_edge": 874.4799461794689,
       "sliver_fraction": 0.04794520547945205
     },
     "cube_remeshed/rmsh-delaunay-3d": {
-      "time_min_ms": 1.5691,
+      "time_min_ms": 1.5479999999999998,
       "min_dihedral_deg": 35.264389682754654,
       "p95_radius_edge": 0.8660254037844386,
       "sliver_fraction": 0.0
     },
     "cube_remeshed/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 2.6378999999999997,
+      "time_min_ms": 2.2133000000000003,
       "min_dihedral_deg": 54.735610317245346,
       "p95_radius_edge": 0.8660254037844386,
       "sliver_fraction": 0.0
     },
     "cube_remeshed/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 1.0964,
+      "time_min_ms": 1.191,
       "min_dihedral_deg": 0.17578124999963268,
       "p95_radius_edge": 599.3359213934907,
       "sliver_fraction": 0.14864864864864866
     },
     "cube_remeshed/rmsh-frontal-3d": {
-      "time_min_ms": 1.8296000000000001,
+      "time_min_ms": 1.5212999999999999,
       "min_dihedral_deg": 35.264389682754654,
       "p95_radius_edge": 0.8660254037844386,
       "sliver_fraction": 0.0
     },
     "cube_remeshed/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 3.7477,
+      "time_min_ms": 2.3585,
       "min_dihedral_deg": 54.735610317245346,
       "p95_radius_edge": 0.8660254037844386,
       "sliver_fraction": 0.0
     },
     "cube_remeshed/rmsh-frontal-3d-raw": {
-      "time_min_ms": 0.9713,
+      "time_min_ms": 1.0856,
       "min_dihedral_deg": 0.17578124999963268,
       "p95_radius_edge": 599.3359213934907,
       "sliver_fraction": 0.14864864864864866
     },
     "cube_remeshed/rmsh-hxt-3d": {
-      "time_min_ms": 5.916399999999999,
-      "min_dihedral_deg": 29.866117586478268,
-      "p95_radius_edge": 1.3357974663517354,
+      "time_min_ms": 5.6107,
+      "min_dihedral_deg": 29.372501800897385,
+      "p95_radius_edge": 1.4000893477536662,
       "sliver_fraction": 0.0
     },
     "cube_remeshed/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 7.8424,
-      "min_dihedral_deg": 29.866117586478268,
-      "p95_radius_edge": 1.3357974663517354,
+      "time_min_ms": 5.7744,
+      "min_dihedral_deg": 29.372501800897385,
+      "p95_radius_edge": 1.4000893477536662,
       "sliver_fraction": 0.0
     },
     "cube_remeshed/rmsh-hxt-3d-raw": {
-      "time_min_ms": 10.4525,
+      "time_min_ms": 4.9475,
       "min_dihedral_deg": 0.17578125000170608,
       "p95_radius_edge": 587.4914052957465,
       "sliver_fraction": 0.057971014492753624
     },
     "l_shape/rmsh-mesh-polygon": {
-      "time_min_ms": 0.1999,
+      "time_min_ms": 0.1939,
       "min_angle_deg": 26.565051177078022,
       "p95_radius_edge": 1.0320028848979754
     },
     "plate_with_hole/rmsh-frontal-delaunay-2d": {
-      "time_min_ms": 30.7511,
+      "time_min_ms": 17.1732,
       "min_angle_deg": 37.98370850247737,
       "p95_radius_edge": 0.6916777542623238
     },
     "sphere/rmsh-delaunay-3d": {
-      "time_min_ms": 163.54270000000002,
+      "time_min_ms": 168.7708,
       "min_dihedral_deg": 3.005659191402326,
       "p95_radius_edge": 2.644703948641646,
       "sliver_fraction": 0.0017574692442882249
     },
     "sphere/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 479.53950000000003,
+      "time_min_ms": 437.01649999999995,
       "min_dihedral_deg": 13.25850464940812,
       "p95_radius_edge": 2.1391161073536167,
       "sliver_fraction": 0.0
     },
     "sphere/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 10.505199999999999,
+      "time_min_ms": 10.6473,
       "min_dihedral_deg": 0.03400530198226728,
       "p95_radius_edge": 57.21979200981529,
       "sliver_fraction": 0.025142857142857144
     },
     "sphere/rmsh-frontal-3d": {
-      "time_min_ms": 164.78719999999998,
+      "time_min_ms": 175.1021,
       "min_dihedral_deg": 3.005659191402326,
       "p95_radius_edge": 2.644703948641646,
       "sliver_fraction": 0.0017574692442882249
     },
     "sphere/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 473.4395,
+      "time_min_ms": 439.58970000000005,
       "min_dihedral_deg": 13.25850464940812,
       "p95_radius_edge": 2.1391161073536167,
       "sliver_fraction": 0.0
     },
     "sphere/rmsh-frontal-3d-raw": {
-      "time_min_ms": 10.176599999999999,
+      "time_min_ms": 10.1098,
       "min_dihedral_deg": 0.03400530198226728,
       "p95_radius_edge": 57.21979200981529,
       "sliver_fraction": 0.025142857142857144
     },
     "sphere/rmsh-hxt-3d": {
-      "time_min_ms": 483.9656,
-      "min_dihedral_deg": 13.25850464940812,
-      "p95_radius_edge": 2.240442622910658,
+      "time_min_ms": 228.1506,
+      "min_dihedral_deg": 16.218875307186217,
+      "p95_radius_edge": 1.9961277954287446,
       "sliver_fraction": 0.0
     },
     "sphere/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 576.9594,
-      "min_dihedral_deg": 13.25850464940812,
-      "p95_radius_edge": 2.1809806109812087,
+      "time_min_ms": 280.724,
+      "min_dihedral_deg": 16.218875307186217,
+      "p95_radius_edge": 1.9961277954287446,
       "sliver_fraction": 0.0
     },
     "sphere/rmsh-hxt-3d-raw": {
-      "time_min_ms": 16.2301,
+      "time_min_ms": 13.4299,
       "min_dihedral_deg": 0.03400530198226728,
       "p95_radius_edge": 21.50889205511898,
       "sliver_fraction": 0.02424942263279446
     },
     "sphere_band/rmsh-delaunay-3d": {
-      "time_min_ms": 8.2476,
+      "time_min_ms": 6.2807,
       "min_dihedral_deg": 9.255304203875239,
       "p95_radius_edge": 1.1013725058680002,
       "sliver_fraction": 0.0
     },
     "sphere_band/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 18.1674,
+      "time_min_ms": 12.3066,
       "min_dihedral_deg": 30.048009103625873,
       "p95_radius_edge": 1.156304213729903,
       "sliver_fraction": 0.0
     },
     "sphere_band/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 6.7943999999999996,
+      "time_min_ms": 5.479,
       "min_dihedral_deg": 0.23901283139444326,
       "p95_radius_edge": 10275.779883582445,
       "sliver_fraction": 0.05846153846153846
     },
     "sphere_band/rmsh-frontal-3d": {
-      "time_min_ms": 8.5164,
+      "time_min_ms": 6.3621,
       "min_dihedral_deg": 9.255304203875239,
       "p95_radius_edge": 1.1013725058680002,
       "sliver_fraction": 0.0
     },
     "sphere_band/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 19.362199999999998,
+      "time_min_ms": 13.2613,
       "min_dihedral_deg": 30.048009103625873,
       "p95_radius_edge": 1.156304213729903,
       "sliver_fraction": 0.0
     },
     "sphere_band/rmsh-frontal-3d-raw": {
-      "time_min_ms": 6.5261,
+      "time_min_ms": 5.5244,
       "min_dihedral_deg": 0.23901283139444326,
       "p95_radius_edge": 10275.779883582445,
       "sliver_fraction": 0.05846153846153846
     },
     "sphere_band/rmsh-hxt-3d": {
-      "time_min_ms": 16.8231,
-      "min_dihedral_deg": 30.07591506972053,
-      "p95_radius_edge": 1.1092669815830911,
+      "time_min_ms": 11.166,
+      "min_dihedral_deg": 30.762470318526645,
+      "p95_radius_edge": 1.117681327981028,
       "sliver_fraction": 0.0
     },
     "sphere_band/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 24.7484,
-      "min_dihedral_deg": 30.07591506972053,
-      "p95_radius_edge": 1.1092669815830911,
+      "time_min_ms": 10.8885,
+      "min_dihedral_deg": 30.762470318526645,
+      "p95_radius_edge": 1.117681327981028,
       "sliver_fraction": 0.0
     },
     "sphere_band/rmsh-hxt-3d-raw": {
-      "time_min_ms": 10.8227,
+      "time_min_ms": 7.801,
       "min_dihedral_deg": 0.23901283139444326,
-      "p95_radius_edge": 2034.1710940329906,
-      "sliver_fraction": 0.04516129032258064
+      "p95_radius_edge": 4161.83718579753,
+      "sliver_fraction": 0.05806451612903226
     },
     "sphere_cube/rmsh-delaunay-3d": {
-      "time_min_ms": 42.7356,
+      "time_min_ms": 26.411,
       "min_dihedral_deg": 6.3124886748192335,
       "p95_radius_edge": 1.207324626229041,
       "sliver_fraction": 0.0
     },
     "sphere_cube/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 125.1269,
+      "time_min_ms": 64.52090000000001,
       "min_dihedral_deg": 29.523570908490647,
       "p95_radius_edge": 1.3384795159708422,
       "sliver_fraction": 0.0
     },
     "sphere_cube/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 13.318399999999999,
+      "time_min_ms": 9.930299999999999,
       "min_dihedral_deg": 0.0029819878902768654,
       "p95_radius_edge": 2466.2131459977904,
       "sliver_fraction": 0.03858520900321544
     },
     "sphere_cube/rmsh-frontal-3d": {
-      "time_min_ms": 40.1595,
+      "time_min_ms": 28.4218,
       "min_dihedral_deg": 6.3124886748192335,
       "p95_radius_edge": 1.207324626229041,
       "sliver_fraction": 0.0
     },
     "sphere_cube/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 131.56580000000002,
+      "time_min_ms": 69.53869999999999,
       "min_dihedral_deg": 29.523570908490647,
       "p95_radius_edge": 1.3384795159708422,
       "sliver_fraction": 0.0
     },
     "sphere_cube/rmsh-frontal-3d-raw": {
-      "time_min_ms": 14.2808,
+      "time_min_ms": 11.7404,
       "min_dihedral_deg": 0.23757345968842364,
       "p95_radius_edge": 178.28449239652227,
       "sliver_fraction": 0.030254777070063694
     },
     "sphere_cube/rmsh-hxt-3d": {
-      "time_min_ms": 115.19699999999999,
-      "min_dihedral_deg": 26.77511733639878,
-      "p95_radius_edge": 1.2512382261790507,
+      "time_min_ms": 59.4542,
+      "min_dihedral_deg": 26.752231675249245,
+      "p95_radius_edge": 1.2609867999949032,
       "sliver_fraction": 0.0
     },
     "sphere_cube/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 114.06620000000001,
-      "min_dihedral_deg": 26.77511733639878,
-      "p95_radius_edge": 1.2512382261790507,
+      "time_min_ms": 66.85470000000001,
+      "min_dihedral_deg": 26.752231675249245,
+      "p95_radius_edge": 1.2609867999949032,
       "sliver_fraction": 0.0
     },
     "sphere_cube/rmsh-hxt-3d-raw": {
-      "time_min_ms": 18.735100000000003,
+      "time_min_ms": 15.401299999999999,
       "min_dihedral_deg": 0.0029819878902768654,
       "p95_radius_edge": 2466.2131459977904,
       "sliver_fraction": 0.03571428571428571
     },
     "sphere_equator/rmsh-delaunay-3d": {
-      "time_min_ms": 10.436499999999999,
+      "time_min_ms": 6.4798,
       "min_dihedral_deg": 8.442041807482743,
       "p95_radius_edge": 1.0686290695496616,
       "sliver_fraction": 0.0
     },
     "sphere_equator/rmsh-delaunay-3d-optimized": {
-      "time_min_ms": 25.6754,
+      "time_min_ms": 15.0415,
       "min_dihedral_deg": 30.234029549760066,
       "p95_radius_edge": 1.226604888418828,
       "sliver_fraction": 0.0
     },
     "sphere_equator/rmsh-delaunay-3d-raw": {
-      "time_min_ms": 9.3543,
+      "time_min_ms": 5.3669,
       "min_dihedral_deg": 0.12672792268126862,
       "p95_radius_edge": 11531.161432484905,
       "sliver_fraction": 0.049132947976878616
     },
     "sphere_equator/rmsh-frontal-3d": {
-      "time_min_ms": 10.256599999999999,
+      "time_min_ms": 6.5413,
       "min_dihedral_deg": 8.442041807482743,
       "p95_radius_edge": 1.0686290695496616,
       "sliver_fraction": 0.0
     },
     "sphere_equator/rmsh-frontal-3d-optimized": {
-      "time_min_ms": 24.943099999999998,
+      "time_min_ms": 14.4651,
       "min_dihedral_deg": 30.234029549760066,
       "p95_radius_edge": 1.226604888418828,
       "sliver_fraction": 0.0
     },
     "sphere_equator/rmsh-frontal-3d-raw": {
-      "time_min_ms": 11.1192,
+      "time_min_ms": 4.9352,
       "min_dihedral_deg": 0.12672792268126862,
       "p95_radius_edge": 11531.161432484905,
       "sliver_fraction": 0.049132947976878616
     },
     "sphere_equator/rmsh-hxt-3d": {
-      "time_min_ms": 19.0622,
-      "min_dihedral_deg": 30.264720062207704,
-      "p95_radius_edge": 1.075880660300391,
+      "time_min_ms": 11.1045,
+      "min_dihedral_deg": 30.204125670729614,
+      "p95_radius_edge": 1.078750541899187,
       "sliver_fraction": 0.0
     },
     "sphere_equator/rmsh-hxt-3d-optimized": {
-      "time_min_ms": 23.753,
-      "min_dihedral_deg": 30.264720062207704,
-      "p95_radius_edge": 1.075880660300391,
+      "time_min_ms": 13.737400000000001,
+      "min_dihedral_deg": 30.204125670729614,
+      "p95_radius_edge": 1.078750541899187,
       "sliver_fraction": 0.0
     },
     "sphere_equator/rmsh-hxt-3d-raw": {
-      "time_min_ms": 13.4616,
+      "time_min_ms": 7.6272,
       "min_dihedral_deg": 0.12672792268126862,
       "p95_radius_edge": 5895.493891095271,
       "sliver_fraction": 0.03903903903903904

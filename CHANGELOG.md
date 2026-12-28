@@ -94,9 +94,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `MeshParams::optimize_passes = 0`.
 - The volume optimizer keeps one table of the tetrahedra around each node
   instead of rebuilding it in every pass, and colours nodes without building an
-  adjacency list. Its result is unchanged. A cube with 76 thousand surface
-  triangles is filled with 1.8 million tetrahedra in 6.9 s on 8 threads, which
-  is still about nine times slower per tetrahedron than Gmsh 5.
+  adjacency list. Flips and edge removals are evaluated in parallel and carried
+  out in a fixed order, so the result does not depend on the threads. Meshes
+  differ slightly. A cube with 76 thousand surface triangles is filled with 1.8
+  million tetrahedra in 4.3 s on 8 threads, which is still about five times
+  slower per tetrahedron than Gmsh 5.
+- `volume_mesh_from_surface` optimizes a poor mesh once more before it tries
+  the former mesher: the smallest angle of the `sphere` benchmark goes from 13
+  to 16 degrees in half the time.
+- `HxtParallelOptimizeStats::colors_used` is the most colours that a relocation
+  sweep needed; only the nodes that a sweep evaluates are coloured.
 - The constrained Delaunay mesher scales to fine meshes. A planar face with
   many triangles took quadratic time to match with the mesh, tetrahedra now
   store their neighbours instead of looking them up in a map of all faces, and

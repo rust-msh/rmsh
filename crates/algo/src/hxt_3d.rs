@@ -28,7 +28,8 @@ use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, qua
 use crate::delaunay_refine;
 use crate::mesh_optimize::{
     Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
-    optimize_rounds, relocate_candidate_for_node, relocate_until_stable, tet_shape,
+    check_tet_mesh, optimize_rounds, relocate_candidate_for_node, relocate_until_stable, tet_shape,
+    write_back,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -66,10 +67,19 @@ impl Default for Hxt3D {
 pub struct HxtParallelOptimizeStats {
     /// The operations accepted.
     pub ops: OptimizeStats,
-    /// Colours of the last relocation pass (`0` when none ran).
+    /// The most colours that a relocation sweep needed (`0` when none ran).
     pub colors_used: usize,
     /// Threads of the pool the optimizer ran on.
     pub thread_pool_size: usize,
+}
+
+impl HxtParallelOptimizeStats {
+    fn new() -> Self {
+        Self {
+            thread_pool_size: rayon::current_num_threads(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Hxt3D {
@@ -99,38 +109,58 @@ impl Hxt3D {
         params: &OptimizeParams,
         mesh_params: &MeshParams,
     ) -> Result<HxtParallelOptimizeStats, MeshAlgoError> {
-        let mut run = || {
-            let mut colors_used = 0;
-            let ops = {
-                optimize_rounds(
-                    mesh,
-                    config,
-                    params,
-                    mesh_params.optimize_passes,
-                    mesh_params.min_size,
-                    |tm, incidence, free| {
-                        let groups = color_groups(tm, incidence, free);
-                        colors_used = groups.len();
-                        relocate_until_stable(tm, incidence, config.metric, |tm, state| {
-                            relocate_by_color(tm, &groups, config.metric, state)
-                        })
-                    },
-                )
-            }?;
-            Ok(HxtParallelOptimizeStats {
-                ops,
-                colors_used,
-                thread_pool_size: rayon::current_num_threads(),
-            })
-        };
+        if mesh_params.optimize_passes == 0 {
+            return self.on_threads(|| Ok(HxtParallelOptimizeStats::new()));
+        }
+        check_tet_mesh(mesh)?;
+        let mut tets = TetMesh::from_mesh(mesh);
+        let stats = self.optimize_tets(&mut tets, config, params, mesh_params)?;
+        write_back(&tets, mesh);
+        Ok(stats)
+    }
+
+    fn optimize_tets(
+        &self,
+        tets: &mut TetMesh,
+        config: &OptimizeConfig,
+        params: &OptimizeParams,
+        mesh_params: &MeshParams,
+    ) -> Result<HxtParallelOptimizeStats, MeshAlgoError> {
+        let (rounds, min_size) = (mesh_params.optimize_passes, mesh_params.min_size);
+        self.on_threads(|| {
+            let mut stats = HxtParallelOptimizeStats::new();
+            let colors = &mut stats.colors_used;
+            stats.ops = optimize_rounds(
+                tets,
+                config,
+                params,
+                rounds,
+                min_size,
+                |tm, incidence, free| {
+                    relocate_until_stable(tm, incidence, config.metric, |tm, state| {
+                        let groups = color_groups(tm, incidence, free, state);
+                        *colors = groups.len().max(*colors);
+                        relocate_by_color(tm, &groups, config.metric, state)
+                    })
+                },
+            )?;
+            Ok(stats)
+        })
+    }
+
+    /// Run `f` on a pool of [`Self::num_threads`].
+    fn on_threads<T: Send>(
+        &self,
+        f: impl FnOnce() -> Result<T, MeshAlgoError> + Send,
+    ) -> Result<T, MeshAlgoError> {
         if self.num_threads == 0 {
-            return run();
+            return f();
         }
         rayon::ThreadPoolBuilder::new()
             .num_threads(self.num_threads)
             .build()
             .map_err(|e| MeshAlgoError::Generation(format!("rayon thread pool: {e}")))?
-            .install(run)
+            .install(f)
     }
 }
 
@@ -150,17 +180,25 @@ impl Mesher3D for Hxt3D {
             };
             check_mesh_params(params)?;
             let size = params.element_size.min(params.max_size);
-            let filled = delaunay_refine::Mesher::fill(surface, size)
-                .map_err(MeshAlgoError::Generation)
-                .and_then(|mut mesh| self.optimize(&mut mesh, params).map(|_| mesh));
-            return match filled {
-                Ok(mesh)
-                    if good
-                        .violations(&parallel_mesh_quality_stats(&mesh))
-                        .is_empty() =>
-                {
-                    Ok(mesh)
+            let is_good = |mesh: &Mesh| {
+                good.violations(&parallel_mesh_quality_stats(mesh))
+                    .is_empty()
+            };
+            let fill = || {
+                let mut tets = delaunay_refine::Mesher::fill(surface, size)
+                    .map_err(MeshAlgoError::Generation)?;
+                let (config, optimize) = Default::default();
+                self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                let mesh = tets.to_mesh();
+                if is_good(&mesh) {
+                    return Ok(mesh);
                 }
+                // more rounds cost less than another mesh
+                self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                Ok::<_, MeshAlgoError>(tets.to_mesh())
+            };
+            return match fill() {
+                Ok(mesh) if is_good(&mesh) => Ok(mesh),
                 Ok(mesh) => match self.graded(surface, params) {
                     Ok(other) if !candidate_is_better(&mesh, &other, size) => Ok(other),
                     _ => Ok(mesh),
@@ -209,17 +247,16 @@ impl Hxt3D {
     }
 }
 
-/// Color the tet mesh's node-adjacency graph so that no edge is
-/// monochromatic: nodes of the same color share no tetrahedron, so their
-/// relocation evaluations touch disjoint stars.
+/// Color `nodes` so that no two of a color share a tetrahedron: their
+/// relocation evaluations are independent. The others get `u32::MAX`.
 ///
-/// Greedy first-fit in ascending index order.
-fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence) -> Vec<u32> {
+/// Greedy first-fit in the given order.
+fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence, nodes: &[u32]) -> Vec<u32> {
     const NONE: u32 = u32::MAX;
     let mut colors = vec![NONE; tm.nodes.len()];
     // the last node with a neighbour of the colour
     let mut seen_by: Vec<u32> = Vec::new();
-    for v in 0..tm.nodes.len() as u32 {
+    for &v in nodes {
         for &t in incidence.tets_of(v) {
             for n in tm.tets[t as usize].nodes {
                 if colors[n as usize] != NONE {
@@ -236,13 +273,24 @@ fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence) -> Vec<u32> {
     colors
 }
 
-/// The `free` nodes (ascending) by colour.
-fn color_groups(tm: &TetMesh, incidence: &Incidence, free: &[u32]) -> Vec<Vec<u32>> {
-    let colors = color_node_adjacency(tm, incidence);
-    let count = colors.iter().max().map_or(0, |&c| c as usize + 1);
-    let mut groups = vec![Vec::new(); count];
-    for &v in free {
-        groups[colors[v as usize] as usize].push(v);
+/// The active ones of the `free` nodes (ascending) by colour.
+fn color_groups(
+    tm: &TetMesh,
+    incidence: &Incidence,
+    free: &[u32],
+    state: &Relocation,
+) -> Vec<Vec<u32>> {
+    let active: Vec<u32> = (free.iter().copied())
+        .filter(|&v| state.is_active(v))
+        .collect();
+    let colors = color_node_adjacency(tm, incidence, &active);
+    let mut groups = Vec::new();
+    for v in active {
+        let color = colors[v as usize] as usize;
+        if color >= groups.len() {
+            groups.resize(color + 1, Vec::new());
+        }
+        groups[color].push(v);
     }
     groups
 }
@@ -254,22 +302,16 @@ fn relocate_by_color(
     metric: QualityMetric,
     state: &mut Relocation,
 ) -> usize {
-    // About eight chunks per thread and sweep leave room for stealing.
-    let nodes: usize = groups.iter().map(Vec::len).sum();
-    let min_len = (nodes / (rayon::current_num_threads() * 8)).max(1);
+    /// Evaluating this many nodes is worth a task (some 10 µs each).
+    const CHUNK: usize = 8;
     let mut moved = 0usize;
     for group in groups {
-        let active: Vec<u32> = group
-            .iter()
-            .copied()
-            .filter(|&v| state.is_active(v))
-            .collect();
-        let candidates: Vec<Option<[f64; 3]>> = active
+        let candidates: Vec<Option<[f64; 3]>> = group
             .par_iter()
-            .with_min_len(min_len)
+            .with_min_len(CHUNK)
             .map(|&v| relocate_candidate_for_node(tm, state.incidence.tets_of(v), v, metric))
             .collect();
-        for (&v, candidate) in active.iter().zip(candidates) {
+        for (&v, candidate) in group.iter().zip(candidates) {
             moved += usize::from(state.commit(tm, v, candidate));
         }
     }
@@ -416,7 +458,8 @@ mod tests {
         let volume = delaunay_volume(&surface, 0.4);
         let tm = TetMesh::from_mesh(&volume);
         let incidence = Incidence::new(&tm);
-        let colors = color_node_adjacency(&tm, &incidence);
+        let nodes: Vec<u32> = (0..tm.nodes.len() as u32).collect();
+        let colors = color_node_adjacency(&tm, &incidence, &nodes);
         assert_eq!(colors.len(), tm.nodes.len());
         // Validity: endpoints of every tet edge carry different colors, so a
         // color class is an independent set — relocations inside one class
@@ -433,7 +476,7 @@ mod tests {
             }
         }
         // Determinism of the coloring itself.
-        assert_eq!(colors, color_node_adjacency(&tm, &incidence));
+        assert_eq!(colors, color_node_adjacency(&tm, &incidence, &nodes));
         let used = colors.iter().copied().max().unwrap_or(0) + 1;
         eprintln!("box fixture node-adjacency colors: {used}");
         assert_eq!(used, 7, "measured box-fixture color count drifted");
@@ -481,10 +524,10 @@ mod tests {
     /// Measured contract (bit-deterministic pipeline, values stable):
     ///
     /// * **box** (input min 5.625, p95 8.855): serial(min 21.423, p95
-    ///   3.150, sliver 0) vs parallel(min 25.129, p95 3.075, sliver 0). The
+    ///   3.150, sliver 0) vs parallel(min 22.422, p95 3.195, sliver 0). The
     ///   color-class ordering of the batch commits differs from the serial
     ///   sweep's index ordering, so the descent reaches a different local
-    ///   optimum, here a better one on both axes. Pinned as
+    ///   optimum, here with a better angle. Pinned as
     ///   `>= serial - 1.0 deg` and `<= 1.1 * serial`; both paths lift the
     ///   input min from 5.6 deg by more than 3x.
     /// * **stretched** (input min 0.176, p95 1204.910): min and p95 equal to
@@ -512,7 +555,7 @@ mod tests {
         assert!(q_par.min_dihedral_deg >= q_in.min_dihedral_deg);
         assert!(q_par.p95_radius_edge <= q_in.p95_radius_edge);
         // Radius-edge: within the ordering cost of
-        // serial (measured 3.075 against 3.150).
+        // serial (measured 3.195 against 3.150).
         assert!(
             q_par.p95_radius_edge <= 1.1 * q_ser.p95_radius_edge,
             "box: parallel p95 {:.3} > 1.1 * serial {:.3}",
@@ -520,12 +563,12 @@ mod tests {
             q_ser.p95_radius_edge
         );
         assert!(
-            (q_par.p95_radius_edge - 3.075).abs() < 0.05,
+            (q_par.p95_radius_edge - 3.195).abs() < 0.05,
             "box: pinned parallel p95 drifted to {}",
             q_par.p95_radius_edge
         );
         // Min dihedral: within the measured ordering-cost band of serial
-        // (measured delta +3.706 deg) and pinned near the measured value.
+        // (measured delta +0.999 deg) and pinned near the measured value.
         assert!(
             q_par.min_dihedral_deg >= q_ser.min_dihedral_deg - 1.0,
             "box: parallel min dihedral {:.3} fell >1 deg below serial {:.3}",
@@ -533,7 +576,7 @@ mod tests {
             q_ser.min_dihedral_deg
         );
         assert!(
-            (q_par.min_dihedral_deg - 25.129).abs() < 0.05,
+            (q_par.min_dihedral_deg - 22.422).abs() < 0.05,
             "box: pinned parallel min dihedral drifted to {}",
             q_par.min_dihedral_deg
         );

@@ -2,7 +2,7 @@
 //! ([`crate::mesh_optimize`]) works on.
 
 use rayon::prelude::*;
-use rmsh_model::{ElementType, Mesh};
+use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::tet_complex::FastMap;
 
@@ -46,6 +46,29 @@ impl TetMesh {
             node_ids,
             tets,
         }
+    }
+
+    /// The public form: the nodes that a tetrahedron uses, and the elements
+    /// numbered from 1.
+    pub fn to_mesh(&self) -> Mesh {
+        let mut used = vec![false; self.nodes.len()];
+        for n in self.tets.iter().flat_map(|t| t.nodes) {
+            used[n as usize] = true;
+        }
+        let mut mesh = Mesh::new();
+        for ((&id, p), _) in (self.node_ids.iter().zip(&self.nodes))
+            .zip(used)
+            .filter(|(_, used)| *used)
+        {
+            mesh.add_node(Node::new(id, p[0], p[1], p[2]));
+        }
+        mesh.elements = (self.tets.par_iter().enumerate())
+            .map(|(k, t)| {
+                let nodes = t.nodes.map(|n| self.node_ids[n as usize]).to_vec();
+                Element::new(k as u64 + 1, ElementType::Tetrahedron4, nodes)
+            })
+            .collect();
+        mesh
     }
 
     /// The nodes of face `fi` of tet `ti`.

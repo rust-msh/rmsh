@@ -78,7 +78,8 @@ impl VolumeMeshReport {
 ///
 /// The input triangles are the boundary of the result, and the elements inside
 /// have the target size, or less where the triangles are smaller.
-/// [`MeshParams::optimize_passes`] bounds the rounds of the volume optimizer.
+/// [`MeshParams::optimize_passes`] bounds the rounds of the volume optimizer;
+/// a poor mesh gets as many again.
 /// `0` turns it off; the elements then grow away from the boundary as far as
 /// their shape allows.
 pub fn volume_mesh_from_surface(

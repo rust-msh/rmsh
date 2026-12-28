@@ -688,6 +688,7 @@ fn filling_reaches_the_size_on_any_number_of_threads() {
                 .build()
                 .expect("a pool")
                 .install(|| Mesher::fill(&surface, h).expect("the domain is filled"))
+                .to_mesh()
         };
         let mesh = fill(1);
         assert!((tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9);

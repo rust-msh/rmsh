@@ -10,16 +10,14 @@
 //! an improvement, and their cost grows with the cube of the length.
 
 use super::{
-    Incidence, QualityMetric, TetMesh, affected_quality, poor_edges, quality_tuple_better,
-    signed_volume_tet,
+    Incidence, QualityMetric, TetMesh, affected_quality, quality_tuple_better, replace_sweeps,
+    signed_volume_tet, tet_edges,
 };
 
 /// The longest ring considered.
 const MAX_RING: usize = 7;
 /// The shortest one (a ring of three is the 3-2 flip).
 const MIN_RING: usize = 4;
-/// Sweeps of one pass; only the first visits every edge.
-const MAX_SWEEPS: usize = 8;
 
 /// What a pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,51 +27,26 @@ pub(crate) struct EdgeRemovals {
     pub(crate) tets_added: usize,
 }
 
-/// Remove every interior edge of a poor tetrahedron whose ring can be re-triangulated with a
-/// strictly better worst tetrahedron. An edge is tried again only after the
-/// tetrahedra at both of its end points have changed.
+/// Remove every interior edge of a poor tetrahedron whose ring can be
+/// re-triangulated with a strictly better worst tetrahedron.
 pub(crate) fn edge_removal_pass(
     tm: &mut TetMesh,
     incidence: &mut Incidence,
     metric: QualityMetric,
 ) -> EdgeRemovals {
-    let mut out = EdgeRemovals::default();
-    let mut touched = vec![true; tm.nodes.len()];
-    for _ in 0..MAX_SWEEPS {
-        let candidates: Vec<[u32; 2]> = poor_edges(tm, metric)
-            .into_iter()
-            .filter(|edge| edge.iter().all(|&n| touched[n as usize]))
-            .collect();
-        touched.fill(false);
-        let before = out.removals;
-        for [u, v] in candidates {
-            // the ring in the current mesh, which earlier removals changed
-            let ring = incidence.tets_with(tm, &[u, v]);
-            let Some(link) = closed_link(tm, &ring, u, v) else {
-                continue;
-            };
-            let old: Vec<[u32; 4]> = ring.iter().map(|&t| tm.tets[t as usize].nodes).collect();
-            let Some(old_quality) = affected_quality(tm, &old, metric) else {
-                continue;
-            };
-            let Some(new) = best_replacement(tm, &link, u, v, metric, old_quality) else {
-                continue;
-            };
-            incidence.remove(tm, &ring);
-            for &tet in &new {
-                incidence.push(tm, tet);
-            }
-            for n in link.into_iter().chain([u, v]) {
-                touched[n as usize] = true;
-            }
-            out.removals += 1;
-            out.tets_added += new.len() - ring.len();
-        }
-        if out.removals == before {
-            break;
-        }
+    let plan = |tm: &TetMesh, incidence: &Incidence, [u, v]: [u32; 2]| {
+        let ring = incidence.tets_with(tm, &[u, v]);
+        let link = closed_link(tm, &ring, u, v)?;
+        let old: Vec<[u32; 4]> = ring.iter().map(|&t| tm.tets[t as usize].nodes).collect();
+        let quality = affected_quality(tm, &old, metric)?;
+        best_replacement(tm, &link, u, v, metric, quality)
+    };
+    let (removals, tets_added) = replace_sweeps(tm, incidence, metric, tet_edges, plan);
+    EdgeRemovals {
+        removals,
+        // (a ring of at least four never shrinks)
+        tets_added: tets_added.unsigned_abs(),
     }
-    out
 }
 
 /// The link of the edge `[u, v]`, counter-clockwise seen from `u`. `None`
