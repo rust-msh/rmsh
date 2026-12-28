@@ -260,10 +260,10 @@ fn corpus_cube_tet_three_meshers() {
     // the pipeline cross-process bit-deterministic (2026-10-14). A
     // drift here owes the review an explanation. (Hxt3D moved from 21.752 deg
     // / 4.586 when the optimizer stopped preferring the larger radius-edge
-    // ratio on equal angles.)
+    // ratio on equal angles and ignored gains below 0.3%.)
     assert_eq!(qd.tet_count, 76, "delaunay3d golden count drifted");
     assert_eq!(qf.tet_count, 76, "frontal3d golden count drifted");
-    assert_eq!(qh.tet_count, 75, "hxt3d golden count drifted");
+    assert_eq!(qh.tet_count, 73, "hxt3d golden count drifted");
     for (name, q, min_d, p95, sliver) in [
         (
             "delaunay3d",
@@ -282,8 +282,8 @@ fn corpus_cube_tet_three_meshers() {
         (
             "hxt3d",
             &qh,
-            22.542_703_278_980_834,
-            4.449_723_562_073_369,
+            20.883_789_099_814_47,
+            4.873_028_985_362_209,
             0.0,
         ),
     ] {

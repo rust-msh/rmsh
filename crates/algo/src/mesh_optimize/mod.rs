@@ -99,7 +99,7 @@
 //! # The corner-diagonal spindle family (per-family quality baseline)
 //!
 //! The charter `p95 radius-edge <= 2.0` gate is NOT met on the unit-box
-//! fixture (measured 4.492 after optimization) — by DECISION,
+//! fixture (measured 4.433 after optimization) — by DECISION,
 //! not by omission (the P3-tail spindle card, 2026-10-13). The probe of
 //! the optimized box shows the residual concentrated in the corner-
 //! diagonal spindle family: 18 of 74 tets score radius-edge > 3.0, every
@@ -116,8 +116,8 @@
 //! Resolution: per-family baseline, the form the charter itself sanctions
 //! (the charter quality gate reads "p95 radius-edge <= 2.0 ... pinned into
 //! the corpus per scenario family"). The box family's baseline is the
-//! measured 4.492 (pinned ±0.05 in the fixture test) with the charter's
-//! OTHER gates holding (min dihedral 20.3 >= 5, slivers 0). The upgrade
+//! measured 4.433 (pinned ±0.05 in the fixture test) with the charter's
+//! OTHER gates holding (min dihedral 20.5 >= 5, slivers 0). The upgrade
 //! path if a consumer needs sub-6 p95 on boxes is composite multi-flip
 //! machinery — 4-4 and 5-6 flips retetrahedralizing a boundary-edge pocket
 //! in several bistellar steps, or annealing acceptance over flip
@@ -373,10 +373,20 @@ fn tet_goodness_points(
 /// (`crates/algo/src/delaunay_3d.rs`): primary with `1e-6` slack, secondary
 /// with `1e-9` slack.
 fn affected_quality(tm: &TetMesh, tets: &[[u32; 4]], metric: QualityMetric) -> Option<(f64, f64)> {
+    worst_quality(tets.iter().map(|t| t.map(|n| tm.nodes[n as usize])), metric)
+}
+
+/// [`affected_quality`] over the corner positions.
+fn worst_quality(
+    tets: impl Iterator<Item = [[f64; 3]; 4]>,
+    metric: QualityMetric,
+) -> Option<(f64, f64)> {
+    if metric == QualityMetric::MinAngle {
+        return worst_angle_and_ratio(tets);
+    }
     let mut primary = f64::MAX;
     let mut secondary = f64::MAX;
-    for nodes in tets {
-        let pts = nodes.map(|n| tm.nodes[n as usize]);
+    for pts in tets {
         if signed_volume_tet(pts[0], pts[1], pts[2], pts[3]) <= VOL_EPS {
             return None;
         }
@@ -389,10 +399,72 @@ fn affected_quality(tm: &TetMesh, tets: &[[u32; 4]], metric: QualityMetric) -> O
     Some((primary, secondary))
 }
 
+/// The [`QualityMetric::MinAngle`] tuple `(minimum dihedral, -maximum
+/// radius-edge ratio)`: the relocation search evaluates little else, so the
+/// volume, the angles and the circumradius of a tet share their cross
+/// products, and the roots and the `acos` are taken once, of the extremes.
+fn worst_angle_and_ratio(tets: impl Iterator<Item = [[f64; 3]; 4]>) -> Option<(f64, f64)> {
+    let mut max_cos = f64::NEG_INFINITY;
+    let mut max_ratio2 = f64::NEG_INFINITY;
+    for [a, b, c, d] in tets {
+        let (ab, ac, ad) = (sub3(b, a), sub3(c, a), sub3(d, a));
+        let (bc, bd, cd) = (sub3(c, b), sub3(d, b), sub3(d, c));
+        // the face normals, all outward or all inward
+        let n = [
+            cross3(ab, ac),
+            cross3(ac, ad),
+            cross3(ad, ab),
+            cross3(bd, bc),
+        ];
+        let det = dot3(ab, n[1]); // minus six times the signed volume
+        if -det / 6.0 <= VOL_EPS {
+            return None;
+        }
+        let len = n.map(len3);
+        for i in 0..4 {
+            for j in (i + 1)..4 {
+                let area2 = len[i] * len[j];
+                let cos = if area2 > 0.0 {
+                    -dot3(n[i], n[j]) / area2
+                } else {
+                    1.0
+                };
+                max_cos = max_cos.max(cos);
+            }
+        }
+        // the circumcentre relative to `a`, times `2 det`
+        let (ab2, ac2, ad2) = (dot3(ab, ab), dot3(ac, ac), dot3(ad, ad));
+        let r = [0, 1, 2].map(|k| ab2 * n[1][k] + ac2 * n[2][k] + ad2 * n[0][k]);
+        let shortest2 = [ac2, ad2, dot3(bc, bc), dot3(bd, bd), dot3(cd, cd)]
+            .into_iter()
+            .fold(ab2, f64::min);
+        max_ratio2 = max_ratio2.max(dot3(r, r) / (4.0 * det * det * shortest2));
+    }
+    if max_cos == f64::NEG_INFINITY {
+        return Some((f64::MAX, f64::MAX)); // no tets
+    }
+    Some((
+        max_cos.clamp(-1.0, 1.0).acos().to_degrees(),
+        -max_ratio2.sqrt(),
+    ))
+}
+
 /// Strict lexicographic improvement of a quality tuple (both components are
 /// goodness values: higher is better).
 fn quality_tuple_better(new: (f64, f64), old: (f64, f64)) -> bool {
     (new.0 > old.0 + 1e-6) || ((new.0 - old.0).abs() <= 1e-6 && new.1 > old.1 + 1e-9)
+}
+
+/// The relative quality gain below which a node stays where it is.
+const MIN_GAIN: f64 = 0.003;
+
+/// An improvement worth a relocation: a relative gain of [`MIN_GAIN`] in the
+/// primary, or in the secondary while the primary holds. Accepting anything
+/// smaller keeps the nodes creeping forever, and with them every sweep at
+/// full cost.
+fn quality_tuple_gains(new: (f64, f64), old: (f64, f64)) -> bool {
+    let gain = |new: f64, old: f64| new - old > MIN_GAIN * old.abs();
+    gain(new.0, old.0) || (quality_tuple_holds(new, old) && gain(new.1, old.1))
 }
 
 /// Hold-or-improve: the primary may not degrade (beyond slack), and when it
@@ -757,8 +829,9 @@ impl MeshQualityOptimizer {
                 // laplaceSmoothing loop: repeat relocate_pass until no node
                 // moves, capped at 8 sweeps).
                 let free = free_nodes(&tm, params.move_boundary_nodes);
+                let mut state = Relocation::new(&tm);
                 for _ in 0..8 {
-                    let moved = relocate_pass(&mut tm, &free, metric);
+                    let moved = relocate_pass(&mut tm, &free, metric, &mut state);
                     stats.relocations_accepted += moved;
                     if moved == 0 {
                         break;
@@ -1569,24 +1642,19 @@ pub(crate) fn relocate_candidate_for_node(
 
     // Star quality at a trial position: `None` when any star tet would
     // invert (signalled as the worst possible objective).
+    let corners: Vec<([[f64; 3]; 4], usize)> = star_nodes
+        .iter()
+        .filter_map(|nodes| {
+            let k = nodes.iter().position(|&n| n == v)?;
+            Some((nodes.map(|n| tm.nodes[n as usize]), k))
+        })
+        .collect();
     let quality_at = |p: [f64; 3]| -> (f64, f64) {
-        let mut primary = f64::MAX;
-        let mut secondary = f64::MAX;
-        for &ti in tets {
-            let nodes = tm.tets[ti as usize].nodes;
-            let pts: [[f64; 3]; 4] = nodes.map(|n| if n == v { p } else { tm.nodes[n as usize] });
-            if signed_volume_tet(pts[0], pts[1], pts[2], pts[3]) <= VOL_EPS {
-                return (f64::MIN, f64::MIN);
-            }
-            primary = primary.min(tet_goodness_points(pts[0], pts[1], pts[2], pts[3], metric));
-            secondary = secondary.min(match metric {
-                QualityMetric::RadiusEdgeRatio => {
-                    min_dihedral_deg_tet(pts[0], pts[1], pts[2], pts[3])
-                }
-                _ => -radius_edge_ratio_tet(pts[0], pts[1], pts[2], pts[3]),
-            });
-        }
-        (primary, secondary)
+        let moved = corners.iter().map(|&(mut pts, k)| {
+            pts[k] = p;
+            pts
+        });
+        worst_quality(moved, metric).unwrap_or((f64::MIN, f64::MIN))
     };
 
     // Per-axis line search, starting from the current position. The
@@ -1623,23 +1691,65 @@ pub(crate) fn relocate_candidate_for_node(
         }
     }
 
-    if best != pv && quality_tuple_holds(best_q, base_q) {
+    if best != pv && quality_tuple_gains(best_q, base_q) {
         Some(best)
     } else {
         None
     }
 }
 
-/// Relocation pass: every free node evaluated through
+/// The state the relocation sweeps of one round share (the connectivity does
+/// not change between them): the stars, and the nodes worth evaluating. The
+/// candidate of a node depends on its star only, so a node that stayed is
+/// skipped until a neighbour moves.
+pub(crate) struct Relocation {
+    pub(crate) star: HashMap<u32, Vec<u32>>,
+    active: Vec<bool>,
+}
+
+impl Relocation {
+    pub(crate) fn new(tm: &TetMesh) -> Self {
+        Self {
+            star: star_tets(tm),
+            active: vec![true; tm.nodes.len()],
+        }
+    }
+
+    pub(crate) fn is_active(&self, v: u32) -> bool {
+        self.active[v as usize]
+    }
+
+    /// Record the evaluation of `v`, moving it when there is a candidate.
+    /// Returns whether it moved.
+    pub(crate) fn commit(&mut self, tm: &mut TetMesh, v: u32, candidate: Option<[f64; 3]>) -> bool {
+        let Some(p) = candidate else {
+            self.active[v as usize] = false;
+            return false;
+        };
+        tm.nodes[v as usize] = p;
+        for &t in &self.star[&v] {
+            for n in tm.tets[t as usize].nodes {
+                self.active[n as usize] = true;
+            }
+        }
+        true
+    }
+}
+
+/// Relocation pass: every active free node evaluated through
 /// [`relocate_candidate_for_node`]; accepted moves committed immediately in
 /// ascending node order. Returns the number of nodes whose position changed.
-fn relocate_pass(tm: &mut TetMesh, free: &[u32], metric: QualityMetric) -> usize {
-    let star = star_tets(tm);
+fn relocate_pass(
+    tm: &mut TetMesh,
+    free: &[u32],
+    metric: QualityMetric,
+    state: &mut Relocation,
+) -> usize {
     let mut moved = 0usize;
     for &v in free {
-        if let Some(p) = relocate_candidate_for_node(tm, &star, v, metric) {
-            tm.nodes[v as usize] = p;
-            moved += 1;
+        if state.is_active(v) {
+            let candidate = relocate_candidate_for_node(tm, &state.star, v, metric);
+            moved += usize::from(state.commit(tm, v, candidate));
         }
     }
     moved

@@ -87,14 +87,14 @@
 //! measured contract on the box / stretched / slender fixtures
 //! (bit-deterministic, so the values are stable — full pins in the tests):
 //!
-//! * **box** (input min 5.625 deg, p95 8.855): serial(min 20.319, p95
-//!   4.492, sliver 0) vs parallel(min 22.403, p95 4.871, sliver 0) — the
+//! * **box** (input min 5.625 deg, p95 8.855): serial(min 20.459, p95
+//!   4.433, sliver 0) vs parallel(min 22.252, p95 4.098, sliver 0) — the
 //!   color-class ordering reaches another local optimum than the serial
 //!   index ordering; pinned at `>= serial - 1.0 deg` and `<= 1.1 * serial`.
 //!   Both paths lift the input worst dihedral by >3x.
 //! * **stretched**: min and p95 equal to serial (min 0.176, p95 1204.910).
-//! * **slender**: min and p95 equal to serial (0.069 deg / 56675.829), one
-//!   sliver less.
+//! * **slender**: min and p95 equal to serial (0.069 deg / 56675.829), the
+//!   sliver count included.
 //! * Threading evidence: `HxtParallelOptimizeStats::threads_observed`
 //!   counts distinct rayon workers that executed relocation evaluations; a
 //!   forced 4-thread pool on the slender fixture observes 2 workers, the
@@ -145,10 +145,10 @@ use rmsh_model::{ElementType, Mesh};
 
 use crate::delaunay_3d::Delaunay3D;
 use crate::mesh_optimize::{
-    OptimizeConfig, QualityMetric, TetMeshQualityStats, VOL_EPS, edge_collapse_pass,
+    OptimizeConfig, QualityMetric, Relocation, TetMeshQualityStats, VOL_EPS, edge_collapse_pass,
     edge_removal_pass_3_2, edge_swap_pass, free_nodes, is_sliver_tet, mean_edge_length,
     mesh_worst_quality_tuple, min_dihedral_deg_tet, normalize_orientations, radius_edge_ratio_tet,
-    relocate_candidate_for_node, signed_volume_tet, star_tets, tetmesh_to_mesh_referenced,
+    relocate_candidate_for_node, signed_volume_tet, tetmesh_to_mesh_referenced,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -361,6 +361,7 @@ impl Hxt3D {
                     // laplaceSmoothing loop: repeat the relocation pass until
                     // no node moves, capped at 8 sweeps).
                     let free = free_nodes(&tm, params.move_boundary_nodes);
+                    let mut state = Relocation::new(&tm);
                     for _ in 0..8 {
                         let (moved, colors_used) = colored_parallel_relocate_pass(
                             &mut tm,
@@ -368,6 +369,7 @@ impl Hxt3D {
                             metric,
                             stats.thread_pool_size,
                             &observed_workers,
+                            &mut state,
                         );
                         stats.relocations_accepted += moved;
                         stats.colors_used = colors_used;
@@ -522,6 +524,7 @@ fn colored_parallel_relocate_pass(
     metric: QualityMetric,
     pool_threads: usize,
     observed_workers: &AtomicU64,
+    state: &mut Relocation,
 ) -> (usize, usize) {
     let colors = color_node_adjacency(tm);
     let n_colors = colors.iter().copied().max().map_or(0, |c| c + 1) as usize;
@@ -532,10 +535,6 @@ fn colored_parallel_relocate_pass(
         groups[colors[v as usize] as usize].push(v);
     }
 
-    // Star topology snapshot — valid for the whole pass (nodes move, the
-    // connectivity does not).
-    let star = star_tets(tm);
-
     let mut moved = 0usize;
     // Chunk granularity: aim for ~8 chunks per pool worker so every worker
     // has stealing opportunities at any mesh size, down to single-node
@@ -544,21 +543,23 @@ fn colored_parallel_relocate_pass(
     // bit-identical for any value.
     let min_len = (free.len() / (pool_threads * 8)).max(1);
     for group in &groups {
+        let group: Vec<u32> = group
+            .iter()
+            .copied()
+            .filter(|&v| state.is_active(v))
+            .collect();
         // Parallel evaluation against the current snapshot.
         let candidates: Vec<Option<[f64; 3]>> = group
             .par_iter()
             .with_min_len(min_len)
             .map(|&v| {
                 note_worker(observed_workers);
-                relocate_candidate_for_node(tm, &star, v, metric)
+                relocate_candidate_for_node(tm, &state.star, v, metric)
             })
             .collect();
         // Sequential commit in ascending node order.
         for (&v, candidate) in group.iter().zip(candidates) {
-            if let Some(p) = candidate {
-                tm.nodes[v as usize] = p;
-                moved += 1;
-            }
+            moved += usize::from(state.commit(tm, v, candidate));
         }
     }
     (moved, groups.len())
@@ -927,17 +928,17 @@ mod tests {
     ///
     /// Measured contract (bit-deterministic pipeline, values stable):
     ///
-    /// * **box** (input min 5.625, p95 8.855): serial(min 20.319, p95
-    ///   4.492, sliver 0) vs parallel(min 22.403, p95 4.871, sliver 0). The
+    /// * **box** (input min 5.625, p95 8.855): serial(min 20.459, p95
+    ///   4.433, sliver 0) vs parallel(min 22.252, p95 4.098, sliver 0). The
     ///   color-class ordering of the batch commits differs from the serial
     ///   sweep's index ordering, so the descent reaches a different local
-    ///   optimum: a better worst dihedral, an 8% larger p95. Pinned as
+    ///   optimum, here a better one on both axes. Pinned as
     ///   `>= serial - 1.0 deg` and `<= 1.1 * serial`; both paths lift the
     ///   input min from 5.6 deg by more than 3x.
     /// * **stretched** (input min 0.176, p95 1204.910): min and p95 equal to
     ///   serial (min 0.176, p95 1204.910).
     /// * **slender**: min and p95 equal to serial (0.069 deg / 56675.829),
-    ///   one sliver less.
+    ///   the sliver count included.
     #[test]
     fn parallel_pipeline_matches_serial_optimizer_on_box() {
         let (q_in, q_ser, q_par, stats) = serial_vs_parallel(1.0, 1.0, 1.0, 0.4);
@@ -959,7 +960,7 @@ mod tests {
         assert!(q_par.min_dihedral_deg >= q_in.min_dihedral_deg);
         assert!(q_par.p95_radius_edge <= q_in.p95_radius_edge);
         // Radius-edge (charter gate axis): within the ordering cost of
-        // serial (measured 4.871 against 4.492).
+        // serial (measured 4.098 against 4.433).
         assert!(
             q_par.p95_radius_edge <= 1.1 * q_ser.p95_radius_edge,
             "box: parallel p95 {:.3} > 1.1 * serial {:.3}",
@@ -967,12 +968,12 @@ mod tests {
             q_ser.p95_radius_edge
         );
         assert!(
-            (q_par.p95_radius_edge - 4.871).abs() < 0.05,
+            (q_par.p95_radius_edge - 4.098).abs() < 0.05,
             "box: pinned parallel p95 drifted to {}",
             q_par.p95_radius_edge
         );
         // Min dihedral: within the measured ordering-cost band of serial
-        // (measured delta +2.084 deg) and pinned near the measured value.
+        // (measured delta +1.793 deg) and pinned near the measured value.
         assert!(
             q_par.min_dihedral_deg >= q_ser.min_dihedral_deg - 1.0,
             "box: parallel min dihedral {:.3} fell >1 deg below serial {:.3}",
@@ -980,7 +981,7 @@ mod tests {
             q_ser.min_dihedral_deg
         );
         assert!(
-            (q_par.min_dihedral_deg - 22.403).abs() < 0.05,
+            (q_par.min_dihedral_deg - 22.252).abs() < 0.05,
             "box: pinned parallel min dihedral drifted to {}",
             q_par.min_dihedral_deg
         );
@@ -1040,7 +1041,7 @@ mod tests {
             "slender: pinned parallel p95 drifted to {}",
             q_par.p95_radius_edge
         );
-        // One sliver less than serial (48 against 49, of 91 tets each).
+        // As many slivers as serial (48 of 91 tets each).
         let ser_count = (q_ser.sliver_fraction * q_ser.tet_count as f64).round() as usize;
         let par_count = (q_par.sliver_fraction * q_par.tet_count as f64).round() as usize;
         assert!(

@@ -48,6 +48,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The volume optimizer relocates a node only for a relative quality gain of
+  0.3% and skips nodes whose neighbourhood did not move; volume, dihedral
+  angles and circumradius share one kernel. The optimized curved cases take
+  another 1.4 to 5 times less, at about the same quality.
 - 3-D meshing is faster: on the benchmark matrix the quality-gated Delaunay
   path takes 1/2 to 1/17 of the time on the curved cases and the optimizer
   path 1/2 to 1/6 (boundary recovery without restarts, one recovery shared

@@ -338,7 +338,10 @@ fn relocation_improves_bad_interior_node() {
     let before = tm_min_dihedral(&tm);
     let pos_before = tm.nodes[4];
     let free = vec![4u32]; // compact index of node id 5
-    let moved = relocate_pass(&mut tm, &free, QualityMetric::MinAngle);
+    let moved = {
+        let mut state = Relocation::new(&tm);
+        relocate_pass(&mut tm, &free, QualityMetric::MinAngle, &mut state)
+    };
     let after = tm_min_dihedral(&tm);
     let pos_after = tm.nodes[4];
     eprintln!(
@@ -358,7 +361,10 @@ fn relocation_never_moves_boundary_nodes() {
     let free = free_nodes(&tm, false);
     assert_eq!(free, vec![4u32], "only the interior node is free");
     let corners_before: Vec<[f64; 3]> = (0..4).map(|i| tm.nodes[i]).collect();
-    let _ = relocate_pass(&mut tm, &free, QualityMetric::MinAngle);
+    let _ = {
+        let mut state = Relocation::new(&tm);
+        relocate_pass(&mut tm, &free, QualityMetric::MinAngle, &mut state)
+    };
     for (i, p) in corners_before.iter().enumerate() {
         assert_eq!(tm.nodes[i], *p, "boundary corner {i} moved");
     }
@@ -665,7 +671,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "charter gate: min dihedral {:.3} < 5",
         after.min_dihedral_deg
     );
-    // p95 radius-edge improves sharply (measured 8.855 -> 4.492). The
+    // p95 radius-edge improves sharply (measured 8.855 -> 4.433). The
     // 2.0 charter gate resolves to the PER-FAMILY BASELINE decision
     // (P3-tail spindle card, 2026-10-13): the residual is the corner-
     // diagonal spindle family — the probe showed 18 of 74 tets above
@@ -680,7 +686,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "box: p95 radius-edge must not degrade"
     );
     assert!(
-        (after.p95_radius_edge - 4.492).abs() < 0.05,
+        (after.p95_radius_edge - 4.433).abs() < 0.05,
         "box family baseline drifted to {}",
         after.p95_radius_edge
     );
@@ -771,4 +777,46 @@ fn quality_tuples_prefer_the_better_radius_edge() {
     let (worse, better) = ((20.0, -3.0), (20.0, -1.5));
     assert!(quality_tuple_better(better, worse) && !quality_tuple_better(worse, better));
     assert!(quality_tuple_holds(better, worse) && !quality_tuple_holds(worse, better));
+}
+
+#[test]
+fn the_fused_quality_kernel_matches_the_single_measures() {
+    // deterministic pseudo-random tets, in both orientations
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut unit = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (mut sound, mut inverted) = (0, 0);
+    for _ in 0..2_000 {
+        let [a, b, c, d] = [(); 4].map(|_| [(); 3].map(|_| unit()));
+        let fused = worst_angle_and_ratio([[a, b, c, d]].into_iter());
+        let volume = signed_volume_tet(a, b, c, d);
+        assert_eq!(fused.is_some(), volume > VOL_EPS);
+        let Some((angle, ratio)) = fused else {
+            inverted += 1;
+            continue;
+        };
+        if volume < 1.0e-5 {
+            continue; // the two circumcentre solvers differ in conditioning
+        }
+        sound += 1;
+        assert!((angle - min_dihedral_deg_tet(a, b, c, d)).abs() < 1.0e-6);
+        let expected = -radius_edge_ratio_tet(a, b, c, d);
+        assert!((ratio - expected).abs() < 1.0e-6 * expected.abs());
+    }
+    assert!(sound > 500 && inverted > 500, "{sound} / {inverted}");
+}
+
+#[test]
+fn relocation_sweeps_settle() {
+    let mut tm = star_tm([0.06, 0.05, 0.04]);
+    let mut state = Relocation::new(&tm);
+    let sweeps = (0..100)
+        .take_while(|_| relocate_pass(&mut tm, &[4], QualityMetric::MinAngle, &mut state) > 0)
+        .count();
+    assert!((1..100).contains(&sweeps), "{sweeps} sweeps moved the node");
+    assert!(!state.is_active(4), "a settled node is not evaluated again");
 }
