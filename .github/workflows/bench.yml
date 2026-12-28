@@ -1,0 +1,94 @@
+name: Bench
+
+# The quality half of the benchmark runs on every PR/push: the committed
+# baseline was produced on a different machine, so only quality is gated
+# (--quality-only ignores wall time). External tools are installed from the
+# distro on the scheduled/manual run, because that is slow and version-locked
+# to the runner image.
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "benchmarks/**"
+      - ".github/workflows/bench.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "benchmarks/**"
+      - ".github/workflows/bench.yml"
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rmsh-gate:
+    name: rmsh quality gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run rmsh implementations and gate quality
+        run: >-
+          cargo xtask-release bench
+          --tool rmsh --reps 3
+          --gate --quality-only
+          --out target/bench-ci
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-rmsh
+          path: target/bench-ci
+          if-no-files-found: warn
+
+  external-tools:
+    name: external adapters (distro)
+    # Slow and tied to the runner's package versions; run it on the weekly
+    # schedule or manually. Only gmsh and tetgen are packaged on Ubuntu;
+    # mmg/netgen/triangle stay as locally supplied tools and are skipped by
+    # the harness when absent.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install distro meshers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gmsh tetgen
+
+      - name: Run the full matrix
+        run: cargo xtask-release bench --reps 2 --out target/bench-tools
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-tools
+          path: target/bench-tools
+          if-no-files-found: warn

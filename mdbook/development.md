@@ -46,12 +46,13 @@ cargo xtask-release bench
 
 ## CI
 
-`.github/workflows/` 下四个 workflow：
+`.github/workflows/` 下五个 workflow：
 
 - `ci.yml`：Ubuntu + Windows 的 `cargo test`，`cargo check -p rmsh-py`，rustfmt 门禁，clippy 目前为 **advisory**（`continue-on-error`）。clippy 现有约 70 条警告，主要是算法层死代码和风格 lint；清完后再改成阻塞。
 - `audit.yml`：依赖变更和每日 `cargo audit`。`Cargo.lock` 有意不入库，workflow 里用 `cargo generate-lockfile` 生成后再审计。
 - `release.yml`：tag 触发的发布流水线。
 - `docs.yml`：mdBook 构建，main 推送时部署到 GitHub Pages。
+- `bench.yml`：每个 PR/推送跑 rmsh 实现并做质量门禁（`--quality-only`），每周/手动安装发行版 `gmsh`、`tetgen` 跑完整外部工具矩阵；报告作为 artifact 上传。
 
 ## 发布
 

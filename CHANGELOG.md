@@ -16,6 +16,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Release.
 - mdBook documentation site (`mdbook/`, `book.toml`) with a GitHub Pages
   workflow (`.github/workflows/docs.yml`).
+- `benchmarks/baseline.json` (rmsh implementations only) and a `Bench`
+  workflow (`.github/workflows/bench.yml`) that gates quality on every
+  PR/push (`--quality-only`, so cross-machine wall time is ignored) and
+  runs the distro Gmsh/TetGen adapters on a weekly schedule.
 
 ### Changed
 

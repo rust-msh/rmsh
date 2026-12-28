@@ -193,7 +193,23 @@ cargo xtask-release bench --update-baseline
 
 # compare and exit 1 on regression
 cargo xtask-release bench --gate
+
+# cross-machine quality-only gate (used by CI)
+cargo xtask-release bench --gate --quality-only
 ```
+
+The committed baseline is generated with `--tool rmsh`, i.e. the rmsh
+implementations only and no external tools. That is what
+`.github/workflows/bench.yml` gates on a fresh Ubuntu runner, where the
+external meshers are absent. CI uses `--quality-only`: element counts and
+quality are deterministic enough to compare across machines, wall time is
+not. The scheduled/manual `external-tools` job installs `gmsh` and `tetgen`
+from the distro and runs the full matrix without a gate; `mmg`, `netgen` and
+`triangle` remain locally supplied tools and are skipped when absent.
+
+The checked-in baseline was produced by
+`cargo xtask-release bench --tool rmsh --reps 3 --update-baseline` on
+2026-12-28 (Windows 10, x86-64, 24 logical cores, rustc 1.99.1).
 
 The gate flags a time regression above `--time-tol` (default 1.25x), a
 min-angle drop below 0.9x, a min-dihedral drop below 1 degree, a
