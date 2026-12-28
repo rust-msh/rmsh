@@ -422,7 +422,11 @@ pub(crate) fn tet_shape(mesh: &Mesh, e: &Element) -> Option<(f64, f64)> {
         let node = mesh.nodes.get(id)?;
         *p = [node.position.x, node.position.y, node.position.z];
     }
-    let [a, b, c, d] = pts;
+    shape_of(pts)
+}
+
+/// [`tet_shape`] of the corner positions.
+pub(crate) fn shape_of([a, b, c, d]: [[f64; 3]; 4]) -> Option<(f64, f64)> {
     (signed_volume_tet(a, b, c, d).abs() >= VOL_EPS).then(|| {
         (
             min_dihedral_deg_tet(a, b, c, d),
@@ -778,6 +782,14 @@ fn tet_edges([a, b, c, d]: [u32; 4]) -> [[u32; 2]; 6] {
     [[a, b], [a, c], [a, d], [b, c], [b, d], [c, d]].map(|[a, b]| [a.min(b), a.max(b)])
 }
 
+/// The passes of [`replace_sweeps`].
+#[derive(Clone, Copy)]
+enum Pass {
+    Swap,
+    Flip,
+    Removal,
+}
+
 /// Replace the tetrahedra around edges (`K` = 2) or on both sides of faces
 /// (`K` = 3), in up to eight sweeps. `parts` lists the edges or faces of a
 /// tetrahedron; those of the poor ones are tried in ascending order. `plan`
@@ -792,16 +804,20 @@ fn tet_edges([a, b, c, d]: [u32; 4]) -> [[u32; 2]; 6] {
 fn replace_sweeps<const K: usize, const N: usize>(
     tm: &mut TetMesh,
     incidence: &mut Incidence,
+    pass: Pass,
     parts: impl Fn([u32; 4]) -> [[u32; K]; N] + Sync,
     plan: impl Fn(&TetMesh, &Incidence, [u32; K]) -> Option<Vec<[u32; 4]>> + Sync,
 ) -> (usize, isize) {
     const MAX_SWEEPS: usize = 8;
     let before = tm.tets.len() as isize;
     let mut count = 0;
-    // The tetrahedra of a part changed only if all its nodes are touched.
-    let mut touched = vec![true; tm.nodes.len()];
     for _ in 0..MAX_SWEEPS {
-        let is_touched = |n: &u32| touched[*n as usize];
+        // The tetrahedra of a part changed only if they did at all its nodes.
+        let since = incidence.last_sweep[pass as usize];
+        incidence.clock += 1;
+        let now = incidence.clock;
+        incidence.last_sweep[pass as usize] = now;
+        let is_touched = |n: &u32| incidence.changed[*n as usize] >= since;
         let mut keys: Vec<[u32; K]> = (tm.tets.par_iter().enumerate())
             .filter(|&(ti, _)| incidence.is_poor(ti))
             .filter(|(_, t)| t.nodes.iter().filter(|n| is_touched(n)).count() >= K)
@@ -815,10 +831,9 @@ fn replace_sweeps<const K: usize, const N: usize>(
             .map(|&key| plan(tm, incidence, key))
             .collect();
 
-        touched.fill(false);
         let done = count;
         for (key, mut planned) in keys.into_iter().zip(plans) {
-            if key.iter().all(|&n| touched[n as usize]) {
+            if key.iter().all(|&n| incidence.changed[n as usize] == now) {
                 planned = plan(tm, incidence, key);
             }
             let Some(new) = planned else {
@@ -828,9 +843,6 @@ fn replace_sweeps<const K: usize, const N: usize>(
             incidence.remove(tm, &old);
             for tet in new {
                 incidence.push(tm, tet);
-                for n in tet {
-                    touched[n as usize] = true;
-                }
             }
             count += 1;
         }
@@ -883,6 +895,13 @@ pub(crate) struct Incidence {
     /// Whether the node is on a face of a single tet. No pass changes that.
     boundary: Vec<bool>,
     metric: QualityMetric,
+    /// When a tet of each node last changed. A pass has nothing to gain where
+    /// nothing changed since its last sweep.
+    changed: Vec<u32>,
+    /// The number of sweeps begun, of all passes.
+    clock: u32,
+    /// When each [`Pass`] began its last sweep.
+    last_sweep: [u32; 3],
     /// The quality of each tet, as from [`worst_quality`]: most tets never
     /// change, and every pass asks for the poor ones.
     quality: Vec<Option<(f64, f64)>>,
@@ -929,6 +948,9 @@ impl Incidence {
             .map(|t| affected_quality(tm, &[t.nodes], metric))
             .collect();
         Self {
+            changed: vec![0; of_node.len()],
+            clock: 0,
+            last_sweep: [0; 3],
             of_node,
             boundary,
             metric,
@@ -941,9 +963,20 @@ impl Incidence {
     fn nodes_moved(&mut self, tm: &TetMesh, before: &[[f64; 3]]) {
         let metric = self.metric;
         let moved = |&n: &u32| tm.nodes[n as usize] != before[n as usize];
-        (self.quality.par_iter_mut().zip(&tm.tets))
+        let updates: Vec<_> = (tm.tets.par_iter().enumerate())
             .filter(|(_, tet)| tet.nodes.iter().any(moved))
-            .for_each(|(q, tet)| *q = affected_quality(tm, &[tet.nodes], metric));
+            .map(|(ti, tet)| (ti, affected_quality(tm, &[tet.nodes], metric)))
+            .collect();
+        for (ti, quality) in updates {
+            self.quality[ti] = quality;
+            self.touch(tm.tets[ti].nodes);
+        }
+    }
+
+    fn touch(&mut self, nodes: [u32; 4]) {
+        for n in nodes {
+            self.changed[n as usize] = self.clock;
+        }
     }
 
     /// The worst quality of all tets — the driver's convergence signal.
@@ -1019,6 +1052,7 @@ impl Incidence {
     /// Remove `tets` (ascending), highest index first, each by `swap_remove`.
     fn remove(&mut self, tm: &mut TetMesh, tets: &[u32]) {
         for &ti in tets.iter().rev() {
+            self.touch(tm.tets[ti as usize].nodes);
             for n in tm.tets[ti as usize].nodes {
                 self.of_node[n as usize].retain(|&t| t != ti);
             }
@@ -1042,6 +1076,7 @@ impl Incidence {
         for n in nodes {
             self.of_node[n as usize].push(ti);
         }
+        self.touch(nodes);
         tm.tets.push(Tet { nodes });
         self.quality
             .push(affected_quality(tm, &[nodes], self.metric));
@@ -1058,6 +1093,7 @@ impl Incidence {
             }
             let nodes = tm.tets[ti as usize].nodes;
             self.quality[ti as usize] = affected_quality(tm, &[nodes], self.metric);
+            self.touch(nodes);
         }
         self.of_node[to as usize].extend(moved);
     }
@@ -1084,10 +1120,12 @@ pub(crate) fn edge_collapse_pass(
 ) -> CollapseOutcome {
     let mut out = CollapseOutcome::default();
     for _sweep in 0..16 {
-        let mut short = incidence.edges(tm);
-        short = (short.into_par_iter())
+        let mut short: Vec<[u32; 2]> = (tm.tets.par_iter())
+            .flat_map_iter(|t| tet_edges(t.nodes))
             .filter(|&[u, v]| is_short(tm.nodes[u as usize], tm.nodes[v as usize]))
             .collect();
+        short.par_sort_unstable();
+        short.dedup();
         let mut accepted = 0usize;
 
         for [u, v] in short {
@@ -1258,7 +1296,7 @@ pub(crate) fn edge_swap_pass(
         ];
         is_gain(tm, &old, &new, metric).then(|| new.to_vec())
     };
-    replace_sweeps(tm, incidence, faces, plan).0
+    replace_sweeps(tm, incidence, Pass::Swap, faces, plan).0
 }
 
 // ─── Pass 2b: 3-2 edge flip (edge removal) ────────────────────────────────────
@@ -1294,7 +1332,7 @@ pub(crate) fn edge_removal_pass_3_2(
         let new = [oriented(tm, [a, b, c, u])?, oriented(tm, [a, b, c, v])?];
         is_gain(tm, &old, &new, metric).then(|| new.to_vec())
     };
-    replace_sweeps(tm, incidence, tet_edges, plan).0
+    replace_sweeps(tm, incidence, Pass::Flip, tet_edges, plan).0
 }
 
 // ─── Pass 3: node relocation ──────────────────────────────────────────────────

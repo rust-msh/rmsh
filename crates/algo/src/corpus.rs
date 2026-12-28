@@ -162,12 +162,11 @@ pub fn nested_cubes_surfaces() -> (Mesh, Mesh) {
 
 /// The 95th percentile of `values` (nearest-rank).
 pub fn p95(mut values: Vec<f64>) -> f64 {
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     if values.is_empty() {
         return f64::INFINITY;
     }
     let idx = ((values.len() - 1) as f64 * 0.95).round() as usize;
-    values[idx]
+    *values.select_nth_unstable_by(idx, f64::total_cmp).1
 }
 
 /// 2-D triangle-mesh quality: count, worst interior angle, the p95

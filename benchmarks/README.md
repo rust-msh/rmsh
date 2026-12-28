@@ -258,21 +258,21 @@ same `h`, so the element counts differ: compare the rates.
 
 | h | mesher | threads | tets | s | tets/s | min dihedral |
 |---:|---|---:|---:|---:|---:|---:|
-| 0.05 | rmsh | 1 | 50437 | 0.25 | 202 k | 28.9° |
-| 0.05 | rmsh | 8 | 50437 | 0.15 | 336 k | 28.9° |
+| 0.05 | rmsh | 1 | 50437 | 0.20 | 252 k | 28.9° |
+| 0.05 | rmsh | 8 | 50437 | 0.12 | 420 k | 28.9° |
 | 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
-| 0.03 | rmsh | 1 | 226835 | 0.83 | 273 k | 26.0° |
-| 0.03 | rmsh | 8 | 226835 | 0.39 | 582 k | 26.0° |
+| 0.03 | rmsh | 1 | 226835 | 0.67 | 339 k | 26.0° |
+| 0.03 | rmsh | 8 | 226835 | 0.31 | 732 k | 26.0° |
 | 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
-| 0.015 | rmsh | 1 | 1800831 | 8.5 | 212 k | 27.3° |
-| 0.015 | rmsh | 8 | 1800831 | 2.2 | 819 k | 27.3° |
-| 0.015 | rmsh | 24 | 1800831 | 1.9 | 948 k | 27.3° |
+| 0.015 | rmsh | 1 | 1800831 | 6.7 | 269 k | 27.3° |
+| 0.015 | rmsh | 8 | 1800831 | 1.7 | 1059 k | 27.3° |
+| 0.015 | rmsh | 24 | 1800831 | 1.45 | 1242 k | 27.3° |
 | 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.20 | 971 k | – |
 | 0.015 | gmsh-pdel3d | 8 | 1166617 | 0.53 | 2196 k | – |
 
 rmsh reaches a better worst angle, gives the same mesh for every number of
-threads, and is about 2.7 times slower on 8 threads and 4.7 times on one. It
-gains little beyond 8: most of the boundary recovery runs on one thread.
+threads, and is about 2.1 times slower on 8 threads and 3.6 times on one. It
+gains little beyond 8: the vertices of the boundary are inserted on one thread.
 
 ## What the numbers say (release, 2026-12-27, reps 3)
 

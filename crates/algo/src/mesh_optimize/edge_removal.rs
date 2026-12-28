@@ -10,8 +10,8 @@
 //! an improvement, and their cost grows with the cube of the length.
 
 use super::{
-    Incidence, QualityMetric, TetMesh, affected_quality, quality_tuple_better, replace_sweeps,
-    signed_volume_tet, tet_edges,
+    Incidence, Pass, QualityMetric, TetMesh, affected_quality, quality_tuple_better,
+    replace_sweeps, signed_volume_tet, tet_edges,
 };
 
 /// The longest ring considered.
@@ -41,7 +41,7 @@ pub(crate) fn edge_removal_pass(
         let quality = affected_quality(tm, &old, metric)?;
         best_replacement(tm, &link, u, v, metric, quality)
     };
-    let (removals, tets_added) = replace_sweeps(tm, incidence, tet_edges, plan);
+    let (removals, tets_added) = replace_sweeps(tm, incidence, Pass::Removal, tet_edges, plan);
     EdgeRemovals {
         removals,
         // (a ring of at least four never shrinks)

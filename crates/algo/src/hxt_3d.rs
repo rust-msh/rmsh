@@ -28,8 +28,8 @@ use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, qua
 use crate::delaunay_refine;
 use crate::mesh_optimize::{
     Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
-    check_tet_mesh, optimize_rounds, relocate_candidate_for_node, relocate_until_stable, tet_shape,
-    write_back,
+    check_tet_mesh, optimize_rounds, relocate_candidate_for_node, relocate_until_stable, shape_of,
+    tet_shape, write_back,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -180,26 +180,29 @@ impl Mesher3D for Hxt3D {
             };
             check_mesh_params(params)?;
             let size = params.element_size.min(params.max_size);
-            let is_good = |mesh: &Mesh| {
-                good.violations(&parallel_mesh_quality_stats(mesh))
-                    .is_empty()
+            let is_good = |tets: &TetMesh| {
+                let shapes = (tets.tets.par_iter())
+                    .map(|t| shape_of(tets.points(t.nodes)))
+                    .collect::<Vec<_>>();
+                let stats = TetMeshQualityStats::from_shapes(shapes.into_iter().flatten());
+                good.violations(&stats).is_empty()
             };
             let fill = || {
                 let mut tets = delaunay_refine::Mesher::fill(surface, size)
                     .map_err(MeshAlgoError::Generation)?;
                 let (config, optimize) = Default::default();
                 self.optimize_tets(&mut tets, &config, &optimize, params)?;
-                let mesh = tets.to_mesh();
-                if is_good(&mesh) {
-                    return Ok(mesh);
+                let mut ok = is_good(&tets);
+                if !ok {
+                    // more rounds cost less than another mesh
+                    self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                    ok = is_good(&tets);
                 }
-                // more rounds cost less than another mesh
-                self.optimize_tets(&mut tets, &config, &optimize, params)?;
-                Ok::<_, MeshAlgoError>(tets.to_mesh())
+                Ok::<_, MeshAlgoError>((tets.to_mesh(), ok))
             };
             return match fill() {
-                Ok(mesh) if is_good(&mesh) => Ok(mesh),
-                Ok(mesh) => match self.graded(surface, params) {
+                Ok((mesh, true)) => Ok(mesh),
+                Ok((mesh, false)) => match self.graded(surface, params) {
                     Ok(other) if !candidate_is_better(&mesh, &other, size) => Ok(other),
                     _ => Ok(mesh),
                 },

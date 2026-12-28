@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use rayon::prelude::*;
 use rmsh_model::Mesh;
 
+use crate::predicates::orient3d;
 use crate::tet_complex::{FastMap, FastSet};
 use crate::vec3::{cross, dot, sub};
 
@@ -214,33 +215,30 @@ fn feature_edges(b: &Boundary, users: &[([u32; 2], usize)]) -> (Vec<[u32; 2]>, V
         }
         x
     }
-    for same in users.chunk_by(|a, b| a.0 == b.0) {
-        let key = same[0].0;
-        let &[(_, k0), (_, k1)] = same else {
+    // the two triangles of an edge, when they are exactly coplanar: the apex of
+    // each lies in the other's plane
+    let coplanar = |same: &[([u32; 2], usize)]| {
+        let &[(key, k0), (_, k1)] = same else {
+            return None;
+        };
+        let has_apex_of = |k: usize, other: usize| {
+            let apex = b.tris[other].into_iter().find(|v| !key.contains(v));
+            let [x, y, z] = b.tris[k].map(|v| b.points[v as usize]);
+            apex.is_some_and(|v| orient3d(x, y, z, b.points[v as usize]) == Some(0))
+        };
+        (has_apex_of(k0, k1) && has_apex_of(k1, k0)).then_some((k0, k1))
+    };
+    let edges: Vec<_> = (users.par_chunk_by(|a, b| a.0 == b.0))
+        .map(|same| (same[0].0, coplanar(same)))
+        .collect();
+    for (key, pair) in edges {
+        let Some((k0, k1)) = pair else {
             out.push(key);
             continue;
         };
-        let (t0, t1) = (b.tris[k0], b.tris[k1]);
-        // the apex of each triangle w.r.t. the shared edge
-        let apex =
-            |t: [u32; 3]| -> u32 { *t.iter().find(|v| **v != key[0] && **v != key[1]).unwrap() };
-        let (y, x) = (b.points[apex(t1) as usize], b.points[apex(t0) as usize]);
-        let x0 = b.points[t0[0] as usize];
-        let x1 = b.points[t0[1] as usize];
-        let x2 = b.points[t0[2] as usize];
-        let y0 = b.points[t1[0] as usize];
-        let y1 = b.points[t1[1] as usize];
-        let y2 = b.points[t1[2] as usize];
-        // exactly coplanar: each apex lies in the other triangle's plane
-        let a = crate::predicates::orient3d(x0, x1, x2, y);
-        let c = crate::predicates::orient3d(y0, y1, y2, x);
-        if a == Some(0) && c == Some(0) {
-            let (r0, r1) = (find(&mut parent, k0), find(&mut parent, k1));
-            if r0 != r1 {
-                parent[r0] = r1;
-            }
-        } else {
-            out.push(key);
+        let (r0, r1) = (find(&mut parent, k0), find(&mut parent, k1));
+        if r0 != r1 {
+            parent[r0] = r1;
         }
     }
     let mut patches: FastMap<usize, Vec<usize>> = FastMap::default();
