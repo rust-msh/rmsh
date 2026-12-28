@@ -235,7 +235,7 @@ pub fn model_get_physical_name(dim: i32, tag: i32) -> PyResult<String> {
 
 #[pyfunction]
 pub fn option_set_number(name: &str, value: f64) -> PyResult<()> {
-    state::check_option_name(name)?;
+    let name = &state::check_option_name(name)?;
     let mut state = lock();
     state
         .options
@@ -245,7 +245,7 @@ pub fn option_set_number(name: &str, value: f64) -> PyResult<()> {
 
 #[pyfunction]
 pub fn option_get_number(name: &str) -> PyResult<f64> {
-    state::check_option_name(name)?;
+    let name = &state::check_option_name(name)?;
     let state = lock();
     state::option_number(&state.options, name)
         .ok_or_else(|| PyValueError::new_err(format!("option {name:?} is not a number option")))
@@ -253,7 +253,7 @@ pub fn option_get_number(name: &str) -> PyResult<f64> {
 
 #[pyfunction]
 pub fn option_set_string(name: &str, value: &str) -> PyResult<()> {
-    state::check_option_name(name)?;
+    let name = &state::check_option_name(name)?;
     let mut state = lock();
     state
         .options
@@ -263,7 +263,7 @@ pub fn option_set_string(name: &str, value: &str) -> PyResult<()> {
 
 #[pyfunction]
 pub fn option_get_string(name: &str) -> PyResult<String> {
-    state::check_option_name(name)?;
+    let name = &state::check_option_name(name)?;
     let state = lock();
     match state.options.get(name) {
         Some(OptionValue::String(s)) => Ok(s.clone()),
@@ -276,7 +276,7 @@ pub fn option_get_string(name: &str) -> PyResult<String> {
 
 #[pyfunction]
 pub fn option_set_color(name: &str, r: i32, g: i32, b: i32, a: i32) -> PyResult<()> {
-    state::check_option_name(name)?;
+    let name = &state::check_option_name(name)?;
     let mut state = lock();
     state
         .options
@@ -286,7 +286,7 @@ pub fn option_set_color(name: &str, r: i32, g: i32, b: i32, a: i32) -> PyResult<
 
 #[pyfunction]
 pub fn option_get_color(name: &str) -> PyResult<(i32, i32, i32, i32)> {
-    state::check_option_name(name)?;
+    let name = &state::check_option_name(name)?;
     let state = lock();
     match state.options.get(name) {
         Some(OptionValue::Color(c)) => Ok(*c),

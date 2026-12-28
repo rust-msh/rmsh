@@ -31,6 +31,7 @@ pub fn initialize_impl(
         ));
     }
     state.initialized = true;
+    state.reset_models();
     Ok(())
 }
 
@@ -50,8 +51,7 @@ pub fn finalize_impl() -> PyResult<()> {
 pub fn clear_impl() -> PyResult<()> {
     let mut state = lock();
     state::require_initialized(&state)?;
-    state.models.clear();
-    state.current = None;
+    state.reset_models();
     Ok(())
 }
 

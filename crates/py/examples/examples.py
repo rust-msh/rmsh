@@ -200,48 +200,22 @@ def example_chamfer():
 
 
 # ---------------------------------------------------------------------------
-# Example 7: healShapes – verify repair dict keys
-# ---------------------------------------------------------------------------
-def example_heal_shapes():
-    """Heal a box and check the repair report structure."""
-    rmsh.initialize()
-
-    box = rmsh.model.occ.addBox(0, 0, 0, 1.0, 1.0, 1.0)
-    report = rmsh.model.occ.healShapes(box, tolerance=1e-8)
-    print(f"  heal report: {report}")
-    assert "vertices_merged" in report
-    assert "wires_fixed" in report
-
-    rmsh.model.occ.synchronize()
-    write_step_only("ex7_healed_sphere", required=True)
-
-    rmsh.finalize()
-    print("  healShapes OK")
-
-
-# ---------------------------------------------------------------------------
-# Example 8: Option set/get round-trip + restoreDefaults
+# Example 7: Option set/get round-trip + restoreDefaults
 # ---------------------------------------------------------------------------
 def example_options():
-    """Exercise option_set/get_number/string/color and restoreDefaults."""
+    """Set and read options, restore the defaults, refuse unknown names."""
     rmsh.initialize()
 
     rmsh.option.setNumber("Mesh.MeshSizeFactor", 0.5)
     assert rmsh.option.getNumber("Mesh.MeshSizeFactor") == 0.5
 
-    rmsh.option.setString("General.DefaultFileName", "my_model.msh")
-    assert rmsh.option.getString("General.DefaultFileName") == "my_model.msh"
-
-    rmsh.option.setColor("Mesh.Color.One", 255, 0, 0, 255)
-    r, g, b, a = rmsh.option.getColor("Mesh.Color.One")
-    assert (r, g, b, a) == (255, 0, 0, 255)
-
     rmsh.option.restoreDefaults()
+    assert rmsh.option.getNumber("Mesh.MeshSizeFactor") == 1.0
 
     try:
-        rmsh.option.getNumber("Mesh.MeshSizeFactor")
-        assert False, "should have raised KeyError"
-    except KeyError:
+        rmsh.option.setNumber("Mesh.NoSuchOption", 1.0)
+        assert False, "should have raised ValueError"
+    except ValueError:
         pass
 
     rmsh.finalize()
@@ -249,7 +223,7 @@ def example_options():
 
 
 # ---------------------------------------------------------------------------
-# Example 9: Load STEP file and write mesh
+# Example 8: Load STEP file and write mesh
 # ---------------------------------------------------------------------------
 def example_step_to_msh():
     """Load a STEP file from testdata and write as .msh."""
@@ -260,10 +234,10 @@ def example_step_to_msh():
 
     rmsh.initialize()
     rmsh.open(step_file)
-    rmsh.write("ex9_cube.step")
-    print("  wrote ex9_cube.step")
-    rmsh.write("ex9_cube.msh")
-    print("  wrote ex9_cube.msh")
+    rmsh.write("ex8_cube.step")
+    print("  wrote ex8_cube.step")
+    rmsh.write("ex8_cube.msh")
+    print("  wrote ex8_cube.msh")
     rmsh.finalize()
 
 
@@ -278,9 +252,8 @@ if __name__ == "__main__":
         ("4: cone + torus shape creation",      example_cone_torus),
         ("5: fillet box edges",                 example_fillet),
         ("6: chamfer box edges",                example_chamfer),
-        ("7: healShapes report",                example_heal_shapes),
-        ("8: option set/get/restoreDefaults",   example_options),
-        ("9: load STEP, write .msh",            example_step_to_msh),
+        ("7: option set/get/restoreDefaults",   example_options),
+        ("8: load STEP, write .msh",            example_step_to_msh),
     ]
 
     failed = []

@@ -12,14 +12,18 @@ Run with:
 Tutorials covered
 -----------------
   t1  Geometry basics (rectangle -> 2D mesh -> .msh)
-  t2  Extrude a surface into a volume
+  t2  A thin slab as a volume
   t4  OCC booleans: box with a spherical hole
   t5  Mesh size control via options
-  t6  Structured quad mesh (algo 9, Packing of Parallelograms)
+  t6  A rectangle at a given size
   t10 Boolean operations: cut, fuse, fragment
   t11 Fillet / chamfer on a box
   t16 Volume mesh from STEP file
-  t17 Pre-mesh workflow: create -> heal -> inspect -> mesh
+  t17 Pre-mesh workflow: create -> inspect -> mesh
+
+`Mesh.Algorithm` and `Mesh.Algorithm3D` are accepted so that Gmsh scripts run,
+but do not select a mesher yet: surfaces get frontal-Delaunay triangles and
+volumes the optimized Delaunay mesher whatever their value.
 """
 
 import math
@@ -93,23 +97,18 @@ def tutorial_t1():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# t2 — Extrude a 2D surface into a 3D volume
+# t2 — A volume from a rectangle
 #
 # Gmsh original:
 #   gmsh.model.geo.extrude([(2, 1)], 0, 0, 0.12)
 #
-# rmsh equivalent: addBox effectively is an extrusion of a rectangle.
-# For the explicit extrude demo we use model.occ.extrude on a box face.
+# occ.extrude is not available yet; addBox gives the same prism.
 # ─────────────────────────────────────────────────────────────────────────────
 def tutorial_t2():
-    """t2 – Extrude a surface into a volume, then mesh it."""
+    """t2 – The prism over a rectangle, as a volume mesh."""
     rmsh.initialize()
 
-    # Create a thin slab (1mm thick) then extrude face 0 upward by 0.12
-    box = rmsh.model.occ.addBox(0, 0, 0, 0.1, 0.3, 0.001)
-    extruded = rmsh.model.occ.extrude(box, 0, 0, 0, 1, 0.12)
-    print(f"  extrude -> tag {extruded}")
-
+    rmsh.model.occ.addBox(0, 0, 0, 0.1, 0.3, 0.12)
     rmsh.model.occ.synchronize()
 
     rmsh.option.setNumber("Mesh.Algorithm3D", 1)   # Delaunay
@@ -195,31 +194,23 @@ def tutorial_t5():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# t6 — Structured / quad mesh
+# t6 — A rectangle at a given size
 #
-# Gmsh original:
-#   gmsh.model.geo.mesh.setTransfiniteCurve(...)
-#   gmsh.model.geo.mesh.setTransfiniteSurface(...)
-#   gmsh.model.geo.mesh.setRecombine(2, 1)
-#
-# rmsh uses Algorithm=9 (Quad Paving) which produces an all-quad structured
-# mesh on axis-aligned rectangles — the same end result.
+# Gmsh's t6 makes a transfinite quad mesh; the bindings give triangles.
 # ─────────────────────────────────────────────────────────────────────────────
 def tutorial_t6():
-    """t6 – Structured quad mesh via Quad-Paving algorithm (algo 9)."""
+    """t6 – A rectangle meshed at a given size."""
     rmsh.initialize()
 
-    # A 3×2 rectangle: QuadPaving will produce a regular quad grid
     rmsh.model.occ.addRectangle(0, 0, 0, 3.0, 2.0)
 
-    rmsh.option.setNumber("Mesh.Algorithm",      9)    # Quad Paving
     rmsh.option.setNumber("Mesh.MeshSizeMax",    0.25)
     rmsh.option.setNumber("Mesh.MeshSizeFactor", 1.0)
 
-    write_step_before_meshing("t6_structured_quad")
+    write_step_before_meshing("t6_rectangle")
 
     rmsh.model.mesh.generate(2)
-    write_msh_after_meshing("t6_structured_quad")
+    write_msh_after_meshing("t6_rectangle")
 
     rmsh.finalize()
 
@@ -345,24 +336,19 @@ def tutorial_t16():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# t17 — Mesh healing + properties
+# t17 — Properties before meshing
 #
-# Gmsh original (OCC healing):
-#   gmsh.model.occ.healShapes()
+# Gmsh original:
 #   gmsh.model.occ.getMass()
 #
-# Demonstrates the full pre-mesh workflow: create → heal → inspect → mesh.
+# Demonstrates the full pre-mesh workflow: create → inspect → mesh.
 # ─────────────────────────────────────────────────────────────────────────────
 def tutorial_t17():
-    """t17 – Pre-mesh workflow: create -> heal -> inspect properties -> mesh."""
+    """t17 – Pre-mesh workflow: create -> inspect properties -> mesh."""
     rmsh.initialize()
 
     # Create a box (2x1x1): vol=2, area=10, centroid=(1, 0.5, 0.5)
     box = rmsh.model.occ.addBox(0, 0, 0, 2.0, 1.0, 1.0)
-
-    # Heal the shape (remove degenerate faces, fix normals, merge vertices)
-    report = rmsh.model.occ.healShapes(box, tolerance=1e-8)
-    print(f"  heal report: {report}")
 
     # Inspect geometric properties before meshing
     vol, area, cx, cy, cz = rmsh.model.occ.getProperties(box)
@@ -376,64 +362,10 @@ def tutorial_t17():
     rmsh.option.setNumber("Mesh.Algorithm3D", 1)
     rmsh.option.setNumber("Mesh.MeshSizeMax", 0.4)
 
-    write_step_before_meshing("t17_healed_box")
+    write_step_before_meshing("t17_box")
 
     rmsh.model.mesh.generate(3)
-    write_msh_after_meshing("t17_healed_box")
-
-    rmsh.finalize()
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Bonus: BAMG anisotropic 2D — narrow rectangle (aspect ratio 10:1)
-#
-# BAMG excels on high-aspect-ratio domains (e.g. boundary layers in CFD).
-# The metric field is derived from the domain itself; narrow direction gets
-# proportionally smaller elements.
-# ─────────────────────────────────────────────────────────────────────────────
-def tutorial_bamg_aniso():
-    """Bonus – BAMG anisotropic mesh on a 10:1 aspect-ratio rectangle."""
-    rmsh.initialize()
-
-    # Narrow strip: 1.0 × 0.1
-    rmsh.model.occ.addRectangle(0, 0, 0, 1.0, 0.1)
-
-    rmsh.option.setNumber("Mesh.Algorithm",      7)    # BAMG
-    rmsh.option.setNumber("Mesh.MeshSizeMax",    0.05)
-    rmsh.option.setNumber("Mesh.MeshSizeFactor", 1.0)
-
-    write_step_before_meshing("bonus_bamg_strip")
-
-    rmsh.model.mesh.generate(2)
-    write_msh_after_meshing("bonus_bamg_strip")
-    print("  wrote bonus_bamg_strip.msh  (BAMG on 10:1 strip)")
-
-    rmsh.finalize()
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Bonus: Laplacian smoothing after meshing  (gmsh model.mesh.optimize equiv.)
-#
-# Gmsh: gmsh.model.mesh.optimize("Laplace2D")
-# rmsh: rmsh.model.mesh.optimize("Laplace", niter=N)
-# ─────────────────────────────────────────────────────────────────────────────
-def tutorial_smooth():
-    """Bonus – Generate then Laplacian-smooth a mesh (gmsh optimize equiv.)."""
-    rmsh.initialize()
-
-    box = rmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
-    rmsh.model.occ.synchronize()
-
-    rmsh.option.setNumber("Mesh.Algorithm3D", 4)   # Frontal
-    rmsh.option.setNumber("Mesh.MeshSizeMax", 0.25)
-    write_step_before_meshing("bonus_smooth")
-    rmsh.model.mesh.generate(3)
-
-    # gmsh: gmsh.model.mesh.optimize("Laplace2D")
-    rmsh.model.mesh.optimize("Laplace", niter=15)
-
-    write_msh_after_meshing("bonus_smooth")
-    print("  wrote bonus_smooth.msh  (Frontal-3D + Laplacian 15 passes)")
+    write_msh_after_meshing("t17_box")
 
     rmsh.finalize()
 
@@ -445,16 +377,14 @@ def tutorial_smooth():
 if __name__ == "__main__":
     examples = [
         ("t1  - rectangle -> 2D mesh",              tutorial_t1),
-        ("t2  - extrude surface -> volume",          tutorial_t2),
+        ("t2  - prism -> volume mesh", tutorial_t2),
         ("t4  - OCC boolean: box - sphere",          tutorial_t4),
         ("t5  - mesh size control (factor sweep)",   tutorial_t5),
-        ("t6  - structured quad mesh (algo 9)",      tutorial_t6),
+        ("t6  - rectangle at a given size", tutorial_t6),
         ("t10 - compound boolean (fuse + cut)",      tutorial_t10),
         ("t11 - fillet + chamfer box edges",         tutorial_t11),
         ("t16 - STEP file -> volume mesh",           tutorial_t16),
-        ("t17 - heal -> properties -> mesh (torus)", tutorial_t17),
-        ("B1  - BAMG on narrow 10:1 strip",          tutorial_bamg_aniso),
-        ("B2  - Frontal + Laplacian smooth",         tutorial_smooth),
+        ("t17 - properties -> mesh", tutorial_t17),
     ]
 
     failed = []

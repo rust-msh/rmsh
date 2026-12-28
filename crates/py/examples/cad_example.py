@@ -1,4 +1,4 @@
-"""rmsh CAD example – build geometry with OCC primitives, mesh, and export.
+"""rmsh CAD example - build geometry with OCC primitives, mesh, and export.
 
 Usage:
     uv run python examples/cad_example.py
@@ -20,9 +20,12 @@ print(f"Sphere tag = {sph_tag}")
 cyl_tag = rmsh.model.occ.addCylinder(0.5, 0.5, -0.5, 0, 0, 2.0, 0.15)
 print(f"Cylinder tag = {cyl_tag}")
 
+# --- Cut the sphere and the cylinder out of the box ---
+rmsh.model.occ.cut([(3, box_tag)], [(3, sph_tag), (3, cyl_tag)])
+
 # --- Synchronize: tessellate all CAD shapes into the mesh ---
 rmsh.model.occ.synchronize()
-print("OCC synchronize done – surface mesh generated from CAD shapes")
+print("OCC synchronize done - surface mesh generated from CAD shapes")
 
 # --- Write STEP file (faceted B-Rep) ---
 rmsh.write("cad_example.step")

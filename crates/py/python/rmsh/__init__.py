@@ -126,9 +126,17 @@ class _Occ:
             return _invoke("model_occ_add_cone", x, y, z, dx, dy, dz, r1, r2, tag)
         raise NotImplementedError("occ.addCone with a partial angle is not wired in v1")
 
-    def addTorus(self, *args, **kwargs):
-        # legacy rmsh signature: (x, y, z, dx, dy, dz, r1, r2, tag=-1)
-        return _invoke("model_occ_add_torus", *args, **kwargs)
+    def addTorus(self, x, y, z, *args, **kwargs):
+        """Gmsh's (x, y, z, r1, r2, tag=-1, angle=2*pi) around the z axis, or
+        the older (x, y, z, dx, dy, dz, r1, r2, tag=-1) with an axis."""
+        if len(args) >= 5 or "dx" in kwargs or "dy" in kwargs or "dz" in kwargs:
+            return _invoke("model_occ_add_torus", x, y, z, *args, **kwargs)
+        return self._add_z_torus(x, y, z, *args, **kwargs)
+
+    def _add_z_torus(self, x, y, z, r1, r2, tag=-1, angle=2 * 3.141592653589793):
+        if abs(angle - 2 * 3.141592653589793) > 1e-12:
+            raise NotImplementedError("occ.addTorus with a partial angle is not wired in v1")
+        return _invoke("model_occ_add_torus", x, y, z, 0.0, 0.0, 1.0, r1, r2, tag)
 
     def addRectangle(self, x, y, z, dx, dy, tag=-1):
         return _invoke("model_occ_add_rectangle", x, y, z, dx, dy, tag)

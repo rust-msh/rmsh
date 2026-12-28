@@ -324,7 +324,7 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
         }
     }
 
-    if failed || !is_closed(&triangles) {
+    if failed || !matches_boundary(&triangles, &open_boundary(shape, &edges)) {
         let mesh = crate::mesh::surface_mesh(shape, crate::mesh::default_deflection(shape))?;
         report.whole_surface_fallback = true;
         report.triangles = mesh.elements.len();
@@ -641,21 +641,37 @@ fn map_face(
     triangles
 }
 
-/// Every undirected edge is shared by exactly two triangles.
-fn is_closed(triangles: &[[u64; 3]]) -> bool {
-    if triangles.is_empty() {
-        return false;
+/// The mesh edges along the free boundary of an open shape, the B-rep edges
+/// that a single face uses. Empty for a solid.
+fn open_boundary(shape: &Solid, edges: &HashMap<u32, EdgeSamples>) -> HashSet<(u64, u64)> {
+    let mut out = HashSet::new();
+    for e in shape.edge_ids() {
+        if shape.edge_uses(e).len() == 1 && shape.edge(e).curve.is_some() {
+            if let Some(samples) = edges.get(&(e.index() as u32)) {
+                out.extend(samples.nodes.windows(2).map(|w| edge_key(w[0], w[1])));
+            }
+        }
     }
+    out
+}
+
+fn edge_key(a: u64, b: u64) -> (u64, u64) {
+    (a.min(b), a.max(b))
+}
+
+/// Every edge of `open` belongs to one triangle, every other edge to two.
+fn matches_boundary(triangles: &[[u64; 3]], open: &HashSet<(u64, u64)>) -> bool {
     let mut edges: HashMap<(u64, u64), u32> = HashMap::new();
     for t in triangles {
         for k in 0..3 {
-            let a = t[k];
-            let b = t[(k + 1) % 3];
-            let key = if a < b { (a, b) } else { (b, a) };
-            *edges.entry(key).or_insert(0) += 1;
+            *edges.entry(edge_key(t[k], t[(k + 1) % 3])).or_insert(0) += 1;
         }
     }
-    edges.values().all(|&count| count == 2)
+    !edges.is_empty()
+        && open.iter().all(|key| edges.contains_key(key))
+        && edges
+            .iter()
+            .all(|(key, &count)| count == if open.contains(key) { 1 } else { 2 })
 }
 
 #[cfg(test)]

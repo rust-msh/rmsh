@@ -150,6 +150,16 @@ pub struct RuntimeState {
     pub options: BTreeMap<String, OptionValue>,
 }
 
+impl RuntimeState {
+    /// Drop all models and start an unnamed one, which Gmsh scripts may use
+    /// without calling `model.add`.
+    pub fn reset_models(&mut self) {
+        self.models.clear();
+        self.models.insert(String::new(), Model::new(String::new()));
+        self.current = Some(String::new());
+    }
+}
+
 impl Default for RuntimeState {
     fn default() -> Self {
         RuntimeState {
@@ -246,8 +256,7 @@ pub fn option_number(options: &BTreeMap<String, OptionValue>, name: &str) -> Opt
 pub const KNOWN_OPTIONS: &[(&str, OptionValue)] = &[
     ("Mesh.MeshSizeMax", OptionValue::Number(1e22)),
     ("Mesh.MeshSizeMin", OptionValue::Number(0.0)),
-    ("Mesh.CharacteristicLengthMax", OptionValue::Number(1e22)),
-    ("Mesh.CharacteristicLengthMin", OptionValue::Number(0.0)),
+    ("Mesh.MeshSizeFactor", OptionValue::Number(1.0)),
     ("Mesh.MshFileVersion", OptionValue::Number(2.2)),
     ("Mesh.Binary", OptionValue::Number(0.0)),
     ("Mesh.Algorithm", OptionValue::Number(6.0)),
@@ -262,9 +271,11 @@ pub fn default_option(name: &str) -> Option<OptionValue> {
         .map(|(_, v)| v.clone())
 }
 
-pub fn check_option_name(name: &str) -> PyResult<()> {
-    if default_option(name).is_some() {
-        Ok(())
+pub fn check_option_name(name: &str) -> PyResult<String> {
+    // the names Gmsh used before 4.8
+    let name = name.replace("Mesh.CharacteristicLength", "Mesh.MeshSize");
+    if default_option(&name).is_some() {
+        Ok(name)
     } else {
         Err(PyValueError::new_err(format!(
             "unknown option {name:?}; supported: {}",

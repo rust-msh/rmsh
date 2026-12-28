@@ -228,3 +228,26 @@ fn the_default_sizing_does_not_depend_on_the_units() {
         assert!((count(k) / unit - 1.0).abs() < 0.05, "scale {k}");
     }
 }
+
+#[test]
+fn an_open_sheet_is_meshed_at_the_requested_size() {
+    let l = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 2.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    let sheet = primitives::planar_polygon(&l).unwrap();
+    let (surface, report) = surface_remesh(&sheet, &RemeshOptions::with_size(0.2)).unwrap();
+    assert!(!report.whole_surface_fallback && report.fallback.is_empty());
+    let point = |id: &u64| surface.nodes[id].position;
+    let mut area = 0.0;
+    for t in &surface.elements {
+        let [a, b, c] = [0, 1, 2].map(|k| point(&t.node_ids[k]));
+        area += (b - a).cross(&(c - a)).norm() / 2.0;
+        assert!((b - a).norm().max((c - b).norm()).max((a - c).norm()) < 0.4);
+    }
+    assert!((area - 3.0).abs() < 1e-9, "{area}");
+}

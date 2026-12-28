@@ -1,8 +1,10 @@
 """rmsh meshing algorithm examples.
 
-Demonstrates how to select different 2D and 3D meshing algorithms using
-`option.setNumber("Mesh.Algorithm", ...)` and `option.setNumber("Mesh.Algorithm3D", ...)`.
-Mirrors the Gmsh option API so scripts can be ported with minimal changes.
+Sets the Gmsh algorithm and size options on simple shapes.
+
+`Mesh.Algorithm` and `Mesh.Algorithm3D` are accepted so that Gmsh scripts run,
+but do not select a mesher yet: surfaces get frontal-Delaunay triangles and
+volumes the optimized Delaunay mesher whatever their value.
 
 Run with:
     cd crates/py
@@ -133,25 +135,15 @@ def example_2d_delaunay():
 
 
 def example_2d_bamg():
-    """2D: BAMG anisotropic meshing (algo 7).
-
-    For a simple domain without an explicit metric field, BAMG falls back
-    to an isotropic triangulation with element sizes determined by the
-    diagonal metric (equal stretch in X and Y).
-    """
+    """2D: BAMG anisotropic meshing (algo 7)."""
     out = _run_2d(7, "BAMG")
     print(f"  wrote {out}")
 
 
 def example_2d_quad_paving():
-    """2D: Quad paving / packing of parallelograms (algo 9).
-
-    On an axis-aligned rectangle, QuadPaving produces a fully structured
-    all-quad mesh.  On other domains it falls back to triangles.
-    """
+    """2D: Quad paving / packing of parallelograms (algo 9)."""
     rmsh.initialize()
 
-    # Use a clean rectangle so the structured quad mesher fires
     rmsh.model.occ.addRectangle(0, 0, 0, 3.0, 2.0)
 
     rmsh.option.setNumber("Mesh.Algorithm", 9)
@@ -177,28 +169,19 @@ def example_3d_delaunay():
 
 
 def example_3d_frontal():
-    """3D: Frontal-Delaunay 3D (algo 4).
-
-    Delegates to Delaunay internally with slightly tightened quality targets
-    (max radius-edge ratio 2.2, min dihedral angle > 0°).
-    """
+    """3D: Frontal-Delaunay 3D (algo 4)."""
     out = _run_3d(4, "Frontal")
     print(f"  wrote {out}")
 
 
 def example_3d_hxt():
-    """3D: HXT parallel Delaunay (algo 10).
-
-    HXT uses Hilbert-curve-ordered parallel insertion for high throughput.
-    With refinement enabled it delegates to Delaunay3D; without refinement
-    it uses the centroid-star decomposition.
-    """
+    """3D: HXT parallel Delaunay (algo 10)."""
     out = _run_3d(10, "HXT")
     print(f"  wrote {out}")
 
 
 # ---------------------------------------------------------------------------
-# Mesh quality: size control + Laplacian smoothing
+# Mesh size control
 # ---------------------------------------------------------------------------
 
 def example_size_control():
@@ -229,32 +212,6 @@ def example_size_control():
     rmsh.model.mesh.generate(3)
     rmsh.write("size_fine.msh")
     print("  wrote size_fine.msh")
-    rmsh.finalize()
-
-
-def example_laplacian_smoothing():
-    """Apply Laplacian smoothing after mesh generation.
-
-    Corresponds to: gmsh.model.mesh.optimize("Laplace2D") or ("Laplace").
-    """
-    rmsh.initialize()
-
-    box = rmsh.model.occ.addBox(0, 0, 0, 1, 1, 1)
-    rmsh.model.occ.synchronize()
-
-    rmsh.option.setNumber("Mesh.Algorithm3D", 1)
-    rmsh.option.setNumber("Mesh.MeshSizeMax", 0.35)
-    _write_step_before_meshing("smooth_before")
-    rmsh.model.mesh.generate(3)
-    rmsh.write("smooth_before.msh")
-    print("  wrote smooth_before.msh")
-
-    # Smooth with 20 Laplacian iterations
-    rmsh.model.mesh.optimize("Laplace", niter=20)
-    _write_step_before_meshing("smooth_after")
-    rmsh.write("smooth_after.msh")
-    print("  wrote smooth_after.msh  (Laplacian-smoothed, 20 passes)")
-
     rmsh.finalize()
 
 
@@ -340,9 +297,8 @@ if __name__ == "__main__":
         ("3D Delaunay (algo 1)",                  example_3d_delaunay),
         ("3D Frontal (algo 4)",                   example_3d_frontal),
         ("3D HXT parallel (algo 10)",             example_3d_hxt),
-        # Size control & smoothing
+        # Size control
         ("Size control (coarse vs fine)",         example_size_control),
-        ("Laplacian smoothing (20 passes)",       example_laplacian_smoothing),
         # Comparison sweeps
         ("Compare all 2D algorithms",             example_compare_2d_algorithms),
         ("Compare all 3D algorithms",             example_compare_3d_algorithms),

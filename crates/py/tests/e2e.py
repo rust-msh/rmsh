@@ -38,6 +38,21 @@ def tet_volume(t):
 def main():
     assert rmsh.initialize() is None
 
+    # ── the unnamed initial model, sized 2-D mesh ────────────────────
+    assert rmsh.model.getCurrent() == ""
+    rmsh.model.occ.addRectangle(0.0, 0.0, 0.0, 2.0, 1.0)
+    counts = []
+    for factor in (1.0, 0.5):
+        rmsh.option.setNumber("Mesh.CharacteristicLengthMax", 0.2)
+        rmsh.option.setNumber("Mesh.MeshSizeFactor", factor)
+        rmsh.model.mesh.generate(2)
+        counts.append(len(rmsh.model.mesh.getElements(2)[1][0]))
+    approx(rmsh.option.getNumber("Mesh.MeshSizeMax"), 0.2, 0.0)
+    torus = rmsh.model.occ.addTorus(9.0, 0.0, 0.0, 2.0, 0.5)
+    approx(rmsh.model.occ.getMass(torus), 2.0 * math.pi**2 * 2.0 * 0.25, 1e-6)
+    assert counts[0] > 60 and 3 < counts[1] / counts[0] < 5, counts
+    rmsh.option.restoreDefaults()
+
     # ── model lifecycle ──────────────────────────────────────────────
     rmsh.model.add("e2e")
     assert rmsh.model.getCurrent() == "e2e"

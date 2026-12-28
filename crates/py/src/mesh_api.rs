@@ -21,14 +21,17 @@ fn mesh_sizes(
     diagonal: f64,
 ) -> (f64, f64) {
     let max = option_number(options, "Mesh.MeshSizeMax").filter(|&s| s > 0.0 && s < 1e22);
+    let factor = option_number(options, "Mesh.MeshSizeFactor")
+        .filter(|&f| f > 0.0)
+        .unwrap_or(1.0);
     let size = match (model.mesh_size, max) {
         (Some(size), Some(max)) => size.min(max),
         (size, max) => size.or(max).unwrap_or(diagonal * 0.1),
-    }
-    .min(diagonal);
+    };
+    let size = (size * factor).min(diagonal);
     let min = option_number(options, "Mesh.MeshSizeMin")
         .filter(|&s| s > 0.0)
-        .unwrap_or(size * 0.1);
+        .map_or(size * 0.1, |s| s * factor);
     (size, min.min(size))
 }
 
@@ -91,15 +94,22 @@ fn fill(surface: &Mesh, params: &MeshParams) -> PyResult<Mesh> {
     Ok(mesh)
 }
 
-fn generate_volume(
+fn generate(
+    dim: i32,
     options: &std::collections::BTreeMap<String, OptionValue>,
     model: &mut Model,
 ) -> PyResult<()> {
-    let has_solid = model
+    let has_body = model
         .shapes
         .values()
-        .any(|s| matches!(s, OccShape::Body { dim: 3, .. }));
-    if !has_solid {
+        .any(|s| matches!(s, OccShape::Body { .. }));
+    if !has_body {
+        if model.mesh.elements.is_empty() {
+            return Err(PyRuntimeError::new_err("the model has nothing to mesh"));
+        }
+        if dim == 2 {
+            return Ok(());
+        }
         // A mesh without CAD, for example read from a file: fill its surface.
         let mut surface = Mesh::new();
         surface.physical_names = model.mesh.physical_names.clone();
@@ -133,11 +143,15 @@ fn generate_volume(
     mesh.physical_names = model.mesh.physical_names.clone();
     let mut element_entity = std::collections::BTreeMap::new();
     for (&tag, shape) in &model.shapes {
-        let OccShape::Body { dim, body } = shape else {
+        let OccShape::Body {
+            dim: body_dim,
+            body,
+        } = shape
+        else {
             continue;
         };
         let (surface, _) = surface_remesh(body, &remesh).map_err(meshing_error)?;
-        let part = if *dim == 3 {
+        let part = if dim == 3 && *body_dim == 3 {
             fill(&surface, &params)?
         } else {
             surface
@@ -165,23 +179,11 @@ pub fn model_mesh_set_size(dim_tags: Vec<(i32, i32)>, size: f64) -> PyResult<()>
 #[pyfunction]
 #[pyo3(signature = (dim))]
 pub fn model_mesh_generate(dim: i32) -> PyResult<()> {
-    crate::state::with_current_model_options(|options, model| {
-        match dim {
-            2 => {
-                // The synchronized surface mesh IS the 2-D mesh; regenerate
-                // it from CAD when the caller changed nothing (idempotent).
-                if model.mesh.nodes.is_empty() {
-                    return Err(pyo3::exceptions::PyRuntimeError::new_err(
-                        "empty mesh; call model.occ.synchronize() after building CAD entities",
-                    ));
-                }
-                Ok(())
-            }
-            3 => generate_volume(options, model),
-            other => Err(PyValueError::new_err(format!(
-                "mesh.generate supports dim 2 or 3, got {other}"
-            ))),
-        }
+    crate::state::with_current_model_options(|options, model| match dim {
+        2 | 3 => generate(dim, options, model),
+        other => Err(PyValueError::new_err(format!(
+            "mesh.generate supports dim 2 or 3, got {other}"
+        ))),
     })
 }
 

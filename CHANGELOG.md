@@ -42,6 +42,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Python: the option names `Mesh.CharacteristicLengthMin` and `Max` were
+  accepted but had no effect.
+- The main Python example scripts run again, and CI runs them.
 - `RemeshOptions::with_size` made the curvature sizing depend on the units of
   the model: a torus got 474 triangles or 43946 depending on its scale. The
   default is now 0.5 radians per element, about 12 around a circle.
@@ -69,6 +72,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `surface_remesh` meshes open sheets at the requested size instead of falling
+  back to the display tessellation.
+- Python: `mesh.generate(2)` meshes surfaces at the requested size,
+  `initialize()` starts an unnamed model as Gmsh does, `addTorus` takes Gmsh's
+  arguments as well as the older ones with an axis, and `Mesh.MeshSizeFactor`
+  is supported.
 - Python `mesh.generate(3)` meshes every solid at the requested size: it
   remeshes the surface, then fills it with the default volume mesher. It used
   to connect the display tessellation to one interior point, which made

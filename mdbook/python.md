@@ -82,7 +82,7 @@ Primitives:
 - `addSphere(x, y, z, r)`
 - `addCylinder(x, y, z, dx, dy, dz, r)`
 - `addCone(x, y, z, dx, dy, dz, r1, r2)`
-- `addTorus(...)`
+- `addTorus(x, y, z, r1, r2)`, or with an axis `addTorus(x, y, z, dx, dy, dz, r1, r2)`
 - `addRectangle(x, y, z, dx, dy)`
 - `addDisk(xc, yc, zc, rx, ry)`
 - `addPoint(x, y, z, meshSize)`
@@ -110,7 +110,7 @@ Import/export and synchronization:
 ## `model.mesh`
 
 - `setSize(dimTags, size)`
-- `generate(dim)`: 2 keeps the triangles of `synchronize()`; 3 remeshes the surface of every solid at the target size and fills it with optimized tetrahedra. The size is the smaller of `setSize` and `Mesh.MeshSizeMax`, or a tenth of the model diagonal when neither is set. Solids that touch are meshed separately, so their meshes do not share nodes.
+- `generate(dim)`: 2 meshes the surfaces of every shape at the target size; 3 also fills the solids with optimized tetrahedra. The size is the smaller of `setSize` and `Mesh.MeshSizeMax`, or a tenth of the model diagonal when neither is set, times `Mesh.MeshSizeFactor`. Shapes that touch are meshed separately, so their meshes do not share nodes.
 - `setOrder(order)`
 - `getNodes(dim=-1, tag=-1, includeBoundary=False, returnParametricCoord=False)`
 - `getElements(dim=-1, tag=-1)`
@@ -126,6 +126,7 @@ Import/export and synchronization:
 - No `gui.*` and no `plugin.*`: the rmsh product charter excludes a GUI/viewer.
 - No `model.geo.*` (Gmsh's built-in CAD kernel): build geometry through `model.occ.*`.
 - Functions without a backend raise `NotImplementedError` with the reason instead of silently returning.
+- `Mesh.Algorithm` and `Mesh.Algorithm3D` are accepted but do not select a mesher.
 - `addCone` supports full cones only; a partial angle raises `NotImplementedError`.
 - Options and logging are thin wrappers with Gmsh names; not every Gmsh option has backend semantics, and unimplemented options are not pretended to work.
 

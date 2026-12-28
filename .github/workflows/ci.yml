@@ -73,6 +73,16 @@ jobs:
       - name: Run the binding e2e
         run: python crates/py/tests/e2e.py
 
+      - name: run the Python examples
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          root=$PWD; mkdir -p target/examples; cd target/examples
+          for name in cad_example examples tutorials meshing_algorithms; do
+            python "$root/crates/py/examples/$name.py"
+          done
+
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
