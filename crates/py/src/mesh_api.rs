@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 
 use rmsh_algo::{MeshParams, volume_mesh_from_surface};
 use rmsh_model::{Element, Mesh, Node};
-use rmsh_springrep::{RemeshOptions, surface_remesh};
+use rmsh_springrep::{RemeshOptions, mesh_parts, surface_remesh};
 
 use crate::state::{Model, OccShape, OptionValue, option_number};
 
@@ -50,13 +50,13 @@ fn meshing_error(e: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(e.to_string())
 }
 
-/// Append `part` with fresh node and element ids, recording `entity` as the
-/// source of its elements.
+/// Append `part` with fresh node and element ids, recording `entity(k)` as the
+/// source of its element `k`.
 fn append(
     mesh: &mut Mesh,
     element_entity: &mut std::collections::BTreeMap<u64, i32>,
     part: &Mesh,
-    entity: i32,
+    entity: impl Fn(usize) -> i32,
 ) {
     let node_offset = mesh.nodes.keys().copied().max().unwrap_or(0);
     for n in part.nodes.values() {
@@ -64,10 +64,10 @@ fn append(
         mesh.add_node(Node::new(n.id + node_offset, p.x, p.y, p.z));
     }
     let mut next = mesh.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-    for element in &part.elements {
+    for (k, element) in part.elements.iter().enumerate() {
         let node_ids = element.node_ids.iter().map(|n| n + node_offset).collect();
         mesh.add_element(Element::new(next, element.etype, node_ids));
-        element_entity.insert(next, entity);
+        element_entity.insert(next, entity(k));
         next += 1;
     }
 }
@@ -142,7 +142,30 @@ fn generate(
     let mut mesh = Mesh::new();
     mesh.physical_names = model.mesh.physical_names.clone();
     let mut element_entity = std::collections::BTreeMap::new();
+    let mut done = std::collections::BTreeSet::new();
     for (&tag, shape) in &model.shapes {
+        if done.contains(&tag) {
+            continue;
+        }
+        let group = model.conforming.iter().find(|g| g.contains(&tag));
+        let group: Vec<(i32, &rmsh_springrep::Solid)> = group
+            .into_iter()
+            .flatten()
+            .filter_map(|t| match model.shapes.get(t) {
+                Some(OccShape::Body { dim: 3, body }) => Some((*t, body)),
+                _ => None,
+            })
+            .collect();
+        if group.len() > 1 {
+            let solids: Vec<_> = group.iter().map(|&(_, body)| body).collect();
+            let fill = (dim == 3).then_some(&params);
+            let parts = mesh_parts(&solids, &remesh, fill).map_err(meshing_error)?;
+            append(&mut mesh, &mut element_entity, &parts.mesh, |k| {
+                group[parts.part_of[k]].0
+            });
+            done.extend(group.iter().map(|&(t, _)| t));
+            continue;
+        }
         let OccShape::Body {
             dim: body_dim,
             body,
@@ -156,7 +179,7 @@ fn generate(
         } else {
             surface
         };
-        append(&mut mesh, &mut element_entity, &part, tag);
+        append(&mut mesh, &mut element_entity, &part, |_| tag);
     }
     model.mesh = mesh;
     model.element_entity = element_entity;

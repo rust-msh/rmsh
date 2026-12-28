@@ -27,7 +27,7 @@ use rmsh_algo::{
 use rmsh_model::{Element, ElementType, Mesh, Node};
 use springrep::geom::Surface;
 use springrep::math::{Vec2, Vec3};
-use springrep::topo::FaceId;
+use springrep::topo::{EdgeId, FaceId, VertexId};
 
 use crate::geometry_source::principal_curvatures_of;
 use crate::plane_map::{PlaneMap, signed_area};
@@ -82,7 +82,7 @@ impl RemeshOptions {
         self
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if !(self.element_size > 0.0
             && self.min_size > 0.0
             && self.max_size >= self.min_size
@@ -153,7 +153,8 @@ impl FaceSizeField {
 }
 
 /// One topological edge's shared samples.
-struct EdgeSamples {
+#[derive(Clone)]
+pub(crate) struct EdgeSamples {
     ts: Vec<f64>,
     nodes: Vec<u64>,
 }
@@ -180,12 +181,13 @@ impl NodeRegistry {
         id
     }
 
-    pub(crate) fn into_mesh(self, triangles: Vec<[u64; 3]>) -> Mesh {
+    /// The mesh of `triangles`, with the nodes they use.
+    pub(crate) fn mesh_of(&self, triangles: Vec<[u64; 3]>) -> Mesh {
         let mut mesh = Mesh::new();
         // improving a face can leave nodes without a triangle
         let used: HashSet<u64> = triangles.iter().flatten().copied().collect();
-        for node in self.nodes.into_iter().filter(|n| used.contains(&n.id)) {
-            mesh.add_node(node);
+        for node in self.nodes.iter().filter(|n| used.contains(&n.id)) {
+            mesh.add_node(node.clone());
         }
         for (i, t) in triangles.into_iter().enumerate() {
             mesh.add_element(Element::new(
@@ -195,6 +197,10 @@ impl NodeRegistry {
             ));
         }
         mesh
+    }
+
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next
     }
 
     fn set_position(&mut self, id: u64, [x, y, z]: [f64; 3]) {
@@ -254,7 +260,7 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
     }
 
     let mut registry = NodeRegistry::new();
-    let edges = sample_edges(shape, options, &mut registry);
+    let edges = sample_edges(&[shape], &[], options, &mut registry).remove(0);
 
     let mut triangles: Vec<[u64; 3]> = Vec::new();
     let mut report = RemeshReport {
@@ -264,62 +270,18 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
     let mut failed = false;
 
     for face in shape.face_ids() {
-        let Some(boundary) = face_boundary(shape, face, &edges) else {
-            failed = true;
-            report.fallback.push(face.index());
-            continue;
-        };
-        let surface = shape.face(face).surface.clone();
-        let field = FaceSizeField {
-            surface: surface.clone(),
-            uniform: options.element_size,
-            factor: options.curvature_factor,
-            h_min: options.min_size,
-            h_max: options.max_size,
-            map: boundary.map,
-        };
-        let params = MeshParams {
-            element_size: options.element_size,
-            // the field clamps on the surface; leave room for its stretch
-            min_size: options.min_size * 0.2,
-            max_size: options.max_size * 4.0,
-            optimize_passes: 3,
-        };
-        match FrontalDelaunay2D::new()
-            .with_size_field(&field)
-            .with_fixed_boundary()
-            .mesh_2d(&boundary.domain, &params)
-        {
-            Ok(mesh2d) => {
-                let reversed = shape.face(face).reversed;
-                let mapped = map_face(&mesh2d, &surface, reversed, &boundary, &mut registry);
-                triangles.extend(improve_face(mapped, &field, reversed, &mut registry));
-                report.remeshed.push(face.index());
+        match mesh_face(shape, face, &edges, options, &mut registry) {
+            Some(meshed) => {
+                triangles.extend(meshed.triangles);
+                if meshed.fallback {
+                    report.fallback.push(face.index());
+                } else {
+                    report.remeshed.push(face.index());
+                }
             }
-            Err(_) => {
-                // Per-face fallback: a constrained triangulation of the outer
-                // loop with a uniform size (no holes).
-                let outer = boundary.domain.boundaries.first().cloned();
-                let mut recovered = false;
-                if boundary.domain.boundaries.len() == 1 {
-                    if let Some(outer) = outer {
-                        let polygon = Polygon2D::new(outer);
-                        if let Ok(mesh2d) = mesh_polygon(&polygon, options.element_size) {
-                            triangles.extend(map_face(
-                                &mesh2d,
-                                &surface,
-                                shape.face(face).reversed,
-                                &boundary,
-                                &mut registry,
-                            ));
-                            recovered = true;
-                        }
-                    }
-                }
+            None => {
+                failed = true;
                 report.fallback.push(face.index());
-                if !recovered {
-                    failed = true;
-                }
             }
         }
     }
@@ -332,7 +294,61 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
     }
 
     report.triangles = triangles.len();
-    Ok((registry.into_mesh(triangles), report))
+    Ok((registry.mesh_of(triangles), report))
+}
+
+pub(crate) struct FaceMesh {
+    pub(crate) triangles: Vec<[u64; 3]>,
+    /// Whether the size field was ignored to get a mesh at all.
+    fallback: bool,
+}
+
+/// Mesh one face between the shared samples of its edges.
+pub(crate) fn mesh_face(
+    shape: &Solid,
+    face: FaceId,
+    edges: &EdgeMap,
+    options: &RemeshOptions,
+    registry: &mut NodeRegistry,
+) -> Option<FaceMesh> {
+    let boundary = face_boundary(shape, face, edges)?;
+    let surface = shape.face(face).surface.clone();
+    let reversed = shape.face(face).reversed;
+    let field = FaceSizeField {
+        surface: surface.clone(),
+        uniform: options.element_size,
+        factor: options.curvature_factor,
+        h_min: options.min_size,
+        h_max: options.max_size,
+        map: boundary.map,
+    };
+    let params = MeshParams {
+        element_size: options.element_size,
+        // the field clamps on the surface; leave room for its stretch
+        min_size: options.min_size * 0.2,
+        max_size: options.max_size * 4.0,
+        optimize_passes: 3,
+    };
+    if let Ok(mesh2d) = FrontalDelaunay2D::new()
+        .with_size_field(&field)
+        .with_fixed_boundary()
+        .mesh_2d(&boundary.domain, &params)
+    {
+        let mapped = map_face(&mesh2d, &surface, reversed, &boundary, registry);
+        return Some(FaceMesh {
+            triangles: improve_face(mapped, &field, reversed, registry),
+            fallback: false,
+        });
+    }
+    // A constrained triangulation of the outer loop with a uniform size.
+    let [outer] = boundary.domain.boundaries.as_slice() else {
+        return None;
+    };
+    let mesh2d = mesh_polygon(&Polygon2D::new(outer.clone()), options.element_size).ok()?;
+    Some(FaceMesh {
+        triangles: map_face(&mesh2d, &surface, reversed, &boundary, registry),
+        fallback: true,
+    })
 }
 
 /// Remesh the surface, then fill the closed shell with tetrahedra.
@@ -345,89 +361,147 @@ pub fn volume_mesh_remeshed(
     Ok(rmsh_algo::volume_mesh_from_surface(&surface, params)?)
 }
 
+/// The samples of a shape's edges, by edge index.
+pub(crate) type EdgeMap = HashMap<u32, EdgeSamples>;
+
+/// An edge of one of several shapes.
+pub(crate) type PartEdge = (usize, EdgeId);
+
 /// Sample every edge once, sharing vertex nodes and interior samples between
-/// the adjacent faces.
-fn sample_edges(
-    shape: &Solid,
+/// the adjacent faces. The two edges of a pair in `twins` are the same curve
+/// over the same range in two shapes, and share their samples.
+pub(crate) fn sample_edges(
+    shapes: &[&Solid],
+    twins: &[(PartEdge, PartEdge)],
     options: &RemeshOptions,
     registry: &mut NodeRegistry,
-) -> HashMap<u32, EdgeSamples> {
-    // Every vertex is one global node, so the edges meeting there share it.
-    let mut vertex_nodes: HashMap<u32, u64> = HashMap::new();
-    for v in shape.vertex_ids() {
-        let p = shape.vertex(v).point;
-        vertex_nodes.insert(v.index() as u32, registry.add([p.x, p.y, p.z]));
+) -> Vec<EdgeMap> {
+    let mut edge_sets = Sets::default();
+    let mut vertex_sets = Sets::default();
+    for &((i, e), (j, f)) in twins {
+        edge_sets.join((i, e.index()), (j, f.index()));
+        let (a, b) = (shapes[i].edge(e), shapes[j].edge(f));
+        vertex_sets.join((i, a.start.index()), (j, b.start.index()));
+        vertex_sets.join((i, a.end.index()), (j, b.end.index()));
     }
 
-    let mut out = HashMap::new();
-    for e in shape.edge_ids() {
-        let edge = shape.edge(e);
-        if edge.curve.is_none() {
-            let id = *vertex_nodes
-                .get(&(edge.start.index() as u32))
-                .expect("vertex node");
-            out.insert(
-                e.index() as u32,
-                EdgeSamples {
-                    ts: vec![(edge.range.0 + edge.range.1) * 0.5],
-                    nodes: vec![id],
-                },
-            );
-            continue;
+    // Every vertex is one global node, so the edges meeting there share it.
+    let mut vertex_nodes: HashMap<(usize, usize), u64> = HashMap::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        for v in shape.vertex_ids() {
+            let p = shape.vertex(v).point;
+            vertex_nodes
+                .entry(vertex_sets.root((i, v.index())))
+                .or_insert_with(|| registry.add([p.x, p.y, p.z]));
         }
-        let curve = edge.curve.as_ref().expect("checked non-degenerate");
-        let length = springrep::measure::edge_length(shape, e);
-        let mid = (edge.range.0 + edge.range.1) * 0.5;
-        let mid_point = curve.eval(mid);
-        let mut h = options.element_size;
-        for &c in shape.edge_uses(e) {
-            let face = shape.coedge_face(c);
-            let surface = &shape.face(face).surface;
-            let uv = surface.project(mid_point);
-            let field = FaceSizeField {
-                surface: surface.clone(),
-                uniform: options.element_size,
-                factor: options.curvature_factor,
-                h_min: options.min_size,
-                h_max: options.max_size,
-                map: PlaneMap::Scale([1.0; 2]),
-            };
-            h = h.min(field.length_at(uv));
+    }
+
+    // The finest size any face asks for along the edge.
+    let mut sizes: HashMap<(usize, usize), f64> = HashMap::new();
+    for (i, shape) in shapes.iter().enumerate() {
+        for e in shape.edge_ids() {
+            let h = edge_size(shape, e, options);
+            let size = sizes.entry(edge_sets.root((i, e.index()))).or_insert(h);
+            *size = size.min(h);
         }
-        let n = ((length / h) * (1.0 + 1.0e-9)).ceil().max(1.0) as usize;
-        let n = n.min(100_000);
-        let start_node = *vertex_nodes
-            .get(&(edge.start.index() as u32))
-            .expect("start vertex node");
-        let end_node = *vertex_nodes
-            .get(&(edge.end.index() as u32))
-            .expect("end vertex node");
-        let mut ts = Vec::with_capacity(n + 1);
-        let mut nodes = Vec::with_capacity(n + 1);
-        for i in 0..=n {
-            let t = edge.range.0 + (edge.range.1 - edge.range.0) * i as f64 / n as f64;
-            ts.push(t);
-            let node = if i == 0 {
-                start_node
-            } else if i == n {
-                end_node
-            } else {
-                let p = curve.eval(t);
-                registry.add([p.x, p.y, p.z])
-            };
-            nodes.push(node);
+    }
+
+    let mut samples: HashMap<(usize, usize), EdgeSamples> = HashMap::new();
+    let mut out = Vec::with_capacity(shapes.len());
+    for (i, shape) in shapes.iter().enumerate() {
+        let mut map = EdgeMap::new();
+        for e in shape.edge_ids() {
+            let root = edge_sets.root((i, e.index()));
+            let shared = samples.entry(root).or_insert_with(|| {
+                let edge = shape.edge(e);
+                let node = |v: VertexId| vertex_nodes[&vertex_sets.root((i, v.index()))];
+                let ends = [node(edge.start), node(edge.end)];
+                sample_edge(shape, e, sizes[&root], ends, registry)
+            });
+            map.insert(e.index() as u32, shared.clone());
         }
-        out.insert(e.index() as u32, EdgeSamples { ts, nodes });
+        out.push(map);
     }
     out
 }
 
-/// Build a face's `(u, v)` boundary loops from the shared edge samples.
-fn face_boundary(
+/// Disjoint sets of the edges or vertices of several shapes; the root is the
+/// smallest member.
+#[derive(Default)]
+struct Sets(HashMap<(usize, usize), (usize, usize)>);
+
+impl Sets {
+    fn root(&self, mut x: (usize, usize)) -> (usize, usize) {
+        while let Some(&parent) = self.0.get(&x) {
+            x = parent;
+        }
+        x
+    }
+
+    fn join(&mut self, a: (usize, usize), b: (usize, usize)) {
+        let (a, b) = (self.root(a), self.root(b));
+        if a != b {
+            self.0.insert(a.max(b), a.min(b));
+        }
+    }
+}
+
+/// The size the faces of `shape` ask for along the edge `e`.
+fn edge_size(shape: &Solid, e: EdgeId, options: &RemeshOptions) -> f64 {
+    let edge = shape.edge(e);
+    let mut h = options.element_size;
+    let Some(curve) = &edge.curve else {
+        return h;
+    };
+    let mid_point = curve.eval((edge.range.0 + edge.range.1) * 0.5);
+    for &c in shape.edge_uses(e) {
+        let surface = &shape.face(shape.coedge_face(c)).surface;
+        let field = FaceSizeField {
+            surface: surface.clone(),
+            uniform: options.element_size,
+            factor: options.curvature_factor,
+            h_min: options.min_size,
+            h_max: options.max_size,
+            map: PlaneMap::Scale([1.0; 2]),
+        };
+        h = h.min(field.length_at(surface.project(mid_point)));
+    }
+    h
+}
+
+/// Sample one edge at the spacing `h` between the nodes of its ends.
+fn sample_edge(
     shape: &Solid,
-    face: FaceId,
-    edges: &HashMap<u32, EdgeSamples>,
-) -> Option<FaceBoundary> {
+    e: EdgeId,
+    h: f64,
+    [start, end]: [u64; 2],
+    registry: &mut NodeRegistry,
+) -> EdgeSamples {
+    let edge = shape.edge(e);
+    let (t0, t1) = edge.range;
+    let Some(curve) = &edge.curve else {
+        return EdgeSamples {
+            ts: vec![(t0 + t1) * 0.5],
+            nodes: vec![start],
+        };
+    };
+    let length = springrep::measure::edge_length(shape, e);
+    let n = ((length / h) * (1.0 + 1.0e-9)).ceil().max(1.0) as usize;
+    let n = n.min(100_000);
+    let ts: Vec<f64> = (0..=n)
+        .map(|i| t0 + (t1 - t0) * i as f64 / n as f64)
+        .collect();
+    let mut nodes = vec![start];
+    for &t in &ts[1..n] {
+        let p = curve.eval(t);
+        nodes.push(registry.add([p.x, p.y, p.z]));
+    }
+    nodes.push(end);
+    EdgeSamples { ts, nodes }
+}
+
+/// Build a face's `(u, v)` boundary loops from the shared edge samples.
+fn face_boundary(shape: &Solid, face: FaceId, edges: &EdgeMap) -> Option<FaceBoundary> {
     let f = shape.face(face);
     let mut loops: Vec<(Vec<Vec2>, Vec<u64>)> = Vec::new();
     let mut node_of_uv: HashMap<(u64, u64), u64> = HashMap::new();
@@ -643,7 +717,7 @@ fn map_face(
 
 /// The mesh edges along the free boundary of an open shape, the B-rep edges
 /// that a single face uses. Empty for a solid.
-fn open_boundary(shape: &Solid, edges: &HashMap<u32, EdgeSamples>) -> HashSet<(u64, u64)> {
+fn open_boundary(shape: &Solid, edges: &EdgeMap) -> HashSet<(u64, u64)> {
     let mut out = HashSet::new();
     for e in shape.edge_ids() {
         if shape.edge_uses(e).len() == 1 && shape.edge(e).curve.is_some() {
@@ -660,7 +734,7 @@ fn edge_key(a: u64, b: u64) -> (u64, u64) {
 }
 
 /// Every edge of `open` belongs to one triangle, every other edge to two.
-fn matches_boundary(triangles: &[[u64; 3]], open: &HashSet<(u64, u64)>) -> bool {
+pub(crate) fn matches_boundary(triangles: &[[u64; 3]], open: &HashSet<(u64, u64)>) -> bool {
     let mut edges: HashMap<(u64, u64), u32> = HashMap::new();
     for t in triangles {
         for k in 0..3 {

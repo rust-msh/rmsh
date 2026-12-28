@@ -8,6 +8,7 @@
 //!
 //! - [`surface_mesh`] / [`volume_mesh`]: tessellate a solid and fill it with
 //!   tetrahedra through the kernel-neutral `rmsh-algo` bridge;
+//! - [`fragment`] / [`mesh_parts`]: conforming meshes of solids that touch;
 //! - [`SpringrepGeometrySource`]: the `rmsh_algo::GeometrySource` adapter;
 //! - primitive builders, booleans, transforms, mass properties and STEP I/O,
 //!   used by the Python bindings.
@@ -19,6 +20,7 @@ pub use springrep;
 
 use thiserror::Error;
 
+pub mod assembly;
 pub mod boolean;
 pub mod geometry_source;
 pub mod measure;
@@ -31,6 +33,7 @@ mod surface_improve;
 pub mod surface_remesh;
 pub mod transform;
 
+pub use assembly::{Fragments, PartsMesh, fragment, mesh_parts};
 pub use geometry_source::SpringrepGeometrySource;
 pub use mesh::{surface_mesh, surface_mesh_with_options, volume_mesh};
 pub use surface_remesh::{

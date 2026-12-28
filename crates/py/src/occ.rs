@@ -568,16 +568,69 @@ pub fn model_occ_fragment(
     remove_object: bool,
     remove_tool: bool,
 ) -> PyResult<(Vec<(i32, i32)>, Vec<Vec<(i32, i32)>>)> {
-    let _ = (
-        object_dim_tags,
-        tool_dim_tags,
-        tag,
-        remove_object,
-        remove_tool,
-    );
-    Err(PyNotImplementedError::new_err(
-        "occ.fragment needs the general n-ary boolean with output splitting - not wired in v1",
-    ))
+    let _ = tag;
+    let inputs: Vec<(i32, bool)> = object_dim_tags
+        .iter()
+        .map(|&(_, t)| (t, remove_object))
+        .chain(tool_dim_tags.iter().map(|&(_, t)| (t, remove_tool)))
+        .collect();
+    with_current_model(|model| {
+        let mut solids = Vec::new();
+        for (t, _) in &inputs {
+            match model.shapes.get(t) {
+                Some(OccShape::Body { dim: 3, body }) => solids.push(body),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "occ.fragment works on solids; entity {t} is not one"
+                    )));
+                }
+            }
+        }
+        let fragments = rmsh_springrep::fragment(&solids)
+            .map_err(|e| PyRuntimeError::new_err(format!("fragment failed: {e}")))?;
+
+        // An input that comes out as one piece of its own keeps its tag.
+        let uncut = |i: usize| {
+            let mut with_i = fragments.sources.iter().filter(|s| s.contains(&i));
+            with_i.next().is_some_and(|s| s.len() == 1) && with_i.next().is_none()
+        };
+        let kept: Vec<bool> = (0..inputs.len()).map(|i| inputs[i].1 && uncut(i)).collect();
+        for (t, remove) in &inputs {
+            if *remove {
+                model.shapes.remove(t);
+            }
+        }
+        let mut out = Vec::new();
+        let mut map = vec![Vec::new(); inputs.len()];
+        for (body, sources) in fragments.pieces.into_iter().zip(&fragments.sources) {
+            let tag = if kept[sources[0]] {
+                let tag = inputs[sources[0]].0;
+                model.shapes.insert(tag, OccShape::Body { dim: 3, body });
+                tag
+            } else {
+                insert_body(model, 3, body)
+            };
+            out.push((3, tag));
+            for &i in sources {
+                map[i].push((3, tag));
+            }
+        }
+
+        // The pieces stay conforming with what their inputs conformed to.
+        let mut group: Vec<i32> = out.iter().map(|&(_, t)| t).collect();
+        let shapes = &model.shapes;
+        model.conforming.retain(|old| {
+            let joined = old.iter().any(|t| inputs.iter().any(|(i, _)| i == t));
+            if joined {
+                group.extend(old.iter().filter(|t| shapes.contains_key(t)));
+            }
+            !joined
+        });
+        group.sort_unstable();
+        group.dedup();
+        model.conforming.push(group);
+        Ok((out, map))
+    })
 }
 
 // ── transforms / copies ──────────────────────────────────────────────

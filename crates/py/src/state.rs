@@ -57,6 +57,8 @@ pub struct Model {
     pub name: String,
     pub shapes: BTreeMap<i32, OccShape>,
     pub next_tag: i32,
+    /// Solids from `occ.fragment` that share nodes where they touch.
+    pub conforming: Vec<Vec<i32>>,
     /// The synchronized + generated mesh (Triangle3 surface, tets after
     /// `mesh.generate(3)`).
     pub mesh: rmsh_model::Mesh,
@@ -76,6 +78,7 @@ impl Model {
             name,
             shapes: BTreeMap::new(),
             next_tag: 1,
+            conforming: Vec::new(),
             mesh: rmsh_model::Mesh::new(),
             element_entity: BTreeMap::new(),
             physicals: Vec::new(),

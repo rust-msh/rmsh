@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Conforming meshes of solids that touch: `rmsh_springrep::fragment` cuts
+  overlapping solids into pieces with matching faces, and `mesh_parts` meshes
+  them with shared nodes and triangles on the contacts. In Python,
+  `occ.fragment` is available and `mesh.generate` uses it.
 - CI (`.github/workflows/ci.yml`): `cargo test` on Ubuntu and Windows,
   a blocking clippy gate, a rustfmt check, and a Python wheel + e2e job.
 - Dependency audit workflow (`.github/workflows/audit.yml`).
@@ -42,6 +46,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Solids with an inner void were meshed as if they were full, with overlapping
+  tetrahedra in the void. The constrained Delaunay mesher now leaves voids
+  empty and fills separate solids separately, and the quality gate no longer
+  returns a centroid-star mesh whose tetrahedra overlap: when no mesher
+  succeeds, the result is an error.
 - Python: the option names `Mesh.CharacteristicLengthMin` and `Max` were
   accepted but had no effect.
 - The main Python example scripts run again, and CI runs them.

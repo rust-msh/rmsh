@@ -103,6 +103,7 @@ fn fill_box() -> Result<(), Box<dyn std::error::Error>> {
 - `surface_mesh_with_options(shape, options)`: explicit kernel tessellation options
 - `step::read` / `step::write`: STEP I/O
 - `surface_remesh`: per-face parametric remeshing (shared edges sampled once)
+- `fragment` / `mesh_parts`: split overlapping solids, and mesh touching ones with shared nodes on their contacts
 - `boolean` / `transform` / `measure`: booleans, transforms, mass properties
 
 ## Writing your own integration

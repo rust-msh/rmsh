@@ -340,7 +340,7 @@ fn band_mesh(
         }
     }
 
-    Ok(registry.into_mesh(triangles))
+    Ok(registry.mesh_of(triangles))
 }
 
 /// Mesh the cap between a ring of constant latitude and its pole. The plane

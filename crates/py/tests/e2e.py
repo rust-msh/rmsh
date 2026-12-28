@@ -189,6 +189,41 @@ def main():
     assert len(rmsh.model.mesh.getElements(3)[1][0]) > 100
     rmsh.model.setCurrent("e2e")
 
+    # ── fragment: solids that touch share the nodes of their contact ──
+    rmsh.model.add("fragment")
+    left = rmsh.model.occ.addBox(0, 0, 0, 1.0, 1.0, 1.0)
+    right = rmsh.model.occ.addBox(1, 0, 0, 1.0, 1.0, 1.0)
+    out, mapping = rmsh.model.occ.fragment([(3, left)], [(3, right)])
+    assert out == [(3, left), (3, right)], out
+    assert mapping == [[(3, left)], [(3, right)]], mapping
+    rod = rmsh.model.occ.addCylinder(0.5, 0.5, 0.25, 0, 0, 0.5, 0.2)
+    out, mapping = rmsh.model.occ.fragment([(3, left)], [(3, rod)])
+    assert len(out) == 2 and len(mapping[0]) == 2 and len(mapping[1]) == 1, mapping
+    pieces = [t for _, t in rmsh.model.getEntities(3)]
+    assert len(pieces) == 3 and right in pieces
+    approx(sum(rmsh.model.occ.getMass(t) for t in pieces), 2.0, 1e-6)
+    rmsh.model.mesh.setSize([], 0.25)
+    rmsh.model.mesh.generate(3)
+    node_tags, coords, _ = rmsh.model.mesh.getNodes()
+    points = [tuple(coords[3 * i : 3 * i + 3]) for i in range(len(node_tags))]
+    assert len(points) == len(set(points)), "a contact has two sets of nodes"
+    by_tag = dict(zip(node_tags, points))
+    tets = rmsh.model.mesh.getElements(3)[2][0]
+    tets = [tets[i : i + 4] for i in range(0, len(tets), 4)]
+    approx(sum(tet_volume([by_tag[n] for n in t]) for t in tets), 2.0, 1e-9)
+    uses = {}
+    for t in tets:
+        for skip in range(4):
+            face = tuple(sorted(n for i, n in enumerate(t) if i != skip))
+            uses[face] = uses.get(face, 0) + 1
+    assert all(
+        any(all(abs(by_tag[n][d] - side) < 1e-9 for n in face) for d, side in
+            [(0, 0.0), (0, 2.0), (1, 0.0), (1, 1.0), (2, 0.0), (2, 1.0)])
+        for face, count in uses.items() if count == 1
+    ), "a face inside the assembly has no neighbour"
+    rmsh.model.remove()
+    rmsh.model.setCurrent("e2e")
+
     # ── options surface ──────────────────────────────────────────────
     rmsh.option.setNumber("Mesh.MeshSizeMax", 0.3)
     approx(rmsh.option.getNumber("Mesh.MeshSizeMax"), 0.3, 1e-12)

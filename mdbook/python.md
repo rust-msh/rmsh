@@ -97,6 +97,7 @@ Primitives:
 Booleans and modifications:
 
 - `cut` / `fuse` / `intersect` / `fragment`
+  - `fragment` works on solids; an input that is not cut keeps its tag
 - `copy` / `remove`
 - `translate` / `rotate` / `dilate` / `mirror`
 - `extrude` / `revolve` / `fillet` / `chamfer` / `healShapes`
@@ -110,7 +111,7 @@ Import/export and synchronization:
 ## `model.mesh`
 
 - `setSize(dimTags, size)`
-- `generate(dim)`: 2 meshes the surfaces of every shape at the target size; 3 also fills the solids with optimized tetrahedra. The size is the smaller of `setSize` and `Mesh.MeshSizeMax`, or a tenth of the model diagonal when neither is set, times `Mesh.MeshSizeFactor`. Shapes that touch are meshed separately, so their meshes do not share nodes.
+- `generate(dim)`: 2 meshes the surfaces of every shape at the target size; 3 also fills the solids with optimized tetrahedra. The size is the smaller of `setSize` and `Mesh.MeshSizeMax`, or a tenth of the model diagonal when neither is set, times `Mesh.MeshSizeFactor`. Solids that touch are meshed separately, each with nodes of its own, unless they come from `occ.fragment`: those share the nodes and triangles of their contacts. Parts that meet only along an edge or at a point do not share nodes.
 - `setOrder(order)`
 - `getNodes(dim=-1, tag=-1, includeBoundary=False, returnParametricCoord=False)`
 - `getElements(dim=-1, tag=-1)`
