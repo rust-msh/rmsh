@@ -268,6 +268,44 @@ mod tests {
         );
     }
 
+    /// `inner` added to `outer` as a separate shell.
+    fn nested(outer: &Mesh, inner: &Mesh) -> Mesh {
+        let mut out = outer.clone();
+        let (n, e) = (outer.nodes.len() as u64, outer.elements.len() as u64);
+        for node in inner.nodes.values() {
+            let p = node.position;
+            out.add_node(rmsh_model::Node::new(node.id + n, p.x, p.y, p.z));
+        }
+        for t in &inner.elements {
+            let ids = t.node_ids.iter().map(|id| id + n).collect();
+            out.add_element(rmsh_model::Element::new(t.id + e, t.etype, ids));
+        }
+        out
+    }
+
+    #[test]
+    fn voids_stay_empty_and_solids_inside_them_are_filled() {
+        let cube = box_shell([0.0; 3], [1.0; 3]);
+        let void = box_shell([0.25; 3], [0.75; 3]);
+        let core = box_shell([0.4; 3], [0.6; 3]);
+        let hollow = nested(&cube, &void);
+        for (surface, volume) in [(&hollow, 0.875), (&nested(&hollow, &core), 0.883)] {
+            let mesh = volume_mesh_from_surface(surface, &unit_box_params()).unwrap();
+            let report = inspect_volume_mesh(&mesh);
+            assert!((report.volume - volume).abs() < 1e-9, "{report:?}");
+        }
+    }
+
+    #[test]
+    fn separate_solids_are_filled_separately() {
+        let surface = nested(
+            &box_shell([0.0; 3], [1.0; 3]),
+            &box_shell([2.0, 0.0, 0.0], [3.0, 1.0, 1.0]),
+        );
+        let mesh = volume_mesh_from_surface(&surface, &unit_box_params()).unwrap();
+        assert!((inspect_volume_mesh(&mesh).volume - 2.0).abs() < 1e-9);
+    }
+
     #[test]
     fn an_open_shell_is_reported() {
         // A single planar triangle: an open boundary.

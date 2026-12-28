@@ -45,7 +45,7 @@ The public 2D entries are the `Mesher2D` implementations:
 
 The benchmark and real product path use `Delaunay3D::with_quality_gate()`. When enabled:
 
-1. Seed with a stable centroid-star mesh, then run radius-edge refinement; if the refined quality score is below the seed's, keep the seed.
+1. Seed with a stable centroid-star mesh, then run radius-edge refinement; if the refined quality score is below the seed's, keep the seed. A seed whose tetrahedra overlap (the centroid does not see the whole boundary, or there are voids) is not used.
 2. Run the TetGen-style constrained Delaunay candidate.
 3. If the candidate passes the hard gate (**minimum dihedral ≥ 5°, p95 radius-edge ≤ 2.0, sliver fraction ≤ 0.1%**) while the legacy mesh does not, take the candidate; if both pass or both fail, take the higher quality score. The score is `min_dihedral - 2·p95_radius_edge - 100·sliver_fraction`.
 

@@ -11,6 +11,7 @@
 //! (`checkflipeligibility`): shared vertices excepted, and — along
 //! pre-existing edges only — a segment running in the new face's plane.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::Mesher;
@@ -1917,8 +1918,9 @@ fn insert_facet_steiner(m: &mut Mesher, f: [u32; 3], ip: [f64; 3]) -> Option<u32
 
 // ─── carving ──────────────────────────────────────────────────────────────────
 
-/// TetGen's `carveholes`: the exterior is everything reached from the
-/// super-tetrahedron without crossing a facet.
+/// TetGen's `carveholes`: remove the exterior, which is everything reached from
+/// the super-tetrahedron without crossing a facet, and the voids inside the
+/// domain, which are reached across an even number of facets.
 pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
     dbg_recover(|| {
         let mut keys: HashSet<[u32; 3]> = HashSet::new();
@@ -1940,32 +1942,50 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
             missing_segments(m)
         )
     });
-    let mut exterior: HashSet<TetId> = HashSet::new();
+    let mut layer: HashMap<TetId, u32> = HashMap::new();
     let mut queue = VecDeque::new();
     for t in m.cx.alive_tets() {
         let touches_super =
             m.cx.vertices_of(t)
                 .iter()
                 .any(|&v| m.cx.vertex(v).kind == VertexKind::Super);
-        if touches_super && exterior.insert(t) {
+        if touches_super {
+            layer.insert(t, 0);
             queue.push_back(t);
         }
     }
-    while let Some(t) = queue.pop_front() {
-        for i in 0..4 {
-            let key = face_key(m.cx.face(t, i));
-            if m.cx.is_constrained(key) {
-                continue;
-            }
-            if let Some(nb) = m.cx.face_neighbor(t, i) {
-                if exterior.insert(nb) {
+    // tetrahedra across a facet belong to the next layer, visited once the
+    // current one is complete
+    let mut next = Vec::new();
+    let mut depth = 0;
+    loop {
+        while let Some(t) = queue.pop_front() {
+            for i in 0..4 {
+                let Some(nb) = m.cx.face_neighbor(t, i) else {
+                    continue;
+                };
+                if m.cx.is_constrained(face_key(m.cx.face(t, i))) {
+                    next.push(nb);
+                } else if let Entry::Vacant(slot) = layer.entry(nb) {
+                    slot.insert(depth);
                     queue.push_back(nb);
                 }
             }
         }
+        depth += 1;
+        for t in next.drain(..) {
+            if let Entry::Vacant(slot) = layer.entry(t) {
+                slot.insert(depth);
+                queue.push_back(t);
+            }
+        }
+        if queue.is_empty() {
+            break;
+        }
     }
-    let exterior: Vec<TetId> = exterior.into_iter().collect();
-    m.cx.delete_tets(&exterior);
+    let removed = m.cx.alive_tets().filter(|t| layer[t] % 2 == 0);
+    let removed: Vec<TetId> = removed.collect();
+    m.cx.delete_tets(&removed);
     // every constrained face — a recovered facet or a face of a planar
     // patch — is now the face of exactly one tetrahedron
     let mut constrained: HashSet<[u32; 3]> = HashSet::new();

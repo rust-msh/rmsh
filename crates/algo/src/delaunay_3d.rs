@@ -13,6 +13,8 @@
 //! H. Si, "TetGen, a Delaunay-Based Quality Tetrahedral Mesh Generator",
 //! *ACM TOMS* 41(2), 2015.
 
+use std::collections::HashMap;
+
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::delaunay_refine;
@@ -72,8 +74,7 @@ impl Mesher3D for Delaunay3D {
     fn mesh_3d(&self, surface: &Mesh, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
         validate_params(self, params)?;
 
-        let seed = CentroidStarMesher3D.mesh_3d(surface, params)?;
-        let refine = || {
+        let refine = |seed: &Mesh| {
             refine_bad_tetrahedra(
                 seed.clone(),
                 self.max_radius_edge_ratio,
@@ -82,15 +83,26 @@ impl Mesher3D for Delaunay3D {
                 params.optimize_passes,
             )
         };
+        let seed = CentroidStarMesher3D.mesh_3d(surface, params);
         if !self.quality_gate {
-            return refine();
+            return refine(&seed?);
         }
-        let (refined, candidate) = rayon::join(refine, || {
-            delaunay_refine::Mesher::tetrahedralize(
-                surface,
-                &delaunay_refine::RefineParams::default(),
-            )
-        });
+        // A star from the centroid only fills a domain it sees all of.
+        let seed = seed.ok().filter(star_is_valid);
+        let (refined, candidate) = rayon::join(
+            || seed.as_ref().map(refine),
+            || {
+                delaunay_refine::Mesher::tetrahedralize(
+                    surface,
+                    &delaunay_refine::RefineParams::default(),
+                )
+            },
+        );
+        let (Some(seed), Some(refined)) = (seed, refined) else {
+            return candidate
+                .map(|(mesh, _)| mesh)
+                .map_err(MeshAlgoError::Generation);
+        };
         let refined = refined?;
         // On a boundary with many short edges the refinement can end up worse
         // than its seed.
@@ -109,6 +121,52 @@ impl Mesher3D for Delaunay3D {
         }
         Ok(legacy_best)
     }
+}
+
+/// Whether the tetrahedra around the centroid fill the domain without overlap:
+/// neighbours lie on opposite sides of their common face, and there is one
+/// connected surface (from inside a void the star would cover the void too).
+fn star_is_valid(star: &Mesh) -> bool {
+    let mut faces: HashMap<[u64; 3], Vec<(usize, f64)>> = HashMap::new();
+    let mut count = 0;
+    for tet in star.elements.iter().filter(|e| e.node_ids.len() == 4) {
+        for skip in 0..4 {
+            let mut key = [0; 3];
+            let others = (0..4).filter(|&k| k != skip);
+            others
+                .zip(&mut key)
+                .for_each(|(k, slot)| *slot = tet.node_ids[k]);
+            key.sort_unstable();
+            let Ok(p) = tet_points(star, &[key[0], key[1], key[2], tet.node_ids[skip]]) else {
+                return false;
+            };
+            let side = dot(sub(p[3], p[0]), cross(sub(p[1], p[0]), sub(p[2], p[0])));
+            faces.entry(key).or_default().push((count, side));
+        }
+        count += 1;
+    }
+    let mut parent: Vec<usize> = (0..count).collect();
+    let root = |parent: &Vec<usize>, mut x: usize| {
+        while parent[x] != x {
+            x = parent[x];
+        }
+        x
+    };
+    let mut components = count;
+    for sides in faces.values() {
+        match sides.as_slice() {
+            [_] => {}
+            [(s, a), (t, b)] if a * b < 0.0 => {
+                let (s, t) = (root(&parent, *s), root(&parent, *t));
+                if s != t {
+                    parent[s.max(t)] = s.min(t);
+                    components -= 1;
+                }
+            }
+            _ => return false,
+        }
+    }
+    components == 1
 }
 
 /// Whether the TetGen-style candidate should replace the legacy gated mesh:
