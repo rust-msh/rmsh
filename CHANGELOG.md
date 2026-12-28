@@ -64,6 +64,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Planar faces with a fine rim (a small hole, the end of a thin cylinder) are
+  graded from the rim inwards, as in Gmsh, instead of meeting it with needles:
+  the smallest angle of a block with a small hole goes from 7 to 34 degrees,
+  and the ends of thin cylinders no longer force the fallback to the display
+  tessellation. Applies to `FrontalDelaunay2D::with_fixed_boundary`.
 - `HxtParallelOptimizeStats` holds the serial `OptimizeStats` in `ops`;
   `MeshAdapt2D::default()` equals `new()` (it ran no passes before).
 - `MmgRemesh3D` coarsens with the edge collapse of the volume optimizer

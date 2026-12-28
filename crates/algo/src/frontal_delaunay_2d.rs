@@ -34,6 +34,13 @@ use crate::size_field::SizeField;
 use crate::traits::{Domain2D, MeshAlgoError, MeshParams, Mesher2D};
 use crate::vec2::dist;
 
+/// How fast the size grows away from a fine fixed boundary, per unit of length.
+const RIM_GROWTH: f64 = 0.4;
+/// Boundary edges below this fraction of the target size are fine. Rounding up
+/// the number of edges on a curve leaves at least half the element size, which
+/// is 0.556 of the target (0.9 element sizes).
+const RIM_FINENESS: f64 = 0.55;
+
 // ─── Public struct ────────────────────────────────────────────────────────────
 
 /// Frontal-Delaunay 2-D mesher (Gmsh algorithm 6).
@@ -55,10 +62,7 @@ impl<'a> FrontalDelaunay2D<'a> {
         Self::default()
     }
 
-    /// Take every front-vertex target size from
-    /// `field`. The mesher stores a shared borrow, so the borrow-heavy P2b
-    /// field types compose directly (`CurvatureField<'src>`,
-    /// `DistanceField<'src>`, `GradientLimitedField<'src>`, compositions).
+    /// Take every target size from `field`.
     ///
     /// Each query `field.size_at(world_point)` is conditioned exactly like
     /// the uniform path conditions `params.element_size` (multiply by 0.9,
@@ -74,7 +78,8 @@ impl<'a> FrontalDelaunay2D<'a> {
 
     /// Use the input boundary points as the final boundary discretization:
     /// no input edge is subdivided, however long it is. Needed when the
-    /// boundary is shared with a neighbouring mesh.
+    /// boundary is shared with a neighbouring mesh. Where its edges are much
+    /// shorter than the target size, the size starts at their length and grows inwards.
     pub fn with_fixed_boundary(mut self) -> Self {
         self.fixed_boundary = true;
         self
@@ -97,7 +102,7 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
             .max(params.min_size)
             .min(params.max_size);
         let field = self.size_field;
-        let target_size = move |p: [f64; 2]| -> Result<f64, MeshAlgoError> {
+        let field_size = move |p: [f64; 2]| -> Result<f64, MeshAlgoError> {
             match field {
                 None => Ok(uniform_h),
                 Some(field) => {
@@ -111,6 +116,18 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
                     Ok((raw * 0.9).max(params.min_size).min(params.max_size))
                 }
             }
+        };
+
+        // as in Gmsh, a fine boundary refines the face next to it
+        let rim = if self.fixed_boundary {
+            fine_boundary_edges(domain, &field_size)?
+        } else {
+            Vec::new()
+        };
+        let target_size = |p: [f64; 2]| -> Result<f64, MeshAlgoError> {
+            let near_rim =
+                |h: f64, &(mid, len): &([f64; 2], f64)| h.min(len + RIM_GROWTH * dist(p, mid));
+            Ok(rim.iter().fold(field_size(p)?, near_rim))
         };
 
         let (mut nodes, rings) = prepare_boundaries(domain, &target_size, self.fixed_boundary)?;
@@ -418,6 +435,29 @@ fn prepare_boundaries(
     Ok((nodes, rings))
 }
 
+/// The boundary edges much shorter than the target size, as midpoint and length. An
+/// edge counts as at least half as long as its neighbours, so that a tiny edge
+/// between long ones does not refine the face (as in Gmsh).
+fn fine_boundary_edges(
+    domain: &Domain2D,
+    target_size: &dyn Fn([f64; 2]) -> Result<f64, MeshAlgoError>,
+) -> Result<Vec<([f64; 2], f64)>, MeshAlgoError> {
+    let mut fine = Vec::new();
+    for ring in &domain.boundaries {
+        let n = ring.len();
+        let length = |i: usize| dist(ring[i % n], ring[(i + 1) % n]);
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let len = length(i).max(0.5 * length(i + n - 1).max(length(i + 1)));
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            if len < RIM_FINENESS * target_size(mid)? {
+                fine.push((mid, len));
+            }
+        }
+    }
+    Ok(fine)
+}
+
 /// Interior seed lattice at the local target size (staggered rows; the row
 /// and column steps come from the field). A seed is kept when it lies inside
 /// the domain and keeps at least `0.75 x h(p)` separation from every
@@ -638,6 +678,20 @@ mod tests {
             .unwrap();
         assert!(mesh.node_count() >= 4);
         assert!(mesh.elements_by_dimension(2).len() > 0);
+    }
+
+    #[test]
+    fn sizes_grow_from_a_fine_fixed_boundary() {
+        let domain =
+            Domain2D::from_outer(square_ring(1.0, 4)).with_hole(circle_ring(0.1, 32, true));
+        let mesh = FrontalDelaunay2D::new()
+            .with_fixed_boundary()
+            .mesh_2d(&domain, &MeshParams::with_size(0.5))
+            .unwrap();
+        // 3.1 degrees when the rim is ignored
+        let angle = mesh_quality_stats(&mesh).min_angle_deg;
+        assert!(angle > 25.0, "smallest angle {angle:.1}");
+        assert!(mesh.elements.len() < 600, "{}", mesh.elements.len());
     }
 
     #[test]

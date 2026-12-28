@@ -181,3 +181,20 @@ fn torus_remesh_is_closed() {
         surface_remesh(&solid, &RemeshOptions::with_size(0.3)).expect("remesh succeeds");
     assert!(is_closed(&surface), "remeshed torus is not closed");
 }
+
+#[test]
+fn planar_faces_with_fine_rims_have_no_needles() {
+    // the rim of a small hole or a thin cylinder is much finer than the face
+    let block = primitives::box_solid([-1.0, -1.0, 0.0], [2.0, 2.0, 0.5]).unwrap();
+    let hole = primitives::cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 3.0], 0.05).unwrap();
+    let drilled = rmsh_springrep::boolean::difference(&block, &hole).unwrap();
+    let thin = primitives::cylinder([0.0; 3], [0.0, 0.0, 1.0], 0.1).unwrap();
+    for (name, solid) in [("drilled block", drilled), ("thin cylinder", thin)] {
+        let (surface, report) =
+            surface_remesh(&solid, &RemeshOptions::with_size(0.3)).expect("remesh succeeds");
+        assert!(is_closed(&surface), "{name} is not closed");
+        assert!(!report.whole_surface_fallback, "{name} fell back");
+        let angle = min_corner_angle(&surface);
+        assert!(angle > 30.0, "{name}: {angle:.1} degrees");
+    }
+}
