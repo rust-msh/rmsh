@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - CI (`.github/workflows/ci.yml`): `cargo test` on Ubuntu and Windows,
-  rustfmt check, and an advisory clippy job.
+  a blocking clippy gate, a rustfmt check, and a Python wheel + e2e job.
 - Dependency audit workflow (`.github/workflows/audit.yml`).
 - Tag-driven release workflow (`.github/workflows/release.yml`): crates.io in
   dependency order, abi3 wheels on PyPI for Linux/Windows/macOS, and a GitHub
@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   MMG 5.8.0, Netgen 6.2.2608 and Triangle 2005/32-bit on Ubuntu 24.04,
   built and run by `bench-docker.yml` on a weekly schedule or manually.
   The first full run exercised all five adapters on all ten cases.
+- CI now builds the Python wheel and runs `crates/py/tests/e2e.py` on
+  Ubuntu and Windows, not just a compile check.
 
 ### Changed
 
@@ -35,7 +37,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the workspace `Cargo.toml`.
 - Repository automation: every crate now carries publishable metadata
   (description, repository, keywords, categories, readme) and the workspace
-  inherits a shared license/author/repository block. Internal path
+  inherits a shared license/repository block. Internal path
   dependencies now declare the version `cargo publish` records.
 - The workspace is rustfmt-clean; `cargo fmt --all` is enforced by CI.
 

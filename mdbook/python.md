@@ -132,10 +132,10 @@ Import/export and synchronization:
 
 ## Tests
 
-The binding acceptance test is `crates/py/tests/e2e.py`, covering primitives, booleans, STEP, surface/volume meshing, and the `getNodes`/`getElements` layout. CI only checks that the extension compiles; run the behavioral test in the release workflow or locally:
+The binding acceptance test is `crates/py/tests/e2e.py`, covering primitives, booleans, STEP, surface/volume meshing, and the `getNodes`/`getElements` layout. CI builds the wheel and runs it on Ubuntu and Windows; run it locally with:
 
 ```sh
-cargo build -p rmsh-py
-# copy <target>/debug/rmsh_py.dll (Linux: .so) to crates/py/python/rmsh/_rmsh.pyd
+maturin build --manifest-path crates/py/Cargo.toml --release --out target/wheels
+python -m pip install --force-reinstall --no-deps --no-index --find-links target/wheels rmsh
 python crates/py/tests/e2e.py
 ```

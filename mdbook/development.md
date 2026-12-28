@@ -48,7 +48,7 @@ External tool builds and paths are in [benchmarks/README.md](https://github.com/
 
 There are six workflows under `.github/workflows/`:
 
-- `ci.yml`: Ubuntu + Windows `cargo test`, `cargo check -p rmsh-py`, a rustfmt gate, and a blocking clippy gate. The workspace `Cargo.toml` documents the four numeric-code style lints that are policy-allowed (range loops, explicit counters, composite types, high arity); everything else is denied.
+- `ci.yml`: Ubuntu + Windows `cargo test`, `cargo check -p rmsh-py`, a wheel + `e2e.py` job, a rustfmt gate, and a blocking clippy gate. The workspace `Cargo.toml` documents the four numeric-code style lints that are policy-allowed (range loops, explicit counters, composite types, high arity); everything else is denied.
 - `audit.yml`: dependency changes and a daily `cargo audit`. `Cargo.lock` is intentionally untracked; the workflow runs `cargo generate-lockfile` before auditing.
 - `release.yml`: the tag-driven release pipeline.
 - `docs.yml`: builds mdBook; deploys to GitHub Pages on main (or manual dispatch) when `PAGES_ENABLED=true`.
