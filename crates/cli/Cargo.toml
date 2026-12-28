@@ -25,3 +25,6 @@ rmsh-algo = { workspace = true }
 [[bin]]
 name = "rmsh"
 path = "src/main.rs"
+
+[lints]
+workspace = true

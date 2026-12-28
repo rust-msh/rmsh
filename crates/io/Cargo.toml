@@ -12,6 +12,8 @@ categories = ["science::geo", "parser-implementations"]
 
 [dependencies]
 rmsh-model.workspace = true
-glam.workspace = true
 thiserror = "2"
 log = "0.4"
+
+[lints]
+workspace = true

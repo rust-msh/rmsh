@@ -635,18 +635,10 @@ pub struct OptimizeStats {
 /// Runs collapse → swap → relocation rounds (optionally insertion) over the
 /// compact tet-mesh representation, every operation acceptance-gated by the
 /// configured [`QualityMetric`]. See the module docs for the pass contracts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MeshQualityOptimizer {
     /// Configuration controlling which operations are active.
     pub config: OptimizeConfig,
-}
-
-impl Default for MeshQualityOptimizer {
-    fn default() -> Self {
-        Self {
-            config: OptimizeConfig::default(),
-        }
-    }
 }
 
 impl MeshQualityOptimizer {
@@ -959,7 +951,7 @@ pub(crate) fn mean_edge_length(tm: &TetMesh) -> f64 {
         return 0.0;
     }
     let mut sum = 0.0;
-    for (key, _) in &map {
+    for key in map.keys() {
         sum += len3(sub3(tm.nodes[key[0] as usize], tm.nodes[key[1] as usize]));
     }
     sum / map.len() as f64

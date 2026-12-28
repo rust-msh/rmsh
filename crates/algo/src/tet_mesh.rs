@@ -107,7 +107,7 @@ impl TetMesh {
         }
 
         // Link exactly-2 entries (interior faces).
-        for (_key, entries) in &face_map {
+        for entries in face_map.values() {
             if entries.len() != 2 {
                 continue;
             }

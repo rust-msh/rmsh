@@ -79,6 +79,7 @@ pub(crate) struct Vertex {
     pub kind: VertexKind,
     /// The `rmsh_model::Mesh` node id of an input boundary vertex
     /// (`u64::MAX` for generated vertices).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub node_id: u64,
 }
 
@@ -151,6 +152,7 @@ pub(crate) struct Inserted {
     pub new_tets: Vec<TetId>,
     /// Faces without a neighbour that strictly contained the point and were
     /// split by it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub split_faces: Vec<[u32; 3]>,
 }
 
@@ -1176,6 +1178,7 @@ impl TetComplex {
     /// without pruning: one rejected face refuses the whole insertion. A
     /// constrained face interior to the cavity requires `p` exactly on it
     /// and is then split — the facet-split primitive of boundary recovery.
+    #[cfg(test)]
     pub(crate) fn insert_in_cavity(
         &mut self,
         p: [f64; 3],
@@ -1549,12 +1552,8 @@ impl TetComplex {
         match constrained.as_slice() {
             [] => {}
             [i, j] => {
-                let k = if (*j as usize) == ((*i as usize + 1) % 3) {
-                    *i
-                } else {
-                    *j
-                };
-                let (l0, l1) = (ring.link[*i as usize], ring.link[*j as usize]);
+                let k = if *j == ((*i + 1) % 3) { *i } else { *j };
+                let (l0, l1) = (ring.link[*i], ring.link[*j]);
                 let _ = k;
                 self.constrain_face(face_key([a, l0, l1]));
                 self.constrain_face(face_key([b, l0, l1]));
@@ -1712,6 +1711,7 @@ impl TetComplex {
     /// Rebuild the index from scratch and compare; check orientations, face
     /// manifoldness, the vertex stars and the Euler characteristic against
     /// the boundary surface(s). Returns the first inconsistency found.
+    #[cfg(test)]
     pub(crate) fn verify(&self) -> Result<(), String> {
         let mut rebuilt: FastMap<[u32; 3], (Option<TetId>, Option<TetId>)> = FastMap::default();
         let mut referenced = vec![false; self.verts.len()];

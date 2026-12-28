@@ -613,6 +613,7 @@ pub(crate) fn insphere(
 /// `+1` iff `p` lies strictly inside the circumsphere of `(a, b, c, d)`,
 /// `-1` strictly outside, `0` exactly on it — independent of the tet's
 /// orientation (`0` for a degenerate tet, which has no circumsphere).
+#[cfg(test)]
 pub(crate) fn in_circumsphere(
     a: [f64; 3],
     b: [f64; 3],

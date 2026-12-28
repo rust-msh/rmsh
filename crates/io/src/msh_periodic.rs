@@ -149,7 +149,7 @@ fn read_pairs(src: &mut impl LineSource, num_pairs: usize) -> Result<Vec<(u64, u
 
 /// Parse the three-int entity header `<entityDim> <slave> <master>`.
 fn parse_entity_line(src: &mut impl LineSource, line: &str) -> Result<(u8, i32, i32), MshError> {
-    let parts: Vec<&str> = line.trim().split_whitespace().collect();
+    let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() != 3 {
         return Err(src.parse_error(format!(
             "Invalid periodic entity line (expected 'entityDim entityTag entityTagMaster'): {line}"

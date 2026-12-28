@@ -517,7 +517,7 @@ pub fn insert_boundary_layers_3d(
             ];
             let p: [Vec3; 6] = ids.map(|id| all_pos[&id]);
             let vol = prism_volume6(&p);
-            if !(vol > vol_eps) {
+            if !matches!(vol.partial_cmp(&vol_eps), Some(std::cmp::Ordering::Greater)) {
                 return Err(BoundaryLayer3DError::Generation(format!(
                     "degenerate or inverted prism {ids:?} (volume {vol})"
                 )));
@@ -573,8 +573,8 @@ pub fn insert_boundary_layers_3d(
 
     let mut tets_volume = 0.0;
     for node in tets.nodes.values() {
-        if !all_pos.contains_key(&node.id) {
-            all_pos.insert(node.id, [node.position.x, node.position.y, node.position.z]);
+        if let std::collections::hash_map::Entry::Vacant(e) = all_pos.entry(node.id) {
+            e.insert([node.position.x, node.position.y, node.position.z]);
             out.add_node(node.clone());
         }
     }

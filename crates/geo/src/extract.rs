@@ -67,10 +67,10 @@ pub fn extract_surface(mesh: &Mesh) -> SurfaceData {
     };
 
     // Add boundary faces from volume elements
-    for (_, (face_nodes, count)) in &face_count {
+    for (face_nodes, count) in face_count.values() {
         if *count == 1 {
             add_face_triangles(
-                &face_nodes,
+                face_nodes,
                 &get_pos,
                 &mut positions,
                 &mut normals,
@@ -209,7 +209,7 @@ fn compute_normal(a: &[f32; 3], b: &[f32; 3], c: &[f32; 3]) -> [f32; 3] {
 fn generate_face_colors(n: usize) -> Vec<[f32; 3]> {
     let count = n.max(1);
     // Golden ratio conjugate for maximally spread hues
-    const GOLDEN: f32 = 0.618_033_99;
+    const GOLDEN: f32 = 0.618_034;
     (0..count)
         .map(|i| hsv_to_rgb((i as f32 * GOLDEN).fract(), 0.55, 0.88))
         .collect()
@@ -281,7 +281,7 @@ pub fn extract_surface_colored(mesh: &Mesh, topo: &Topology) -> SurfaceData {
             if *count == 1 {
                 let color = face_color_map.get(sorted).copied().unwrap_or(default_color);
                 add_face_triangles(
-                    &face_nodes,
+                    face_nodes,
                     &get_pos,
                     &mut positions,
                     &mut normals,
@@ -417,7 +417,7 @@ pub fn extract_highlight(
                 let mut colors = Vec::new();
                 let mut indices = Vec::new();
                 let dummy = [0.0f32; 3];
-                for (_, (face_nodes, count)) in &face_count {
+                for (face_nodes, count) in face_count.values() {
                     if *count == 1 {
                         add_face_triangles(
                             face_nodes,

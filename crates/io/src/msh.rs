@@ -239,7 +239,7 @@ pub fn parse_msh<R: BufRead>(reader: R) -> Result<Mesh, MshError> {
         match trimmed {
             "$MeshFormat" => {
                 let format_line = next_line(&mut lines, &mut line_num)?;
-                let parts: Vec<&str> = format_line.trim().split_whitespace().collect();
+                let parts: Vec<&str> = format_line.split_whitespace().collect();
                 if parts.is_empty() {
                     return Err(MshError::Parse {
                         line: line_num,
@@ -380,7 +380,7 @@ fn parse_nodes_v2<R: BufRead>(
 
     for _ in 0..num_nodes {
         let node_line = next_line_raw(lines, line_num)?;
-        let parts: Vec<&str> = node_line.trim().split_whitespace().collect();
+        let parts: Vec<&str> = node_line.split_whitespace().collect();
         if parts.len() < 4 {
             return Err(MshError::Parse {
                 line: *line_num,
@@ -430,7 +430,7 @@ fn parse_elements_v2<R: BufRead>(
 
     for _ in 0..num_elements {
         let elem_line = next_line_raw(lines, line_num)?;
-        let parts: Vec<&str> = elem_line.trim().split_whitespace().collect();
+        let parts: Vec<&str> = elem_line.split_whitespace().collect();
         if parts.len() < 3 {
             return Err(MshError::Parse {
                 line: *line_num,
@@ -516,7 +516,7 @@ fn parse_nodes_v4<R: BufRead>(
     mesh: &mut Mesh,
 ) -> Result<(), MshError> {
     let header = next_line_raw(lines, line_num)?;
-    let parts: Vec<&str> = header.trim().split_whitespace().collect();
+    let parts: Vec<&str> = header.split_whitespace().collect();
     if parts.len() < 4 {
         return Err(MshError::Parse {
             line: *line_num,
@@ -527,7 +527,7 @@ fn parse_nodes_v4<R: BufRead>(
 
     for _ in 0..num_entity_blocks {
         let block_header = next_line_raw(lines, line_num)?;
-        let bp: Vec<&str> = block_header.trim().split_whitespace().collect();
+        let bp: Vec<&str> = block_header.split_whitespace().collect();
         if bp.len() < 4 {
             return Err(MshError::Parse {
                 line: *line_num,
@@ -549,7 +549,6 @@ fn parse_nodes_v4<R: BufRead>(
         for tag in tags {
             let coord_line = next_line_raw(lines, line_num)?;
             let coords: Vec<f64> = coord_line
-                .trim()
                 .split_whitespace()
                 .filter_map(|s| s.parse().ok())
                 .collect();
@@ -576,7 +575,7 @@ fn parse_elements_v4<R: BufRead>(
     mesh: &mut Mesh,
 ) -> Result<(), MshError> {
     let header = next_line_raw(lines, line_num)?;
-    let parts: Vec<&str> = header.trim().split_whitespace().collect();
+    let parts: Vec<&str> = header.split_whitespace().collect();
     if parts.len() < 4 {
         return Err(MshError::Parse {
             line: *line_num,
@@ -587,7 +586,7 @@ fn parse_elements_v4<R: BufRead>(
 
     for _ in 0..num_entity_blocks {
         let block_header = next_line_raw(lines, line_num)?;
-        let bp: Vec<&str> = block_header.trim().split_whitespace().collect();
+        let bp: Vec<&str> = block_header.split_whitespace().collect();
         if bp.len() < 4 {
             return Err(MshError::Parse {
                 line: *line_num,
@@ -606,7 +605,6 @@ fn parse_elements_v4<R: BufRead>(
         for _ in 0..num_in_block {
             let elem_line = next_line_raw(lines, line_num)?;
             let values: Vec<u64> = elem_line
-                .trim()
                 .split_whitespace()
                 .filter_map(|s| s.parse().ok())
                 .collect();
@@ -789,7 +787,7 @@ fn write_entities_v4_binary(
     le_u64(writer, count(2) as u64)?;
     le_u64(writer, count(3) as u64)?;
     for ((dim, tag), (min, max)) in entities {
-        le_i32(writer, i32::from(*tag))?;
+        le_i32(writer, *tag)?;
         if *dim == 0 {
             le_f64(writer, min[0])?;
             le_f64(writer, min[1])?;
@@ -948,10 +946,7 @@ fn parse_msh_v2_binary(bytes: &[u8]) -> Result<Mesh, MshError> {
         Ok(v)
     };
 
-    loop {
-        let Some(line) = read_line(&mut pos) else {
-            break;
-        };
+    while let Some(line) = read_line(&mut pos) {
         let line = line.trim();
         if line.is_empty() {
             continue;

@@ -104,29 +104,29 @@ impl Baseline {
                     m.time_min_ms, base.time_min_ms
                 ));
             }
-            if let (Some(cur), Some(b)) = (m.quality.min_angle_deg, base.min_angle_deg) {
-                if cur < b * 0.9 {
-                    regressions.push(format!("{k}: min_angle {cur:.3} < {b:.3} x 0.9"));
-                }
+            if let (Some(cur), Some(b)) = (m.quality.min_angle_deg, base.min_angle_deg)
+                && cur < b * 0.9
+            {
+                regressions.push(format!("{k}: min_angle {cur:.3} < {b:.3} x 0.9"));
             }
-            if let (Some(cur), Some(b)) = (m.quality.min_dihedral_deg, base.min_dihedral_deg) {
-                if cur < b - 1.0 {
-                    regressions.push(format!("{k}: min_dihedral {cur:.3} < {b:.3} - 1deg"));
-                }
+            if let (Some(cur), Some(b)) = (m.quality.min_dihedral_deg, base.min_dihedral_deg)
+                && cur < b - 1.0
+            {
+                regressions.push(format!("{k}: min_dihedral {cur:.3} < {b:.3} - 1deg"));
             }
-            if let (Some(cur), Some(b)) = (m.quality.p95_radius_edge, base.p95_radius_edge) {
-                if cur > b * quality_tol {
-                    regressions.push(format!(
-                        "{k}: p95_radius_edge {cur:.3} > {b:.3} x {quality_tol}"
-                    ));
-                }
+            if let (Some(cur), Some(b)) = (m.quality.p95_radius_edge, base.p95_radius_edge)
+                && cur > b * quality_tol
+            {
+                regressions.push(format!(
+                    "{k}: p95_radius_edge {cur:.3} > {b:.3} x {quality_tol}"
+                ));
             }
-            if let (Some(cur), Some(b)) = (m.quality.sliver_fraction, base.sliver_fraction) {
-                if cur > b * 1.5 + 1.0e-3 {
-                    regressions.push(format!(
-                        "{k}: sliver_fraction {cur:.4} > {b:.4} x 1.5 + 1e-3"
-                    ));
-                }
+            if let (Some(cur), Some(b)) = (m.quality.sliver_fraction, base.sliver_fraction)
+                && cur > b * 1.5 + 1.0e-3
+            {
+                regressions.push(format!(
+                    "{k}: sliver_fraction {cur:.4} > {b:.4} x 1.5 + 1e-3"
+                ));
             }
         }
         GateResult {

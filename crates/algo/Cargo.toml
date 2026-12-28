@@ -21,3 +21,6 @@ glam = { workspace = true }
 # Data parallelism for the HXT optimization layer (hxt_3d.rs): parallel
 # relocation evaluation and parallel quality measures over tets.
 rayon = { workspace = true }
+
+[lints]
+workspace = true

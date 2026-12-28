@@ -470,7 +470,7 @@ fn boundary_nodes(tets: &[[usize; 4]]) -> HashSet<usize> {
 ///
 /// `tets` are expected positively oriented (the driver normalizes).
 fn collapse_edge_3d(
-    nodes: &mut Vec<[f64; 3]>,
+    nodes: &mut [[f64; 3]],
     tets: &mut Vec<[usize; 4]>,
     edges: &[[usize; 2]],
     edge_idx: usize,
@@ -750,7 +750,7 @@ pub(crate) fn coarsen_pass(
 #[allow(dead_code)]
 fn metric_laplacian_relocation(
     node_idx: usize,
-    nodes: &mut Vec<[f64; 3]>,
+    nodes: &mut [[f64; 3]],
     neighbor_indices: &[usize],
     _field: &dyn MetricField3D,
 ) {

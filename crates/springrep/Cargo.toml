@@ -23,3 +23,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 rmsh-io = { workspace = true }
+
+[lints]
+workspace = true

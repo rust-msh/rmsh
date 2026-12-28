@@ -26,3 +26,6 @@ rmsh-algo.workspace = true
 # integration's own surface instead.
 rmsh-springrep.workspace = true
 glam.workspace = true
+
+[lints]
+workspace = true

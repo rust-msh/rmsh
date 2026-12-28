@@ -436,7 +436,7 @@ pub fn tetrahedralize_multi_material(
         if removed {
             continue;
         }
-        let mut kept = Element::new(next_id, elem.etype.clone(), elem.node_ids.clone());
+        let mut kept = Element::new(next_id, elem.etype, elem.node_ids.clone());
         kept.physical_tag = Some(MATERIAL_TAG_OUTER);
         for nid in &kept.node_ids {
             if !used_nodes.contains(nid) {

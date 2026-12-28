@@ -369,7 +369,7 @@ pub fn read_vtk_legacy(bytes: &[u8]) -> Result<Mesh, MshError> {
 /// read direction).
 fn cell_from_vtk(vtk_type: i32) -> Option<(ElementType, Vec<usize>)> {
     vtk_cell(vtk_cell_source(vtk_type)?).map(|(_, perm)| {
-        let inv = invert(&perm);
+        let inv = invert(perm);
         (vtk_cell_source(vtk_type).unwrap(), inv)
     })
 }
@@ -507,12 +507,10 @@ fn data_array_u64(text: &str, name: &str) -> Option<Vec<u64>> {
     let at = text.find(&marker)?;
     let open_end = text[at..].find('>')? + at + 1;
     let close = text[open_end..].find("</DataArray>")? + open_end;
-    Some(
-        text[open_end..close]
-            .split_whitespace()
-            .map(|t| t.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()?,
-    )
+    text[open_end..close]
+        .split_whitespace()
+        .map(|t| t.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()
 }
 
 /// Read an inline-ASCII VTU file (the structure the rmsh writer emits;

@@ -48,6 +48,7 @@ pub(crate) enum SegTri {
 }
 
 /// Intersection of two closed segments.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SegSeg {
     Disjoint,
@@ -154,6 +155,7 @@ fn strictly_between(p: [f64; 2], q: [f64; 2], x: [f64; 2]) -> bool {
 }
 
 /// Whether point `x` lies between `p` and `q` (endpoints included).
+#[cfg(test)]
 fn between(p: [f64; 2], q: [f64; 2], x: [f64; 2]) -> bool {
     let c = if (q[0] - p[0]).abs() >= (q[1] - p[1]).abs() {
         0
@@ -286,7 +288,7 @@ pub(crate) fn segment_triangle(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> 
 /// flips during recovery: a new face or edge must not touch the feature
 /// being recovered, shared endpoints excepted.
 pub(crate) fn proper_contact(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> Option<bool> {
-    let shared = |x: [f64; 3]| tri.iter().any(|&v| v == x);
+    let shared = |x: [f64; 3]| tri.contains(&x);
     Some(match segment_triangle(p, q, tri)? {
         SegTri::Disjoint => false,
         SegTri::Point {
@@ -305,6 +307,7 @@ pub(crate) fn proper_contact(p: [f64; 3], q: [f64; 3], tri: [[f64; 3]; 3]) -> Op
 
 /// Classify the intersection of the closed segments `[p, q]` and `[d, e]`.
 /// `None` when an exact predicate exceeds its arithmetic range.
+#[cfg(test)]
 pub(crate) fn segment_segment(
     p: [f64; 3],
     q: [f64; 3],

@@ -53,7 +53,7 @@ pub(crate) fn refine(m: &mut Mesher, params: &RefineParams) -> Result<(), String
     // difference between a 0.14% and a 0% sliver fraction on the corpus
     let very_bad = q;
     let mut budget = params.max_steiner;
-    let mut seed = 0x3ef1_9e7u64;
+    let mut seed = 0x03ef_19e7_u64;
     for _ in 0..MAX_ITERATIONS {
         // every tetrahedron is checked once, the new ones join the queue
         let mut queue: Vec<TetId> = m.cx.alive_tets().collect();

@@ -33,6 +33,7 @@ impl Int {
         bits == 0 || degree * bits + 16 <= INT_BITS
     }
 
+    #[cfg(test)]
     pub(crate) fn from_i128(v: i128) -> Self {
         let mut limbs = [0u64; LIMBS];
         limbs[0] = v as u64;

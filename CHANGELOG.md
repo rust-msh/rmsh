@@ -27,6 +27,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- All project documentation (mdBook, benchmark README, roadmap and the
+  historical design/handoff notes) is now English.
+- Clippy is a blocking CI gate. The workspace cleared its ~100 lib/bin
+  warnings; the four numeric-code style lints (range loops, explicit
+  counters, composite types, high arity) are documented as policy-allowed
+  in the workspace `Cargo.toml`.
 - Repository automation: every crate now carries publishable metadata
   (description, repository, keywords, categories, readme) and the workspace
   inherits a shared license/author/repository block. Internal path

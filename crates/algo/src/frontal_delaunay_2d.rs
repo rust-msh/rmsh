@@ -68,17 +68,11 @@ use crate::traits::{Domain2D, MeshAlgoError, MeshParams, Mesher2D};
 /// Produces high-quality triangular meshes by combining advancing-front node
 /// placement on a live Delaunay connectivity with quality-gain-checked
 /// smoothing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FrontalDelaunay2D<'a> {
     /// The optional size field (P3a). `None` (the default) keeps the legacy
     /// uniform `MeshParams` path.
     size_field: Option<&'a dyn SizeField>,
-}
-
-impl Default for FrontalDelaunay2D<'_> {
-    fn default() -> Self {
-        Self { size_field: None }
-    }
 }
 
 impl<'a> FrontalDelaunay2D<'a> {

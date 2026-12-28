@@ -618,9 +618,9 @@ pub(crate) fn remove_face_by_flips(m: &mut Mesher, t: TetId, i: usize, fc: &Flip
                 .join(","),
             m.node_ids[d as usize],
             m.node_ids[e as usize],
-            o[0].map_or(9, |x| x),
-            o[1].map_or(9, |x| x),
-            o[2].map_or(9, |x| x)
+            o[0].unwrap_or(9),
+            o[1].unwrap_or(9),
+            o[2].unwrap_or(9)
         )
     });
     // TetGen's choice: the 2-to-3 flip when the face's three edges are
@@ -1434,7 +1434,7 @@ fn missing_facets(m: &Mesher) -> usize {
 /// them. They are skipped instead of failing the whole recovery.
 fn skip_degenerate_facets(m: &mut Mesher) {
     let scale2 = m.scale * m.scale;
-    if !(scale2 > 0.0) {
+    if !matches!(scale2.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater)) {
         return;
     }
     let singles = m.singles.clone();

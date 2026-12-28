@@ -466,19 +466,28 @@ impl QualityGate {
     /// The violated bounds, empty when the gate holds.
     pub fn violations(&self, stats: &TetQualityStats) -> Vec<String> {
         let mut out = Vec::new();
-        if !(stats.min_dihedral_deg >= self.min_dihedral_deg) {
+        if !matches!(
+            stats.min_dihedral_deg.partial_cmp(&self.min_dihedral_deg),
+            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+        ) {
             out.push(format!(
                 "min dihedral {:.3} deg < gate {:.3}",
                 stats.min_dihedral_deg, self.min_dihedral_deg
             ));
         }
-        if !(stats.p95_radius_edge <= self.p95_radius_edge) {
+        if !matches!(
+            stats.p95_radius_edge.partial_cmp(&self.p95_radius_edge),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
             out.push(format!(
                 "p95 radius-edge {:.3} > gate {:.3}",
                 stats.p95_radius_edge, self.p95_radius_edge
             ));
         }
-        if !(stats.sliver_fraction <= self.max_sliver_fraction) {
+        if !matches!(
+            stats.sliver_fraction.partial_cmp(&self.max_sliver_fraction),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
             out.push(format!(
                 "sliver fraction {:.5} > gate {:.5}",
                 stats.sliver_fraction, self.max_sliver_fraction

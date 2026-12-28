@@ -109,6 +109,7 @@ fn family_from_gmsh_type_id(id: i32) -> Option<ElementFamily> {
 ///   real Gmsh 4.14 (high-order probes of every family; counts extracted
 ///   from the v4.1 block headers, `dim tag type count` plus one line per
 ///   element).
+///
 /// Types with a variable node count (polygons, polyhedra) are intentionally
 /// absent: a wrong count would corrupt every read that indexes node lists
 /// by it.

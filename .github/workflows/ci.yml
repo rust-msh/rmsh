@@ -54,15 +54,14 @@ jobs:
 
       - run: cargo fmt --all -- --check
 
-  # Advisory until the existing lint debt is cleared: the workspace currently
-  # carries ~70 warnings (mostly dead algorithm code and style lints). This
-  # job publishes the count without blocking merges; turn it blocking once a
-  # dedicated lint pass lands.
+  # Blocking. The workspace's Cargo.toml allows a small, documented set of
+  # numeric-code style lints (range loops, complex composite types, arity);
+  # everything else is denied. Test-only code is not linted here (no
+  # --all-targets), matching the local `cargo clippy` command in the docs.
   clippy:
-    name: clippy (advisory)
+    name: clippy
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
 
@@ -72,4 +71,4 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: cargo clippy --workspace --exclude rmsh-py --all-targets -- -D warnings
+      - run: cargo clippy --workspace --exclude rmsh-py -- -D warnings

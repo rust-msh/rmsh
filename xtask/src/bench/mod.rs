@@ -40,7 +40,7 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
     }
     let mut cases: Vec<Case> = case::all();
     if let Some(size) = args.size {
-        if !(size > 0.0) {
+        if !matches!(size.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater)) {
             return Err("--size must be positive".to_string());
         }
         for case in &mut cases {

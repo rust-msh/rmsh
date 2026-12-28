@@ -466,7 +466,7 @@ fn face_boundary(
 fn dedup_loop(uv: Vec<Vec2>, nodes: Vec<u64>) -> (Vec<Vec2>, Vec<u64>) {
     let mut out_uv: Vec<Vec2> = Vec::with_capacity(uv.len());
     let mut out_nodes: Vec<u64> = Vec::with_capacity(nodes.len());
-    for (p, n) in uv.into_iter().zip(nodes.into_iter()) {
+    for (p, n) in uv.into_iter().zip(nodes) {
         if let (Some(&last_uv), Some(&last_n)) = (out_uv.last(), out_nodes.last()) {
             let same_uv =
                 last_uv.x.to_bits() == p.x.to_bits() && last_uv.y.to_bits() == p.y.to_bits();

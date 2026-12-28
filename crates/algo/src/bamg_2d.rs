@@ -228,7 +228,7 @@ fn edge_metric_length(a: [f64; 2], b: [f64; 2], field: &dyn MetricField2D) -> f6
 #[allow(dead_code)]
 fn metric_laplacian_smooth(
     node: usize,
-    nodes: &mut Vec<[f64; 2]>,
+    nodes: &mut [[f64; 2]],
     neighbors: &[usize],
     _field: &dyn MetricField2D,
 ) {

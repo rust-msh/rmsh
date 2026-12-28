@@ -534,13 +534,10 @@ impl TriMesh2d {
             }
             if self.dead[t] {
                 // walk to any live neighbour
-                let Some(nt) = self.neigh[t]
+                let nt = self.neigh[t]
                     .iter()
                     .copied()
-                    .find(|&n| n >= 0 && !self.dead[n as usize])
-                else {
-                    return None;
-                };
+                    .find(|&n| n >= 0 && !self.dead[n as usize])?;
                 t = nt as usize;
                 continue;
             }
@@ -821,8 +818,8 @@ impl TriMesh2d {
         //    (v, p), edge 2 = (p, u).
         if self.vsize.len() <= p {
             let grow = p + 1 - self.vsize.len();
-            self.vsize.extend(std::iter::repeat(f64::NAN).take(grow));
-            self.bgm.extend(std::iter::repeat(f64::NAN).take(grow));
+            self.vsize.extend(std::iter::repeat_n(f64::NAN, grow));
+            self.bgm.extend(std::iter::repeat_n(f64::NAN, grow));
         }
         self.vsize[p] = vnew;
         self.bgm[p] = bnew;

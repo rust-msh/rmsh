@@ -95,7 +95,10 @@ pub(crate) fn principal_curvatures_of(surface: &Surface, uv: Vec2) -> Option<[f6
     let n = su.cross(sv).unit()?;
     let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
     let det = e * g - f * f;
-    if !(det > 1e-24 * (e * g).max(1e-300)) {
+    if !matches!(
+        det.partial_cmp(&(1e-24 * (e * g).max(1e-300))),
+        Some(std::cmp::Ordering::Greater)
+    ) {
         return None;
     }
     let (l, m, nn) = (suu.dot(n), suv.dot(n), svv.dot(n));
