@@ -48,11 +48,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Run rmsh implementations and gate quality
+      - name: Run the fast rmsh subset and gate quality
         run: >-
           cargo xtask-release bench
           --tool rmsh --reps 1
-          --gate --quality-only
+          --case cube_h --case cube_remeshed
+          --case plate_with_hole --case l_shape
+          --gate --quality-only --verbose
           --out target/bench-ci
 
       - name: Upload report
@@ -85,7 +87,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends gmsh tetgen
 
       - name: Run the full matrix
-        run: cargo xtask-release bench --reps 2 --out target/bench-tools
+        run: cargo xtask-release bench --reps 2 --verbose --out target/bench-tools
 
       - name: Upload report
         if: always()

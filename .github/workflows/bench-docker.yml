@@ -48,7 +48,7 @@ jobs:
             -v "$PWD/bench-out:/out" \
             -e CARGO_TARGET_DIR=/tmp/rmsh-target \
             rmsh-bench:latest \
-            cargo xtask-release bench --reps 2 --out /out
+            cargo xtask-release bench --reps 2 --verbose --out /out
 
       - name: Upload report
         if: always()

@@ -210,8 +210,11 @@ from the distro and runs the full matrix without a gate; `mmg`, `netgen` and
 The checked-in baseline was produced by
 `cargo xtask-release bench --tool rmsh --reps 3 --update-baseline` on
 2026-12-28 (Windows 10, x86-64, 24 logical cores, rustc 1.99.1). The CI gate
-uses `--reps 1`: quality is deterministic, and only time needs repetitions
-(which CI does not gate).
+uses a fast subset (`cube_h`, `cube_remeshed`, `plate_with_hole`, `l_shape`)
+with `--reps 1`: quality is deterministic, and only time needs repetitions
+(which CI does not gate). The curved/bracket cases are slow on the 2-core
+public runner, so they run in the weekly `external-tools` and Docker jobs,
+which use `--verbose` and upload the full report.
 
 ### Docker toolchain
 

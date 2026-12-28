@@ -84,7 +84,7 @@ cargo xtask-release bench --gate --quality-only   # 跨机器，只看质量
 
 门限：时间回归超过 `--time-tol`（默认 1.25×）、最小角低于 0.9×、最小二面角下降超过 1°、p95 半径边比超过 `--quality-tol`（默认 1.10×）、sliver 比例超过 `1.5× + 1e-3`。`--strict` 还会让基线中缺失的用例失败。
 
-提交的基线是用 `--tool rmsh` 生成的（只含 rmsh 实现，不含外部工具），所以 `.github/workflows/bench.yml` 可以在没有外部 mesher 的 Ubuntu runner 上直接跑。CI 用 `--quality-only` 和 `--reps 1`：元素数和质量跨机器可比，墙钟时间不可比。每周定时/手动任务会 `apt-get install gmsh tetgen` 并跑完整矩阵，但不对外部工具做门禁；`mmg`、`netgen`、`triangle` 仍是本地提供的工具，缺失时 harness 会跳过。
+提交的基线是用 `--tool rmsh` 生成的（只含 rmsh 实现，不含外部工具），所以 `.github/workflows/bench.yml` 可以在没有外部 mesher 的 Ubuntu runner 上直接跑。CI 用 `--quality-only` 和 `--reps 1`：元素数和质量跨机器可比，墙钟时间不可比。PR 门禁只跑快速子集（`cube_h`、`cube_remeshed`、`plate_with_hole`、`l_shape`）；弯曲/bracket 用例在 2 核 runner 上太慢，留给每周的 `external-tools` 和 Docker 任务，这两个任务用 `--verbose` 并上传完整报告。每周定时/手动任务会 `apt-get install gmsh tetgen` 并跑完整矩阵，但不对外部工具做门禁；`mmg`、`netgen`、`triangle` 仍是本地提供的工具，缺失时 harness 会跳过。
 
 ### Docker 工具链
 
