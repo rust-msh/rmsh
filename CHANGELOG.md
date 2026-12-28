@@ -48,6 +48,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Both volume optimizers remove interior edges with rings of four to seven
+  tetrahedra (Klincsek's dynamic program), not only by the 3-2 flip, and
+  leave nodes alone whose tetrahedra all have angles of 30 degrees or more.
+  Worst angles rise on most cases (bracket 16.5 to 22.6 degrees) and the
+  remeshed spheres optimize faster.
 - The `BandCaps` and `EquatorSplit` sphere surfaces no longer crowd nodes at
   the poles: the band ends at 45 degrees and the caps are meshed in a
   conformal plane. The smallest surface angle at size 0.1 rises from 5.7 to

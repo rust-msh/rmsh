@@ -87,14 +87,14 @@
 //! measured contract on the box / stretched / slender fixtures
 //! (bit-deterministic, so the values are stable — full pins in the tests):
 //!
-//! * **box** (input min 5.625 deg, p95 8.855): serial(min 20.459, p95
-//!   4.433, sliver 0) vs parallel(min 22.252, p95 4.098, sliver 0) — the
+//! * **box** (input min 5.625 deg, p95 8.855): serial(min 21.423, p95
+//!   3.150, sliver 0) vs parallel(min 25.129, p95 3.075, sliver 0) — the
 //!   color-class ordering reaches another local optimum than the serial
 //!   index ordering; pinned at `>= serial - 1.0 deg` and `<= 1.1 * serial`.
 //!   Both paths lift the input worst dihedral by >3x.
 //! * **stretched**: min and p95 equal to serial (min 0.176, p95 1204.910).
-//! * **slender**: min and p95 equal to serial (0.069 deg / 56675.829), the
-//!   sliver count included.
+//! * **slender**: min and p95 equal to serial (0.069 deg / 56547.622),
+//!   with fewer slivers.
 //! * Threading evidence: `HxtParallelOptimizeStats::threads_observed`
 //!   counts distinct rayon workers that executed relocation evaluations; a
 //!   forced 4-thread pool on the slender fixture observes 2 workers, the
@@ -146,9 +146,10 @@ use rmsh_model::{ElementType, Mesh};
 use crate::delaunay_3d::Delaunay3D;
 use crate::mesh_optimize::{
     OptimizeConfig, QualityMetric, Relocation, TetMeshQualityStats, VOL_EPS, edge_collapse_pass,
-    edge_removal_pass_3_2, edge_swap_pass, free_nodes, is_sliver_tet, mean_edge_length,
-    mesh_worst_quality_tuple, min_dihedral_deg_tet, normalize_orientations, radius_edge_ratio_tet,
-    relocate_candidate_for_node, signed_volume_tet, tetmesh_to_mesh_referenced,
+    edge_removal_pass, edge_removal_pass_3_2, edge_swap_pass, free_nodes, is_sliver_tet,
+    mean_edge_length, mesh_worst_quality_tuple, min_dihedral_deg_tet, normalize_orientations,
+    radius_edge_ratio_tet, relocate_candidate_for_node, signed_volume_tet,
+    tetmesh_to_mesh_referenced,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -230,6 +231,10 @@ pub struct HxtParallelOptimizeStats {
     pub face_swaps_2_3: usize,
     /// 3-2 edge flips accepted (net -1 tet each).
     pub edge_flips_3_2: usize,
+    /// Edges with a ring of four to seven tets removed.
+    pub edge_removals: usize,
+    /// Tets those removals added (a ring of `n` becomes `2 (n - 2)`).
+    pub tets_added_by_removal: usize,
     /// Nodes whose position changed in the colored relocation passes.
     pub relocations_accepted: usize,
     /// Color classes of the node-adjacency coloring in the last executed
@@ -338,6 +343,7 @@ impl Hxt3D {
                 let before_round = (
                     stats.face_swaps_2_3,
                     stats.edge_flips_3_2,
+                    stats.edge_removals,
                     stats.relocations_accepted,
                     stats.collapses,
                 );
@@ -355,6 +361,9 @@ impl Hxt3D {
                 if config.edge_swap {
                     stats.face_swaps_2_3 += edge_swap_pass(&mut tm, metric);
                     stats.edge_flips_3_2 += edge_removal_pass_3_2(&mut tm, metric);
+                    let out = edge_removal_pass(&mut tm, metric);
+                    stats.edge_removals += out.removals;
+                    stats.tets_added_by_removal += out.tets_added;
                 }
                 if config.laplacian_smooth {
                     // Relocate to per-round stability (the 2-D module's
@@ -388,6 +397,7 @@ impl Hxt3D {
                 let after_round = (
                     stats.face_swaps_2_3,
                     stats.edge_flips_3_2,
+                    stats.edge_removals,
                     stats.relocations_accepted,
                     stats.collapses,
                 );
@@ -928,8 +938,8 @@ mod tests {
     ///
     /// Measured contract (bit-deterministic pipeline, values stable):
     ///
-    /// * **box** (input min 5.625, p95 8.855): serial(min 20.459, p95
-    ///   4.433, sliver 0) vs parallel(min 22.252, p95 4.098, sliver 0). The
+    /// * **box** (input min 5.625, p95 8.855): serial(min 21.423, p95
+    ///   3.150, sliver 0) vs parallel(min 25.129, p95 3.075, sliver 0). The
     ///   color-class ordering of the batch commits differs from the serial
     ///   sweep's index ordering, so the descent reaches a different local
     ///   optimum, here a better one on both axes. Pinned as
@@ -937,8 +947,8 @@ mod tests {
     ///   input min from 5.6 deg by more than 3x.
     /// * **stretched** (input min 0.176, p95 1204.910): min and p95 equal to
     ///   serial (min 0.176, p95 1204.910).
-    /// * **slender**: min and p95 equal to serial (0.069 deg / 56675.829),
-    ///   the sliver count included.
+    /// * **slender**: min and p95 equal to serial (0.069 deg / 56547.622),
+    ///   with fewer slivers.
     #[test]
     fn parallel_pipeline_matches_serial_optimizer_on_box() {
         let (q_in, q_ser, q_par, stats) = serial_vs_parallel(1.0, 1.0, 1.0, 0.4);
@@ -960,7 +970,7 @@ mod tests {
         assert!(q_par.min_dihedral_deg >= q_in.min_dihedral_deg);
         assert!(q_par.p95_radius_edge <= q_in.p95_radius_edge);
         // Radius-edge (charter gate axis): within the ordering cost of
-        // serial (measured 4.098 against 4.433).
+        // serial (measured 3.075 against 3.150).
         assert!(
             q_par.p95_radius_edge <= 1.1 * q_ser.p95_radius_edge,
             "box: parallel p95 {:.3} > 1.1 * serial {:.3}",
@@ -968,12 +978,12 @@ mod tests {
             q_ser.p95_radius_edge
         );
         assert!(
-            (q_par.p95_radius_edge - 4.098).abs() < 0.05,
+            (q_par.p95_radius_edge - 3.075).abs() < 0.05,
             "box: pinned parallel p95 drifted to {}",
             q_par.p95_radius_edge
         );
         // Min dihedral: within the measured ordering-cost band of serial
-        // (measured delta +1.793 deg) and pinned near the measured value.
+        // (measured delta +3.706 deg) and pinned near the measured value.
         assert!(
             q_par.min_dihedral_deg >= q_ser.min_dihedral_deg - 1.0,
             "box: parallel min dihedral {:.3} fell >1 deg below serial {:.3}",
@@ -981,7 +991,7 @@ mod tests {
             q_ser.min_dihedral_deg
         );
         assert!(
-            (q_par.min_dihedral_deg - 22.252).abs() < 0.05,
+            (q_par.min_dihedral_deg - 25.129).abs() < 0.05,
             "box: pinned parallel min dihedral drifted to {}",
             q_par.min_dihedral_deg
         );
@@ -1037,11 +1047,11 @@ mod tests {
         assert!(q_par.min_dihedral_deg >= q_ser.min_dihedral_deg - 1e-9);
         assert!(q_par.p95_radius_edge <= q_ser.p95_radius_edge);
         assert!(
-            (q_par.p95_radius_edge - 56675.829).abs() < 1.0,
+            (q_par.p95_radius_edge - 56547.622).abs() < 1.0,
             "slender: pinned parallel p95 drifted to {}",
             q_par.p95_radius_edge
         );
-        // As many slivers as serial (48 of 91 tets each).
+        // Fewer slivers than serial (45 of 93 tets against 52 of 94).
         let ser_count = (q_ser.sliver_fraction * q_ser.tet_count as f64).round() as usize;
         let par_count = (q_par.sliver_fraction * q_par.tet_count as f64).round() as usize;
         assert!(

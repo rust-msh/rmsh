@@ -18,7 +18,7 @@ fn regular_tet_points() -> [[f64; 3]; 4] {
 }
 
 /// Build a TetMesh from raw nodes + elements; normalize orientations.
-fn build_tm(nodes: &[(u64, [f64; 3])], elems: &[(u64, [u64; 4])]) -> TetMesh {
+pub(super) fn build_tm(nodes: &[(u64, [f64; 3])], elems: &[(u64, [u64; 4])]) -> TetMesh {
     let mut mesh = Mesh::new();
     for (id, p) in nodes {
         mesh.add_node(Node::new(*id, p[0], p[1], p[2]));
@@ -62,7 +62,7 @@ fn star_mesh(inner: [f64; 3]) -> Mesh {
     mesh
 }
 
-fn assert_all_positive(tm: &TetMesh) {
+pub(super) fn assert_all_positive(tm: &TetMesh) {
     for tet in &tm.tets {
         let pts = tet.nodes.map(|n| tm.nodes[n as usize]);
         assert!(
@@ -73,7 +73,7 @@ fn assert_all_positive(tm: &TetMesh) {
     }
 }
 
-fn tm_min_dihedral(tm: &TetMesh) -> f64 {
+pub(super) fn tm_min_dihedral(tm: &TetMesh) -> f64 {
     tm.tets
         .iter()
         .map(|t| {
@@ -478,8 +478,8 @@ fn driver_end_to_end_star_counts_consistent() {
     );
     assert_eq!(
         mesh.element_count() as i64,
-        elems_before as i64 + stats.face_swaps_2_3 as i64
-            - stats.edge_flips_3_2 as i64
+        elems_before as i64 + stats.face_swaps_2_3 as i64 - stats.edge_flips_3_2 as i64
+            + stats.tets_added_by_removal as i64
             - stats.tets_removed_by_collapse as i64
     );
     assert!(stats.relocations_accepted >= 1, "bad interior node moved");
@@ -671,7 +671,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "charter gate: min dihedral {:.3} < 5",
         after.min_dihedral_deg
     );
-    // p95 radius-edge improves sharply (measured 8.855 -> 4.433). The
+    // p95 radius-edge improves sharply (measured 8.855 -> 3.150). The
     // 2.0 charter gate resolves to the PER-FAMILY BASELINE decision
     // (P3-tail spindle card, 2026-10-13): the residual is the corner-
     // diagonal spindle family — the probe showed 18 of 74 tets above
@@ -686,7 +686,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "box: p95 radius-edge must not degrade"
     );
     assert!(
-        (after.p95_radius_edge - 4.433).abs() < 0.05,
+        (after.p95_radius_edge - 3.150).abs() < 0.05,
         "box family baseline drifted to {}",
         after.p95_radius_edge
     );

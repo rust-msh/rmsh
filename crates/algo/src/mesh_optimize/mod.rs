@@ -56,6 +56,9 @@
 //!   pair of tets over the opposite triangle, under the same acceptance
 //!   gates. This completes the bistellar flip family — the 2-3 pass alone
 //!   cannot remove edges.
+//! * **General edge removal** ([`edge_removal_pass`]): an interior edge with
+//!   a ring of four to seven tets is replaced by the best triangulation of
+//!   its link polygon, when that is strictly better.
 //! * **Node relocation** ([`relocate_pass`]): every free (non-fixed) node is
 //!   pulled toward the **volume-weighted centroid** of its star neighbours
 //!   (weight of neighbour `n` = total volume of the star tets containing edge
@@ -99,7 +102,7 @@
 //! # The corner-diagonal spindle family (per-family quality baseline)
 //!
 //! The charter `p95 radius-edge <= 2.0` gate is NOT met on the unit-box
-//! fixture (measured 4.433 after optimization) — by DECISION,
+//! fixture (measured 3.150 after optimization) — by DECISION,
 //! not by omission (the P3-tail spindle card, 2026-10-13). The probe of
 //! the optimized box shows the residual concentrated in the corner-
 //! diagonal spindle family: 18 of 74 tets score radius-edge > 3.0, every
@@ -116,8 +119,8 @@
 //! Resolution: per-family baseline, the form the charter itself sanctions
 //! (the charter quality gate reads "p95 radius-edge <= 2.0 ... pinned into
 //! the corpus per scenario family"). The box family's baseline is the
-//! measured 4.433 (pinned ±0.05 in the fixture test) with the charter's
-//! OTHER gates holding (min dihedral 20.5 >= 5, slivers 0). The upgrade
+//! measured 3.150 (pinned ±0.05 in the fixture test) with the charter's
+//! OTHER gates holding (min dihedral 21.4 >= 5, slivers 0). The upgrade
 //! path if a consumer needs sub-6 p95 on boxes is composite multi-flip
 //! machinery — 4-4 and 5-6 flips retetrahedralizing a boundary-edge pocket
 //! in several bistellar steps, or annealing acceptance over flip
@@ -155,6 +158,10 @@
 //! C. Geuzaine, J.-F. Remacle, "Gmsh", *Int. J. Numer. Methods Eng.* 79,
 //! 2009 (the measures + acceptance-gated passes scheme follows the Gmsh
 //! optimizer architecture; reimplemented, not translated).
+
+mod edge_removal;
+
+pub(crate) use edge_removal::edge_removal_pass;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -680,7 +687,7 @@ impl Default for OptimizeConfig {
 /// pin the identity
 /// `nodes_after == nodes_before - nodes_removed` and
 /// `elements_after == elements_before + face_swaps_2_3 - edge_flips_3_2
-///  - tets_removed_by_collapse`.
+///  + tets_added_by_removal - tets_removed_by_collapse`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OptimizeStats {
     /// Rounds actually executed (before early stop).
@@ -695,6 +702,10 @@ pub struct OptimizeStats {
     pub face_swaps_2_3: usize,
     /// 3-2 edge flips accepted (net -1 tet each).
     pub edge_flips_3_2: usize,
+    /// Edges with a ring of four to seven tets removed.
+    pub edge_removals: usize,
+    /// Tets those removals added (a ring of `n` becomes `2 (n - 2)`).
+    pub tets_added_by_removal: usize,
     /// Nodes whose position changed in relocation passes.
     pub relocations_accepted: usize,
 }
@@ -806,6 +817,7 @@ impl MeshQualityOptimizer {
             let before_round = (
                 stats.face_swaps_2_3,
                 stats.edge_flips_3_2,
+                stats.edge_removals,
                 stats.relocations_accepted,
                 stats.collapses,
             );
@@ -823,6 +835,9 @@ impl MeshQualityOptimizer {
             if self.config.edge_swap {
                 stats.face_swaps_2_3 += edge_swap_pass(&mut tm, metric);
                 stats.edge_flips_3_2 += edge_removal_pass_3_2(&mut tm, metric);
+                let out = edge_removal_pass(&mut tm, metric);
+                stats.edge_removals += out.removals;
+                stats.tets_added_by_removal += out.tets_added;
             }
             if self.config.laplacian_smooth {
                 // Relocate to per-round stability (the 2-D module's
@@ -849,6 +864,7 @@ impl MeshQualityOptimizer {
             let after_round = (
                 stats.face_swaps_2_3,
                 stats.edge_flips_3_2,
+                stats.edge_removals,
                 stats.relocations_accepted,
                 stats.collapses,
             );
@@ -1596,6 +1612,11 @@ fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
     (a + b) * 0.5
 }
 
+/// A node whose tetrahedra all have dihedral angles of at least this many
+/// degrees is not relocated: the search takes most of the optimizer's time, and
+/// on such stars it has next to nothing to gain.
+const GOOD_ANGLE_DEG: f64 = 30.0;
+
 /// Relocation candidate for one free node: the per-node body of
 /// [`relocate_pass`] (Gmsh `optimizeMeshGRegion`-style per-axis
 /// golden-section line search over the node's star). Pure read on `tm` and
@@ -1617,6 +1638,9 @@ pub(crate) fn relocate_candidate_for_node(
     };
     let star_nodes: Vec<[u32; 4]> = tets.iter().map(|&ti| tm.tets[ti as usize].nodes).collect();
     let base_q = affected_quality(tm, &star_nodes, metric)?;
+    if metric == QualityMetric::MinAngle && base_q.0 >= GOOD_ANGLE_DEG {
+        return None;
+    }
 
     // Local search bracket: half the mean star edge length (the star's
     // own scale, so the search cannot jump across neighbouring nodes).
