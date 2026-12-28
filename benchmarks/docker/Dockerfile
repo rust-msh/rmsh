@@ -32,7 +32,6 @@ RUN curl -fsSLo /tmp/tetgen.tar.gz \
     && tar -xzf /tmp/tetgen.tar.gz -C /tmp \
     && make -C "/tmp/TetGen-${TETGEN_VERSION}" -f makefile \
     && install -m755 "/tmp/TetGen-${TETGEN_VERSION}/tetgen" /usr/local/bin/tetgen \
-    && tetgen -h 2>&1 | head -2 \
     && rm -rf "/tmp/TetGen-${TETGEN_VERSION}" /tmp/tetgen.tar.gz
 
 # MMG 5.8.0: only the mmg3d executable is needed by the adapter.
@@ -43,7 +42,8 @@ RUN curl -fsSLo /tmp/mmg.tar.gz \
     && cmake -S "/tmp/mmg-${MMG_VERSION}" -B /tmp/mmg-build \
         -DCMAKE_BUILD_TYPE=Release -DBUILD=MMG3D -DBUILD_TESTING=OFF \
     && cmake --build /tmp/mmg-build -j "$(nproc)" \
-    && install -m755 "$(find /tmp/mmg-build -type f -name mmg3d | head -n 1)" \
+    && install -m755 \
+        "$(find /tmp/mmg-build -type f -perm -u+x -name 'mmg3d*' | head -n 1)" \
         /usr/local/bin/mmg3d \
     && rm -rf "/tmp/mmg-${MMG_VERSION}" /tmp/mmg-build /tmp/mmg.tar.gz
 
