@@ -178,6 +178,7 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
     // In-place index reuse keeps most back links valid; the back-link fix
     // handles the slots that moved.
     fn patch_neighbours(
+        triangles: &[[usize; 3]],
         nbr: &mut Vec<[i32; 3]>,
         adjv: &mut [Vec<usize>],
         dead: &[(usize, [usize; 3], [i32; 3])],
@@ -207,12 +208,6 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
                 external.insert(edge_key(dtri[k], dtri[(k + 1) % 3]), (*di, k));
             }
         }
-        for (_ni, ntri) in new {
-            for k in 0..3 {
-                let key = edge_key(ntri[k], ntri[(k + 1) % 3]);
-                external.remove(&key);
-            }
-        }
         // interior pairing among the new triangles
         for (ni, ntri) in new {
             for k in 0..3 {
@@ -240,7 +235,10 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
                     nbr[*ni][k] = old_nb;
                     if old_nb >= 0 {
                         let on = old_nb as usize;
-                        if let Some(kk) = (0..3).find(|&kk| nbr[on][kk] == di as i32) {
+                        // by the edge, not by the old index: `on` can border two of
+                        // the replaced triangles, whose indices are reused
+                        let (u, v) = (ntri[k], ntri[(k + 1) % 3]);
+                        if let Some(kk) = edge_slot_of(&triangles[on], u, v) {
                             nbr[on][kk] = *ni as i32;
                         }
                     }
@@ -365,6 +363,7 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
                 new_tris.push((triangles.len() - 1, t3));
                 let dn0 = nbr[ti];
                 patch_neighbours(
+                    &triangles,
                     &mut nbr,
                     &mut adjv,
                     &[(ti, tri, dn0), (oj, ntri, dead_nbr)],
@@ -372,7 +371,13 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
                 );
             } else {
                 let dn0 = nbr[ti];
-                patch_neighbours(&mut nbr, &mut adjv, &[(ti, tri, dn0)], &new_tris);
+                patch_neighbours(
+                    &triangles,
+                    &mut nbr,
+                    &mut adjv,
+                    &[(ti, tri, dn0)],
+                    &new_tris,
+                );
             }
         } else {
             // strictly inside: replace the host with the fan of 3
@@ -386,7 +391,13 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
             new_tris.push((triangles.len() - 1, t1));
             triangles.push(t2);
             new_tris.push((triangles.len() - 1, t2));
-            patch_neighbours(&mut nbr, &mut adjv, &[(ti, tri, dead_nbr)], &new_tris);
+            patch_neighbours(
+                &triangles,
+                &mut nbr,
+                &mut adjv,
+                &[(ti, tri, dead_nbr)],
+                &new_tris,
+            );
         }
         // legalize: every edge of every new triangle is checked against its
         // opposite triangle; the stack grows with each flip's new edges and
@@ -403,24 +414,15 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
             if guard > 64 * triangles.len() + 4096 {
                 break;
             }
-            // the carriers of (a, b) live in endpoint a's star: the same
-            // census the old full scan took, at star size instead of O(T)
-            let mut found: Vec<(usize, [usize; 3])> = adjv[a]
+            // the carriers of (a, b) live in endpoint a's star. Fewer than
+            // two is the ordinary case of an edge that an earlier flip
+            // removed (or a hull edge): nothing to do.
+            let found: Vec<(usize, [usize; 3])> = adjv[a]
                 .iter()
                 .copied()
                 .filter(|t| tri_has_edge(triangles[*t], a, b))
                 .map(|ti| (ti, triangles[ti]))
                 .collect();
-            if found.len() != 2 {
-                // stale star (should not happen with maintained adjacency):
-                // the old exhaustive census, unchanged
-                found = triangles
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| tri_has_edge(**t, a, b))
-                    .map(|(ti, t)| (ti, *t))
-                    .collect();
-            }
             let mut it = found.into_iter();
             let (Some((ti0, tri0)), Some((ti1, tri1))) = (it.next(), it.next()) else {
                 continue;
@@ -493,6 +495,7 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
             triangles[ti0] = n0;
             triangles[ti1] = n1;
             patch_neighbours(
+                &triangles,
                 &mut nbr,
                 &mut adjv,
                 &[(ti0, tri0, d0), (ti1, tri1, d1)],
@@ -505,6 +508,14 @@ pub fn triangulate_points(pts: &[[f64; 2]]) -> Vec<[usize; 3]> {
             }
         }
     }
+
+    debug_assert!(
+        (0..triangles.len()).all(|t| (0..3).all(|k| {
+            let (o, u, v) = (nbr[t][k], triangles[t][k], triangles[t][(k + 1) % 3]);
+            o < 0 || tri_has_edge(triangles[o as usize], u, v)
+        })),
+        "a neighbour link does not lead across its edge"
+    );
 
     // Drop any triangle that uses super-triangle vertices
     triangles.retain(|t| t[0] < st_start && t[1] < st_start && t[2] < st_start);

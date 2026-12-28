@@ -48,6 +48,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `surface_remesh` works on solids with curved faces. Cylinders, cones, tori
+  and boolean results used to fall back to the display tessellation, because
+  faces were meshed in raw `(u, v)` and re-split their shared boundary. Cones
+  are now unrolled, sphere patches projected stereographically, other faces
+  scaled to length, and the boundary is kept
+  (`FrontalDelaunay2D::with_fixed_boundary`).
+- The 2-D point triangulation repairs its neighbour links after every change;
+  about half were wrong, which made large faces up to ten times slower.
 - Both volume optimizers remove interior edges with rings of four to seven
   tetrahedra (Klincsek's dynamic program), not only by the 3-2 flip, and
   leave nodes alone whose tetrahedra all have angles of 30 degrees or more.

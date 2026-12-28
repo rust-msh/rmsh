@@ -73,6 +73,8 @@ pub struct FrontalDelaunay2D<'a> {
     /// The optional size field (P3a). `None` (the default) keeps the legacy
     /// uniform `MeshParams` path.
     size_field: Option<&'a dyn SizeField>,
+    /// Keep the input boundary edges as they are, whatever their length.
+    fixed_boundary: bool,
 }
 
 impl<'a> FrontalDelaunay2D<'a> {
@@ -94,6 +96,14 @@ impl<'a> FrontalDelaunay2D<'a> {
     /// Without a field (the default) the uniform path runs unchanged.
     pub fn with_size_field(mut self, field: &'a dyn SizeField) -> Self {
         self.size_field = Some(field);
+        self
+    }
+
+    /// Use the input boundary points as the final boundary discretization:
+    /// no input edge is subdivided, however long it is. Needed when the
+    /// boundary is shared with a neighbouring mesh.
+    pub fn with_fixed_boundary(mut self) -> Self {
+        self.fixed_boundary = true;
         self
     }
 }
@@ -135,7 +145,7 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
             }
         };
 
-        let (mut nodes, rings) = prepare_boundaries(domain, &target_size)?;
+        let (mut nodes, rings) = prepare_boundaries(domain, &target_size, self.fixed_boundary)?;
         if nodes.len() < 3 {
             return Err(MeshAlgoError::InvalidInput(
                 "domain must provide at least 3 boundary points".to_string(),
@@ -402,11 +412,13 @@ impl<'a> Mesher2D for FrontalDelaunay2D<'a> {
 /// node order is exactly the legacy order) and subdivide boundary edges
 /// longer than the local target size into `round(len / h)` segments (Gmsh's
 /// 1D mesh discretizes every curve at the field size; a ratio below 1.5
-/// rounds to no subdivision, and short edges are never subdivided). Returns
-/// the node list and one closed node-index ring per boundary.
+/// rounds to no subdivision, and short edges are never subdivided). With
+/// `fixed` no edge is subdivided. Returns the node list and one closed
+/// node-index ring per boundary.
 fn prepare_boundaries(
     domain: &Domain2D,
     target_size: &dyn Fn([f64; 2]) -> Result<f64, MeshAlgoError>,
+    fixed: bool,
 ) -> Result<(Vec<[f64; 2]>, Vec<Vec<usize>>), MeshAlgoError> {
     let mut nodes: Vec<[f64; 2]> = Vec::new();
     let mut rings = Vec::with_capacity(domain.boundaries.len());
@@ -418,6 +430,9 @@ fn prepare_boundaries(
             let b = boundary[(i + 1) % n];
             nodes.push(a);
             ring.push(nodes.len() - 1);
+            if fixed {
+                continue;
+            }
             let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
             let h = target_size(mid)?;
             let len = distance(a, b);
@@ -1299,6 +1314,25 @@ mod tests {
             }
         }
         count
+    }
+
+    #[test]
+    fn a_fixed_boundary_is_not_subdivided() {
+        let ring = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let domain = Domain2D {
+            boundaries: vec![ring.clone()],
+        };
+        let params = MeshParams::with_size(1.0);
+        let on_ring = |mesher: FrontalDelaunay2D| {
+            let mesh = mesher.mesh_2d(&domain, &params).unwrap();
+            let side = |x: f64| x == 0.0 || x == 4.0;
+            mesh.nodes
+                .values()
+                .filter(|n| side(n.position.x) || side(n.position.y))
+                .count()
+        };
+        assert!(on_ring(FrontalDelaunay2D::new()) > 4);
+        assert_eq!(on_ring(FrontalDelaunay2D::new().with_fixed_boundary()), 4);
     }
 
     #[test]

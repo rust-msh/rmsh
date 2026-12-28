@@ -8,8 +8,9 @@
 //!    faces meet on identical boundary nodes;
 //! 2. build each face's boundary loops in `(u, v)` from those shared samples,
 //!    collapsing degenerate edges (poles) to a single vertex;
-//! 3. mesh the face's `Domain2D` with [`FrontalDelaunay2D`] under a
-//!    parameter-space curvature-adaptive size field;
+//! 3. mesh the face's `Domain2D` with [`FrontalDelaunay2D`] in a plane
+//!    where lengths are (nearly) those on the surface (`PlaneMap`), under a
+//!    curvature-adaptive size field, leaving the shared boundary as it is;
 //! 4. map the 2-D nodes back through `Surface::eval`, reusing the shared
 //!    boundary nodes, and stitch the faces into one closed shell.
 //!
@@ -17,7 +18,7 @@
 //! loop; if the result is not a closed shell, the whole surface falls back to
 //! the kernel display tessellation. [`RemeshReport`] records what happened.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::DVec3;
 use rmsh_algo::{
@@ -25,7 +26,7 @@ use rmsh_algo::{
 };
 use rmsh_model::{Element, ElementType, Mesh, Node};
 use springrep::geom::Surface;
-use springrep::math::Vec2;
+use springrep::math::{Vec2, Vec3};
 use springrep::topo::FaceId;
 
 use crate::geometry_source::principal_curvatures_of;
@@ -121,12 +122,214 @@ struct FaceSizeField {
     factor: f64,
     h_min: f64,
     h_max: f64,
+    map: PlaneMap,
+}
+
+/// The plane a face is meshed in, and the way there from its `(u, v)`.
+/// Parameters are not lengths (an angle on a cylinder is `1 / radius` too
+/// large), so meshing in raw `(u, v)` gives wrong sizes and shapes.
+#[derive(Clone, Copy, Debug)]
+enum PlaneMap {
+    /// Each parameter times its mean speed over the face boundary. Unrolls a
+    /// cylinder exactly; elsewhere the size is corrected locally.
+    Scale([f64; 2]),
+    /// A cone unrolled into a circular sector around its apex: exact, and the
+    /// apex is an ordinary corner of the domain.
+    Cone {
+        radius: f64,
+        sin: f64,
+        /// Which nappe the face is on: the sign of its radius.
+        side: f64,
+        u_mid: f64,
+    },
+    /// Stereographic projection of a sphere from the point opposite `axes[2]`:
+    /// keeps angles, and has no poles.
+    Sphere {
+        center: Vec3,
+        radius: f64,
+        axes: [Vec3; 3],
+    },
+}
+
+impl PlaneMap {
+    /// The map for a face of `surface` with the given boundary loops (the
+    /// first one is the outer loop, counter-clockwise in `(u, v)`).
+    fn of(surface: &Surface, loops: &[(Vec<Vec2>, Vec<u64>)]) -> Self {
+        match surface {
+            Surface::Cone(_) => Self::cone(surface, loops),
+            Surface::Sphere(_) => Self::sphere(surface, loops),
+            _ => None,
+        }
+        .unwrap_or_else(|| Self::scale(surface, loops))
+    }
+
+    fn scale(surface: &Surface, loops: &[(Vec<Vec2>, Vec<u64>)]) -> Self {
+        let (mut sum, mut n) = ([0.0f64; 2], 0usize);
+        for uv in loops.iter().flat_map(|(uv, _)| uv) {
+            let (_, su, sv) = surface.d1(uv.x, uv.y);
+            sum[0] += su.norm();
+            sum[1] += sv.norm();
+            n += 1;
+        }
+        PlaneMap::Scale(sum.map(|s| {
+            let mean = s / n as f64;
+            if mean.is_finite() && mean > 1.0e-12 {
+                mean
+            } else {
+                1.0
+            }
+        }))
+    }
+
+    fn cone(surface: &Surface, loops: &[(Vec<Vec2>, Vec<u64>)]) -> Option<Self> {
+        let Surface::Cone(cone) = surface else {
+            return None;
+        };
+        let sin = cone.half_angle.sin();
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut rho_sum = 0.0;
+        for uv in loops.iter().flat_map(|(uv, _)| uv) {
+            lo = lo.min(uv.x);
+            hi = hi.max(uv.x);
+            rho_sum += cone.radius + uv.y * sin;
+        }
+        // almost a cylinder: the sector would be far from its center; almost
+        // a plane: its two straight sides would touch
+        let angle = (hi - lo) * sin.abs();
+        (sin.abs() > 1.0e-3 && angle < std::f64::consts::TAU * 0.99).then_some(PlaneMap::Cone {
+            radius: cone.radius,
+            sin,
+            side: rho_sum.signum(),
+            u_mid: 0.5 * (lo + hi),
+        })
+    }
+
+    fn sphere(surface: &Surface, loops: &[(Vec<Vec2>, Vec<u64>)]) -> Option<Self> {
+        let Surface::Sphere(sphere) = surface else {
+            return None;
+        };
+        // a seam passes the same nodes twice: its two sides would coincide
+        let mut seen = HashSet::new();
+        if !loops
+            .iter()
+            .flat_map(|(_, ids)| ids)
+            .all(|&id| seen.insert(id))
+        {
+            return None;
+        }
+        let center = sphere.frame.origin;
+        let outer: Vec<Vec3> = loops[0]
+            .0
+            .iter()
+            .map(|uv| (surface.eval(uv.x, uv.y) - center) / sphere.radius)
+            .collect();
+        let mean = outer.iter().fold(Vec3::ZERO, |s, &d| s + d);
+        let middle = mean.unit()?;
+        [middle, -middle].into_iter().find_map(|z| {
+            let helper = if z.x.abs() < 0.8 { Vec3::X } else { Vec3::Y };
+            let x = helper.cross(z).unit()?;
+            let map = PlaneMap::Sphere {
+                center,
+                radius: sphere.radius,
+                axes: [x, z.cross(x), z],
+            };
+            // the face is the side that the outer loop runs around
+            // counter-clockwise, and must stay clear of the projection center
+            let ring: Vec<Vec2> = loops[0]
+                .0
+                .iter()
+                .map(|&uv| map.to_plane(surface, uv))
+                .map(|p| Vec2::new(p[0], p[1]))
+                .collect();
+            (outer.iter().all(|d| d.dot(z) > -0.5) && signed_area(&ring) > 0.0).then_some(map)
+        })
+    }
+
+    fn to_plane(self, surface: &Surface, uv: Vec2) -> [f64; 2] {
+        match self {
+            PlaneMap::Scale(s) => [uv.x * s[0], uv.y * s[1]],
+            PlaneMap::Cone {
+                radius,
+                sin,
+                side,
+                u_mid,
+            } => {
+                let r = side * (radius + uv.y * sin) / sin.abs();
+                let (s, c) = ((uv.x - u_mid) * sin.abs()).sin_cos();
+                [r * c, r * s]
+            }
+            PlaneMap::Sphere {
+                center,
+                radius,
+                axes,
+            } => {
+                let d = (surface.eval(uv.x, uv.y) - center) / radius;
+                let k = 2.0 * radius / (1.0 + d.dot(axes[2]));
+                [k * d.dot(axes[0]), k * d.dot(axes[1])]
+            }
+        }
+    }
+
+    fn to_uv(self, surface: &Surface, p: [f64; 2]) -> Vec2 {
+        match self {
+            PlaneMap::Scale(s) => Vec2::new(p[0] / s[0], p[1] / s[1]),
+            PlaneMap::Cone {
+                radius,
+                sin,
+                side,
+                u_mid,
+            } => {
+                let r = p[0].hypot(p[1]);
+                Vec2::new(
+                    u_mid + p[1].atan2(p[0]) / sin.abs(),
+                    (side * r * sin.abs() - radius) / sin,
+                )
+            }
+            PlaneMap::Sphere {
+                center,
+                radius,
+                axes,
+            } => {
+                let (a, b) = (p[0] / (2.0 * radius), p[1] / (2.0 * radius));
+                let q = a * a + b * b;
+                let d =
+                    (axes[0] * (2.0 * a) + axes[1] * (2.0 * b) + axes[2] * (1.0 - q)) / (1.0 + q);
+                surface.project(center + d * radius)
+            }
+        }
+    }
+
+    /// Length in the plane per length on the surface at `p`.
+    fn stretch(self, surface: &Surface, p: [f64; 2]) -> f64 {
+        match self {
+            PlaneMap::Scale(s) => {
+                let uv = self.to_uv(surface, p);
+                let (_, su, sv) = surface.d1(uv.x, uv.y);
+                // averaged over directions
+                (s[0] * s[1] / (su.norm() * sv.norm()).max(1.0e-300))
+                    .sqrt()
+                    .clamp(0.25, 4.0)
+            }
+            PlaneMap::Cone { .. } => 1.0,
+            PlaneMap::Sphere { radius, .. } => {
+                1.0 + (p[0] * p[0] + p[1] * p[1]) / (4.0 * radius * radius)
+            }
+        }
+    }
 }
 
 impl SizeField for FaceSizeField {
     fn size_at(&self, p: DVec3) -> f64 {
-        // The 2-D mesher passes (u, v, 0); the surface is evaluated there.
-        let k = principal_curvatures_of(&self.surface, Vec2::new(p.x, p.y))
+        let p = [p.x, p.y];
+        let uv = self.map.to_uv(&self.surface, p);
+        self.length_at(uv) * self.map.stretch(&self.surface, p)
+    }
+}
+
+impl FaceSizeField {
+    /// The target edge length on the surface at `uv`.
+    fn length_at(&self, uv: Vec2) -> f64 {
+        let k = principal_curvatures_of(&self.surface, uv)
             .map(|[a, b]| a.abs().max(b.abs()))
             .unwrap_or(0.0);
         let h_curv = if k > 1.0e-12 {
@@ -189,8 +392,11 @@ impl NodeRegistry {
 
 /// A face's boundary in `(u, v)`, plus the shared node of each boundary point.
 struct FaceBoundary {
+    /// The boundary loops in the plane of `map`.
     domain: Domain2D,
+    /// The shared node of each boundary point, by the bits of the point.
     node_of_uv: HashMap<(u64, u64), u64>,
+    map: PlaneMap,
 }
 
 /// Remesh every face of `shape` in its parameter domain and stitch the result
@@ -253,15 +459,18 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
             factor: options.curvature_factor,
             h_min: options.min_size,
             h_max: options.max_size,
+            map: boundary.map,
         };
         let params = MeshParams {
             element_size: options.element_size,
-            min_size: options.min_size,
-            max_size: options.max_size,
+            // the field clamps on the surface; leave room for its stretch
+            min_size: options.min_size * 0.2,
+            max_size: options.max_size * 4.0,
             optimize_passes: 3,
         };
         match FrontalDelaunay2D::new()
             .with_size_field(&field)
+            .with_fixed_boundary()
             .mesh_2d(&boundary.domain, &params)
         {
             Ok(mesh2d) => {
@@ -269,7 +478,7 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
                     &mesh2d,
                     &surface,
                     shape.face(face).reversed,
-                    &boundary.node_of_uv,
+                    &boundary,
                     &mut registry,
                 ));
                 report.remeshed.push(face.index());
@@ -287,7 +496,7 @@ pub fn surface_remesh(shape: &Solid, options: &RemeshOptions) -> Result<(Mesh, R
                                 &mesh2d,
                                 &surface,
                                 shape.face(face).reversed,
-                                &boundary.node_of_uv,
+                                &boundary,
                                 &mut registry,
                             ));
                             recovered = true;
@@ -368,8 +577,9 @@ fn sample_edges(
                 factor: options.curvature_factor,
                 h_min: options.min_size,
                 h_max: options.max_size,
+                map: PlaneMap::Scale([1.0; 2]),
             };
-            h = h.min(field.size_at(DVec3::new(uv.x, uv.y, 0.0)));
+            h = h.min(field.length_at(uv));
         }
         let n = ((length / h) * (1.0 + 1.0e-9)).ceil().max(1.0) as usize;
         let n = n.min(100_000);
@@ -406,7 +616,7 @@ fn face_boundary(
     edges: &HashMap<u32, EdgeSamples>,
 ) -> Option<FaceBoundary> {
     let f = shape.face(face);
-    let mut boundaries: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut loops: Vec<(Vec<Vec2>, Vec<u64>)> = Vec::new();
     let mut node_of_uv: HashMap<(u64, u64), u64> = HashMap::new();
 
     for (li, &lp_id) in f.loops.iter().enumerate() {
@@ -449,15 +659,26 @@ fn face_boundary(
             uv.reverse();
             nodes.reverse();
         }
-        for (p, id) in uv.iter().zip(nodes.iter()) {
-            node_of_uv.insert((p.x.to_bits(), p.y.to_bits()), *id);
+        loops.push((uv, nodes));
+    }
+
+    let map = PlaneMap::of(&f.surface, &loops);
+    let mut boundaries: Vec<Vec<[f64; 2]>> = Vec::new();
+    for (uv, nodes) in loops {
+        let ring: Vec<[f64; 2]> = uv
+            .into_iter()
+            .map(|p| map.to_plane(&f.surface, p))
+            .collect();
+        for (p, id) in ring.iter().zip(nodes) {
+            node_of_uv.insert((p[0].to_bits(), p[1].to_bits()), id);
         }
-        boundaries.push(uv.into_iter().map(|p| [p.x, p.y]).collect());
+        boundaries.push(ring);
     }
 
     Some(FaceBoundary {
         domain: Domain2D { boundaries },
         node_of_uv,
+        map,
     })
 }
 
@@ -507,22 +728,21 @@ fn map_face(
     mesh2d: &Mesh,
     surface: &Surface,
     reversed: bool,
-    boundary: &HashMap<(u64, u64), u64>,
+    boundary: &FaceBoundary,
     registry: &mut NodeRegistry,
 ) -> Vec<[u64; 3]> {
     let mut node_ids: Vec<u64> = mesh2d.nodes.keys().copied().collect();
     node_ids.sort_unstable();
     let mut map: HashMap<u64, u64> = HashMap::with_capacity(node_ids.len());
-    let mut uv_of: HashMap<u64, [f64; 2]> = HashMap::with_capacity(node_ids.len());
     for id in node_ids {
         let node = &mesh2d.nodes[&id];
-        let uv = [node.position.x, node.position.y];
-        uv_of.insert(id, uv);
-        let key = (uv[0].to_bits(), uv[1].to_bits());
-        let gid = if let Some(&g) = boundary.get(&key) {
+        let p = [node.position.x, node.position.y];
+        let key = (p[0].to_bits(), p[1].to_bits());
+        let gid = if let Some(&g) = boundary.node_of_uv.get(&key) {
             g
         } else {
-            let p = surface.eval(uv[0], uv[1]);
+            let uv = boundary.map.to_uv(surface, p);
+            let p = surface.eval(uv.x, uv.y);
             registry.add([p.x, p.y, p.z])
         };
         map.insert(id, gid);
@@ -544,17 +764,10 @@ fn map_face(
         let p1 = registry.position(b);
         let p2 = registry.position(c);
         let normal = cross(sub(p1, p0), sub(p2, p0));
-        let uv = [
-            (uv_of[&element.node_ids[0]][0]
-                + uv_of[&element.node_ids[1]][0]
-                + uv_of[&element.node_ids[2]][0])
-                / 3.0,
-            (uv_of[&element.node_ids[0]][1]
-                + uv_of[&element.node_ids[1]][1]
-                + uv_of[&element.node_ids[2]][1])
-                / 3.0,
-        ];
-        let natural = surface.normal(uv[0], uv[1]);
+        let corners = element.node_ids.iter().map(|id| mesh2d.nodes[id].position);
+        let sum = corners.fold([0.0; 2], |s, p| [s[0] + p.x, s[1] + p.y]);
+        let uv = boundary.map.to_uv(surface, [sum[0] / 3.0, sum[1] / 3.0]);
+        let natural = surface.normal(uv.x, uv.y);
         let outward = if reversed {
             [-natural.x, -natural.y, -natural.z]
         } else {
@@ -602,7 +815,7 @@ fn is_closed(triangles: &[[u64; 3]]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use springrep::math::{Frame, Vec3};
+    use springrep::math::Frame;
 
     #[test]
     fn signed_area_is_positive_for_ccw() {
@@ -627,6 +840,7 @@ mod tests {
             factor: 0.4,
             h_min: 0.04,
             h_max: 0.8,
+            map: PlaneMap::Scale([1.0; 2]),
         };
         assert!((field.size_at(DVec3::new(0.1, 0.2, 0.0)) - 0.4).abs() < 1.0e-12);
     }
@@ -643,8 +857,78 @@ mod tests {
             factor: 0.4,
             h_min: 0.04,
             h_max: 0.8,
+            map: PlaneMap::Scale([1.0; 2]),
         };
         // k = 1 on a unit sphere, so h = min(0.4, 0.4/1) = 0.4.
         assert!((field.size_at(DVec3::new(0.0, 0.0, 0.0)) - 0.4).abs() < 1.0e-12);
+    }
+
+    /// Curved faces keep the shared edge samples, so the shell closes and has
+    /// the requested size instead of falling back to the tessellation.
+    #[test]
+    fn curved_solids_are_remeshed_not_tessellated() {
+        use crate::{boolean, primitives};
+        let o = [0.0; 3];
+        let block = primitives::box_solid(o, [1.0; 3]).unwrap();
+        let ball = primitives::sphere([1.0; 3], 0.5).unwrap();
+        let rod = primitives::cylinder([0.5, 0.5, -0.5], [0.0, 0.0, 2.0], 0.25).unwrap();
+        let up = [0.0, 0.0, 1.0];
+        let h = 0.3;
+        for (name, solid) in [
+            ("cylinder", primitives::cylinder(o, up, 0.5).unwrap()),
+            ("cone", primitives::cone(o, up, 0.5, 0.0).unwrap()),
+            ("frustum", primitives::cone(o, up, 0.5, 0.25).unwrap()),
+            ("torus", primitives::torus(o, up, 1.0, 0.3).unwrap()),
+            ("drilled block", boolean::difference(&block, &rod).unwrap()),
+            ("block with rod", boolean::union(&block, &rod).unwrap()),
+            (
+                "block less ball",
+                boolean::difference(&block, &ball).unwrap(),
+            ),
+            ("block and ball", boolean::union(&block, &ball).unwrap()),
+        ] {
+            let (mesh, report) = surface_remesh(&solid, &RemeshOptions::with_size(h)).unwrap();
+            assert!(!report.whole_surface_fallback, "{name} fell back");
+            assert!(report.fallback.is_empty(), "{name}: {:?}", report.fallback);
+            for e in &mesh.elements {
+                for k in 0..3 {
+                    let [p, q] = [k, (k + 1) % 3].map(|k| mesh.nodes[&e.node_ids[k]].position);
+                    assert!(
+                        (p - q).norm() < 2.0 * h,
+                        "{name}: edge of {}",
+                        (p - q).norm()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plane_maps_invert_and_measure_lengths() {
+        let frame = Frame::new(Vec3::ZERO, Vec3::Z, Vec3::X).unwrap();
+        let cone = Surface::Cone(springrep::geom::Cone {
+            frame,
+            radius: 0.5,
+            half_angle: -0.4,
+        });
+        let sphere = Surface::Sphere(springrep::geom::Sphere { frame, radius: 2.0 });
+        let ring = [[0.2, 0.1], [0.9, 0.1], [0.9, 0.7], [0.2, 0.7]].map(|[u, v]| Vec2::new(u, v));
+        for surface in [cone, sphere] {
+            let map = PlaneMap::of(&surface, &[(ring.to_vec(), vec![1, 2, 3, 4])]);
+            assert!(!matches!(map, PlaneMap::Scale(_)));
+            let uv = Vec2::new(0.5, 0.3);
+            let p = map.to_plane(&surface, uv);
+            let at = surface.eval(uv.x, uv.y);
+            let back = map.to_uv(&surface, p);
+            assert!(surface.eval(back.x, back.y).dist(at) < 1.0e-12);
+            let step = 1.0e-5;
+            for d in [Vec2::new(step, 0.0), Vec2::new(0.0, step)] {
+                let next = Vec2::new(uv.x + d.x, uv.y + d.y);
+                let q = map.to_plane(&surface, next);
+                let ratio =
+                    (q[0] - p[0]).hypot(q[1] - p[1]) / surface.eval(next.x, next.y).dist(at);
+                assert!((ratio - map.stretch(&surface, p)).abs() < 1.0e-4);
+            }
+        }
     }
 }
