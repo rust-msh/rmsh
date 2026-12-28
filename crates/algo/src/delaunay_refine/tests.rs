@@ -676,3 +676,46 @@ fn a_facet_queued_twice_is_split_once() {
     assert_eq!(m.cx.verts.len(), vertices + 1);
     assert_boundary_is_constrained(&m, "in the repeated split");
 }
+
+/// The mesh filled at the element size: the domain, without a long edge, and
+/// the same on one thread and on several.
+#[test]
+fn filling_reaches_the_size_on_any_number_of_threads() {
+    for (surface, h) in [(gridded_cube_surface(8), 0.125), (icosphere(3), 0.15)] {
+        let fill = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("a pool")
+                .install(|| Mesher::fill(&surface, h).expect("the domain is filled"))
+        };
+        let mesh = fill(1);
+        assert!((tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9);
+        let point = |id: &u64| {
+            let p = mesh.nodes[id].position;
+            [p.x, p.y, p.z]
+        };
+        for e in &mesh.elements {
+            for (i, a) in e.node_ids.iter().enumerate() {
+                for b in &e.node_ids[i + 1..] {
+                    let length = dist(point(a), point(b));
+                    assert!(length < 2.5 * h, "an edge of {} h", length / h);
+                }
+            }
+        }
+        let other = fill(4);
+        let tets = |m: &Mesh| -> Vec<_> { m.elements.iter().map(|e| e.node_ids.clone()).collect() };
+        assert!(tets(&mesh) == tets(&other), "the threads change the mesh");
+        assert!(
+            mesh.nodes
+                .iter()
+                .all(|(id, n)| other.nodes[id].position == n.position)
+        );
+    }
+}
+
+#[test]
+fn filling_refuses_a_size_that_needs_too_many_elements() {
+    let error = Mesher::fill(&cube_surface(), 1.0e-5).expect_err("10^15 elements");
+    assert!(error.contains("nodes"), "{error}");
+}

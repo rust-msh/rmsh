@@ -19,19 +19,26 @@
 //!    improve the largest dihedral angle, by relocating interior vertices and
 //!    by Steiner perturbation (`improve_mesh`, `repair_tet`).
 //!
+//! [`Mesher::fill`] is the parallel alternative to steps 3 and 4 for a given
+//! element size: a lattice in the interior ([`lattice`]) and circumcentres
+//! next to the boundary ([`sizing`]).
+//!
 //! Everything is built on the exact kernel ([`crate::tet_complex`]) and the
 //! exact intersection classification ([`crate::intersect`]), so planar face
 //! grids and co-spherical point sets need no tolerances.
 
 pub(crate) mod boundary;
+mod lattice;
 pub(crate) mod optimize;
 pub(crate) mod recover;
 pub(crate) mod refine;
+pub(crate) mod sizing;
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;
 
+use rayon::prelude::*;
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
 use crate::mesh_optimize::signed_volume_tet;
@@ -223,6 +230,50 @@ impl Mesher {
         } else {
             Ok((guarded, guarded_stats))
         }
+    }
+
+    /// Fill a closed surface with tetrahedra of the size `h`, smaller only
+    /// where the surface triangles are. The result is the same for every
+    /// number of threads. It has slivers: they are left to the optimizer.
+    pub(crate) fn fill(surface: &Mesh, h: f64) -> Result<Mesh, String> {
+        /// Vertices, and tetrahedra in proportion, fit the 32-bit indices.
+        const MAX_POINTS: f64 = 1.5e8;
+        let mut m = Mesher::new(boundary::Boundary::from_mesh(surface)?)?;
+        recover::recover_boundary(&mut m)?;
+        recover::carve(&mut m)?;
+        let volume = m.volume();
+        let points = lattice::points_per_volume(h) * volume;
+        if points > MAX_POINTS {
+            return Err(format!("the element size {h} asks for {points:.1e} nodes"));
+        }
+        let mut sized = sizing::SizedMesh::new(&m.cx);
+        sized.seed(h);
+        sized.refine(h);
+        let filled = sized.volume();
+        if (filled - volume).abs() > 1.0e-9 * volume {
+            return Err(format!(
+                "the refinement changed the domain volume ({volume:.9} -> {filled:.9})"
+            ));
+        }
+        // Neighbours in space get numbers close to each other, which makes
+        // everything that reads the mesh later faster.
+        let points = &sized.points;
+        let first = m.node_ids.len();
+        let mut order: Vec<usize> = (first..points.len()).collect();
+        order.par_sort_by_cached_key(|&v| curve_position(points[v], h));
+        m.node_ids.resize(points.len(), u64::MAX);
+        for (id, v) in (m.next_node_id..).zip(order) {
+            m.node_ids[v] = id;
+        }
+        let mut tets: Vec<[u32; 4]> = sized.tets().collect();
+        tets.par_sort_by_cached_key(|t| {
+            let corners = t.map(|v| points[v as usize]);
+            curve_position(
+                [0, 1, 2].map(|k| corners.iter().map(|p| p[k]).sum::<f64>() / 4.0),
+                h,
+            )
+        });
+        tet_mesh(&sized.points, &m.node_ids, &tets)
     }
 
     fn new(b: boundary::Boundary) -> Result<Self, String> {
@@ -428,35 +479,49 @@ impl Mesher {
     }
 
     fn to_mesh(&self) -> Result<Mesh, String> {
-        let mut mesh = Mesh::new();
-        let mut referenced = vec![false; self.cx.verts.len()];
-        for t in self.cx.alive_tets() {
-            for &v in &self.cx.vertices_of(t) {
-                referenced[v as usize] = true;
-            }
-        }
-        for (vi, used) in referenced.iter().enumerate() {
-            if !used {
-                continue;
-            }
-            let id = self.node_ids[vi];
-            if id == u64::MAX {
-                return Err(format!("vertex {vi} has no node id"));
-            }
-            let p = self.cx.pos(vi as u32);
-            mesh.add_node(Node::new(id, p[0], p[1], p[2]));
-        }
-        for (k, t) in self.cx.alive_tets().enumerate() {
-            let v = self.cx.vertices_of(t);
-            let nodes: Vec<u64> = v.iter().map(|&x| self.node_ids[x as usize]).collect();
-            mesh.add_element(Element::new(
-                (k + 1) as u64,
-                ElementType::Tetrahedron4,
-                nodes,
-            ));
-        }
-        Ok(mesh)
+        let points: Vec<[f64; 3]> = self.cx.verts.iter().map(|v| v.p).collect();
+        let tets: Vec<[u32; 4]> = (self.cx.alive_tets())
+            .map(|t| self.cx.vertices_of(t))
+            .collect();
+        tet_mesh(&points, &self.node_ids, &tets)
     }
+}
+
+/// The position of the cell of side `h` that holds `p` on the Morton curve,
+/// whose neighbours are mostly neighbours in space.
+fn curve_position(p: [f64; 3], h: f64) -> u64 {
+    const BITS: u32 = 21;
+    // (more than 2^21 cells in a row only make the order less local)
+    let cell = p.map(|x| (x / h).floor() as i64 as u64);
+    (0..BITS).fold(0, |code, b| {
+        let axis = |k: usize| (cell[k] >> b & 1) << (3 * b + k as u32);
+        code | axis(0) | axis(1) | axis(2)
+    })
+}
+
+/// The mesh of `tets`, with the vertices they use.
+fn tet_mesh(points: &[[f64; 3]], ids: &[u64], tets: &[[u32; 4]]) -> Result<Mesh, String> {
+    let mut mesh = Mesh::new();
+    let mut referenced = vec![false; points.len()];
+    for &v in tets.iter().flatten() {
+        referenced[v as usize] = true;
+    }
+    for (vi, p) in points.iter().enumerate().filter(|&(vi, _)| referenced[vi]) {
+        let id = ids[vi];
+        if id == u64::MAX {
+            return Err(format!("vertex {vi} has no node id"));
+        }
+        mesh.add_node(Node::new(id, p[0], p[1], p[2]));
+    }
+    for (k, t) in tets.iter().enumerate() {
+        let nodes = t.iter().map(|&x| ids[x as usize]).collect();
+        mesh.add_element(Element::new(
+            (k + 1) as u64,
+            ElementType::Tetrahedron4,
+            nodes,
+        ));
+    }
+    Ok(mesh)
 }
 
 #[inline]

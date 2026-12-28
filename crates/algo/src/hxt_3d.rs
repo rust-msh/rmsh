@@ -1,9 +1,12 @@
-//! HXT 3-D mesher (Gmsh algorithm 10): the [`Delaunay3D`] pipeline followed
-//! by a parallel version of the volume optimizer.
+//! HXT 3-D mesher (Gmsh algorithm 10): parallel point insertion followed by a
+//! parallel version of the volume optimizer.
 //!
-//! The parallel point insertion of HXT itself (Marot et al. 2019) is not
-//! implemented. What runs in parallel is the node relocation of
-//! [`crate::mesh_optimize`]: the nodes are coloured so that no two of a colour
+//! With the quality gate the domain is filled at the element size by
+//! `delaunay_refine::Mesher::fill`. Without it, without the optimizer, or when
+//! that mesh is poor, the points come from the [`Delaunay3D`] pipeline.
+//!
+//! The optimizer runs the node relocation of [`crate::mesh_optimize`] in
+//! parallel: the nodes are coloured so that no two of a colour
 //! share a tetrahedron, each colour is evaluated in parallel, and the accepted
 //! moves are applied in ascending node order. The passes that change the
 //! connectivity are the serial ones.
@@ -20,10 +23,12 @@
 use rayon::prelude::*;
 use rmsh_model::Mesh;
 
-use crate::delaunay_3d::{Delaunay3D, quality_score};
+use crate::corpus::QualityGate;
+use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, quality_score};
+use crate::delaunay_refine;
 use crate::mesh_optimize::{
-    OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats, optimize_rounds,
-    relocate_candidate_for_node, relocate_until_stable, tet_shape,
+    Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
+    optimize_rounds, relocate_candidate_for_node, relocate_until_stable, tet_shape,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -40,7 +45,8 @@ pub struct Hxt3D {
     /// [`CentroidStarMesher3D`] seed.
     pub enable_refinement: bool,
 
-    /// Return the mesh before the optimization when it scores higher.
+    /// Fill the domain at the element size, and return the [`Delaunay3D`] mesh,
+    /// optimized or not, only when it is better than a poor result.
     /// Defaults to `false`.
     pub quality_gate: bool,
 }
@@ -102,10 +108,10 @@ impl Hxt3D {
                     params,
                     mesh_params.optimize_passes,
                     mesh_params.min_size,
-                    |tm, free| {
-                        let groups = color_groups(tm, free);
+                    |tm, incidence, free| {
+                        let groups = color_groups(tm, incidence, free);
                         colors_used = groups.len();
-                        relocate_until_stable(tm, |tm, state| {
+                        relocate_until_stable(tm, incidence, config.metric, |tm, state| {
                             relocate_by_color(tm, &groups, config.metric, state)
                         })
                     },
@@ -134,6 +140,56 @@ impl Mesher3D for Hxt3D {
     }
 
     fn mesh_3d(&self, surface: &Mesh, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
+        // Without the optimizer the filled mesh would keep its slivers.
+        if self.quality_gate && self.enable_refinement && params.optimize_passes > 0 {
+            /// Smallest dihedral angle at which no other mesh is tried.
+            const GOOD_ANGLE_DEG: f64 = 15.0;
+            let good = QualityGate {
+                min_dihedral_deg: GOOD_ANGLE_DEG,
+                ..QualityGate::roadmap_hard_gate()
+            };
+            check_mesh_params(params)?;
+            let size = params.element_size.min(params.max_size);
+            let filled = delaunay_refine::Mesher::fill(surface, size)
+                .map_err(MeshAlgoError::Generation)
+                .and_then(|mut mesh| self.optimize(&mut mesh, params).map(|_| mesh));
+            return match filled {
+                Ok(mesh)
+                    if good
+                        .violations(&parallel_mesh_quality_stats(&mesh))
+                        .is_empty() =>
+                {
+                    Ok(mesh)
+                }
+                Ok(mesh) => match self.graded(surface, params) {
+                    Ok(other) if !candidate_is_better(&mesh, &other, size) => Ok(other),
+                    _ => Ok(mesh),
+                },
+                Err(_) => self.graded(surface, params),
+            };
+        }
+        self.graded(surface, params)
+    }
+}
+
+impl Hxt3D {
+    /// [`Self::parallel_optimize_mesh`] with the default settings.
+    fn optimize(
+        &self,
+        mesh: &mut Mesh,
+        params: &MeshParams,
+    ) -> Result<HxtParallelOptimizeStats, MeshAlgoError> {
+        self.parallel_optimize_mesh(
+            mesh,
+            &OptimizeConfig::default(),
+            &OptimizeParams::default(),
+            params,
+        )
+    }
+
+    /// Mesh with [`Delaunay3D`], whose elements grow away from the surface as
+    /// their shape allows, and optimize.
+    fn graded(&self, surface: &Mesh, params: &MeshParams) -> Result<Mesh, MeshAlgoError> {
         let base = if self.enable_refinement {
             let delaunay = Delaunay3D {
                 quality_gate: self.quality_gate,
@@ -144,12 +200,7 @@ impl Mesher3D for Hxt3D {
             CentroidStarMesher3D.mesh_3d(surface, params)?
         };
         let mut mesh = base.clone();
-        let optimized = self.parallel_optimize_mesh(
-            &mut mesh,
-            &OptimizeConfig::default(),
-            &OptimizeParams::default(),
-            params,
-        );
+        let optimized = self.optimize(&mut mesh, params);
         if self.quality_gate && (optimized.is_err() || quality_score(&mesh) < quality_score(&base))
         {
             return Ok(base);
@@ -163,41 +214,31 @@ impl Mesher3D for Hxt3D {
 /// relocation evaluations touch disjoint stars.
 ///
 /// Greedy first-fit in ascending index order.
-pub(crate) fn color_node_adjacency(tm: &TetMesh) -> Vec<u32> {
-    let n = tm.nodes.len();
-    // Adjacency from the tets' 6 edges each.
-    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for tet in &tm.tets {
-        for i in 0..4 {
-            for j in (i + 1)..4 {
-                let (a, b) = (tet.nodes[i], tet.nodes[j]);
-                adj[a as usize].push(b);
-                adj[b as usize].push(a);
+fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence) -> Vec<u32> {
+    const NONE: u32 = u32::MAX;
+    let mut colors = vec![NONE; tm.nodes.len()];
+    // the last node with a neighbour of the colour
+    let mut seen_by: Vec<u32> = Vec::new();
+    for v in 0..tm.nodes.len() as u32 {
+        for &t in incidence.tets_of(v) {
+            for n in tm.tets[t as usize].nodes {
+                if colors[n as usize] != NONE {
+                    seen_by[colors[n as usize] as usize] = v;
+                }
             }
         }
-    }
-    for list in adj.iter_mut() {
-        list.sort_unstable();
-        list.dedup();
-    }
-
-    let mut colors = vec![u32::MAX; n];
-    for v in 0..n {
-        let mut used: Vec<u32> = adj[v].iter().map(|&u| colors[u as usize]).collect();
-        used.sort_unstable();
-        used.dedup();
-        // the first gap in the ascending colours (uncoloured ones sort last)
-        colors[v] = (0..)
-            .zip(&used)
-            .find(|&(c, &u)| u != c)
-            .map_or(used.len() as u32, |(c, _)| c);
+        let color = seen_by.iter().position(|&n| n != v);
+        colors[v as usize] = color.unwrap_or_else(|| {
+            seen_by.push(NONE);
+            seen_by.len() - 1
+        }) as u32;
     }
     colors
 }
 
 /// The `free` nodes (ascending) by colour.
-fn color_groups(tm: &TetMesh, free: &[u32]) -> Vec<Vec<u32>> {
-    let colors = color_node_adjacency(tm);
+fn color_groups(tm: &TetMesh, incidence: &Incidence, free: &[u32]) -> Vec<Vec<u32>> {
+    let colors = color_node_adjacency(tm, incidence);
     let count = colors.iter().max().map_or(0, |&c| c as usize + 1);
     let mut groups = vec![Vec::new(); count];
     for &v in free {
@@ -226,7 +267,7 @@ fn relocate_by_color(
         let candidates: Vec<Option<[f64; 3]>> = active
             .par_iter()
             .with_min_len(min_len)
-            .map(|&v| relocate_candidate_for_node(tm, &state.star, v, metric))
+            .map(|&v| relocate_candidate_for_node(tm, state.incidence.tets_of(v), v, metric))
             .collect();
         for (&v, candidate) in active.iter().zip(candidates) {
             moved += usize::from(state.commit(tm, v, candidate));
@@ -374,7 +415,8 @@ mod tests {
         let surface = cube_surface();
         let volume = delaunay_volume(&surface, 0.4);
         let tm = TetMesh::from_mesh(&volume);
-        let colors = color_node_adjacency(&tm);
+        let incidence = Incidence::new(&tm);
+        let colors = color_node_adjacency(&tm, &incidence);
         assert_eq!(colors.len(), tm.nodes.len());
         // Validity: endpoints of every tet edge carry different colors, so a
         // color class is an independent set — relocations inside one class
@@ -391,7 +433,7 @@ mod tests {
             }
         }
         // Determinism of the coloring itself.
-        assert_eq!(colors, color_node_adjacency(&tm));
+        assert_eq!(colors, color_node_adjacency(&tm, &incidence));
         let used = colors.iter().copied().max().unwrap_or(0) + 1;
         eprintln!("box fixture node-adjacency colors: {used}");
         assert_eq!(used, 7, "measured box-fixture color count drifted");

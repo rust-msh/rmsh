@@ -32,7 +32,11 @@ pub(crate) struct EdgeRemovals {
 /// Remove every interior edge of a poor tetrahedron whose ring can be re-triangulated with a
 /// strictly better worst tetrahedron. An edge is tried again only after the
 /// tetrahedra at both of its end points have changed.
-pub(crate) fn edge_removal_pass(tm: &mut TetMesh, metric: QualityMetric) -> EdgeRemovals {
+pub(crate) fn edge_removal_pass(
+    tm: &mut TetMesh,
+    incidence: &mut Incidence,
+    metric: QualityMetric,
+) -> EdgeRemovals {
     let mut out = EdgeRemovals::default();
     let mut touched = vec![true; tm.nodes.len()];
     for _ in 0..MAX_SWEEPS {
@@ -41,7 +45,6 @@ pub(crate) fn edge_removal_pass(tm: &mut TetMesh, metric: QualityMetric) -> Edge
             .filter(|edge| edge.iter().all(|&n| touched[n as usize]))
             .collect();
         touched.fill(false);
-        let mut incidence = Incidence::new(tm);
         let before = out.removals;
         for [u, v] in candidates {
             // the ring in the current mesh, which earlier removals changed
@@ -69,9 +72,6 @@ pub(crate) fn edge_removal_pass(tm: &mut TetMesh, metric: QualityMetric) -> Edge
         if out.removals == before {
             break;
         }
-    }
-    if out.removals > 0 {
-        tm.build_neighbors();
     }
     out
 }
@@ -210,7 +210,8 @@ mod tests {
             let side = (std::f64::consts::PI / n as f64).cos();
             let mut tm = ring(n, 0.95 * side, 1.0);
             let (angle, volume) = (tm_min_dihedral(&tm), total_volume(&tm));
-            let done = edge_removal_pass(&mut tm, QualityMetric::MinAngle);
+            let incidence = &mut Incidence::new(&tm);
+            let done = edge_removal_pass(&mut tm, incidence, QualityMetric::MinAngle);
             assert!(done.removals >= 1, "ring of {n}");
             assert_eq!(tm.tets.len(), n + done.tets_added);
             assert!(tm_min_dihedral(&tm) > angle, "ring of {n}");
@@ -224,14 +225,15 @@ mod tests {
         // nothing to gain around a central edge; a ring of eight is too long
         for (n, off) in [(5, 0.0), (6, 0.0), (8, 0.87)] {
             let mut tm = ring(n, off, 1.0);
-            let done = edge_removal_pass(&mut tm, QualityMetric::MinAngle);
+            let incidence = &mut Incidence::new(&tm);
+            let done = edge_removal_pass(&mut tm, incidence, QualityMetric::MinAngle);
             assert_eq!(done, EdgeRemovals::default(), "ring of {n}");
         }
         // without one of its tetrahedra the edge is on the boundary
         let mut tm = ring(6, 0.8, 1.0);
         tm.tets.pop();
-        tm.build_neighbors();
-        let done = edge_removal_pass(&mut tm, QualityMetric::MinAngle);
+        let incidence = &mut Incidence::new(&tm);
+        let done = edge_removal_pass(&mut tm, incidence, QualityMetric::MinAngle);
         assert_eq!(done, EdgeRemovals::default());
     }
 }

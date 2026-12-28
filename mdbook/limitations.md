@@ -20,7 +20,7 @@ This page records the real boundaries of the current version. Performance and qu
 
 - `LaplacianSmooth`: only the uniform weighting is implemented; the cotangent and Taubin variants return `NotImplemented`.
 - `boundary_layer_2d`: the boundary must be a single loop; meshes with holes are refused.
-- `QuadPaving2D` and the frontal and HXT meshers are named after the Gmsh algorithm they stand in for: quads are made on axis-aligned rectangles only, and `Frontal3D` and `Hxt3D` run the Delaunay pipeline before their own optimization.
+- `QuadPaving2D` and the frontal and HXT meshers are named after the Gmsh algorithm they stand in for: quads are made on axis-aligned rectangles only, `Frontal3D` runs the Delaunay pipeline before its own optimization, and so does `Hxt3D` without the quality gate.
 
 ## Feature boundaries
 

@@ -252,7 +252,7 @@ fn locate_visible(m: &Mesher, start: TetId, p: [f64; 3]) -> Option<TetId> {
 
 /// The circumcentre of a triangle (`None` when it is degenerate to working
 /// precision).
-fn tri_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
+pub(super) fn tri_circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
     let u = sub(b, a);
     let v = sub(c, a);
     let n = cross(u, v);

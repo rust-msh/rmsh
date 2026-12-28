@@ -34,6 +34,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- `tet_mesh::Tet::neighbors` and `TetMesh::build_neighbors`: the optimizer no
+  longer uses a neighbour table.
 - Public options that did nothing or could not work:
   `Delaunay3D::min_dihedral_angle_deg` and `use_off_center_insertion`,
   `Frontal3D::node_reuse_factor`, `Hxt3D::hilbert_order` and
@@ -82,6 +84,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `volume_mesh_from_surface` and `Hxt3D::with_quality_gate()` respect the element
+  size inside the domain, not only on its boundary: a lattice of points and,
+  next to the boundary, circumcentres are inserted in parallel, with the same
+  result for every number of threads. Elements used to grow to about twice the
+  size, so meshes now have more of them. Over 54 meshes of a box, a ball and a
+  torus the smallest angle is 1.7 degrees better on average, but not in each. The
+  former mesher remains the fallback, and serves
+  `MeshParams::optimize_passes = 0`.
+- The volume optimizer keeps one table of the tetrahedra around each node
+  instead of rebuilding it in every pass, and colours nodes without building an
+  adjacency list. Its result is unchanged. A cube with 76 thousand surface
+  triangles is filled with 1.8 million tetrahedra in 6.9 s on 8 threads, which
+  is still about nine times slower per tetrahedron than Gmsh 5.
 - The constrained Delaunay mesher scales to fine meshes. A planar face with
   many triangles took quadratic time to match with the mesh, tetrahedra now
   store their neighbours instead of looking them up in a map of all faces, and

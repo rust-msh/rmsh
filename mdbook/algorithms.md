@@ -29,7 +29,7 @@ The public 2D entries are the `Mesher2D` implementations:
 | `tetrahedralize3d` | — | centroid-star tetrahedralization of a closed surface | fallback, stable |
 | `delaunay_3d` | 1 Delaunay | radius-edge refinement + quality gate | product path, benchmark |
 | `frontal_3d` | 4 Frontal | worst-first Delaunay refinement | product path, benchmark |
-| `hxt_3d` | 10 HXT | Delaunay refinement + parallel quality optimization | product path, benchmark |
+| `hxt_3d` | 10 HXT | parallel point insertion at the element size + parallel quality optimization | product path, benchmark |
 | `delaunay_refine` | TetGen-style | constrained Delaunay candidate (boundary bisection, Bowyer–Watson edge insertion, repair queue, Lawson flips, smoothing) | internal to the product path |
 | `mmg_remesh` | 7 MMG3D | remeshing | usable; the benchmark's `mmg` row is the external mmg3d, not this module |
 | `multi_material` / `multi_material_v2` | — | conforming multi-material carving | usable |
@@ -49,7 +49,12 @@ The benchmark and real product path use `Delaunay3D::with_quality_gate()`. When 
 2. Run the TetGen-style constrained Delaunay candidate.
 3. If the candidate passes the hard gate (**minimum dihedral ≥ 5°, p95 radius-edge ≤ 2.0, sliver fraction ≤ 0.1%**) while the legacy mesh does not, take the candidate; if both pass or both fail, take the higher quality score. The score is `min_dihedral - 2·p95_radius_edge - 100·sliver_fraction`.
 
-`volume_mesh_from_surface`, the entry point for solids, uses `Hxt3D::with_quality_gate()`: this mesh followed by the parallel volume optimizer, whose result is kept when its score is higher.
+`volume_mesh_from_surface`, the entry point for solids, uses `Hxt3D::with_quality_gate()`:
+
+1. Recover the boundary with the constrained Delaunay mesher and remove the outside.
+2. Insert the points of a body-centred cubic lattice of the element size, then circumcentres where tetrahedra are still too large or badly shaped. The insertion is parallel and gives the same mesh for every number of threads.
+3. Run the parallel volume optimizer.
+4. If the smallest dihedral angle is below 15°, or the p95 radius-edge ratio or the sliver fraction misses the hard gate, also build the `Delaunay3D` mesh above, optimize it, and take the better of the two. That mesh is used directly when step 1 or 2 fails, or when `optimize_passes` is 0.
 
 The "raw" variants (`rmsh-delaunay-3d-raw` etc.) are the pure algorithm output with the gate off; their quality is poor on dense curved boundaries. Comparisons against external tools use the product path.
 

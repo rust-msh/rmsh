@@ -15,7 +15,7 @@ use rmsh_model::Mesh;
 
 use crate::delaunay_3d::Delaunay3D;
 use crate::mesh_optimize::{
-    check_tet_mesh, edge_collapse_pass, normalize_orientations, write_back,
+    Incidence, check_tet_mesh, edge_collapse_pass, normalize_orientations, write_back,
 };
 use crate::tet_mesh::TetMesh;
 use crate::traits::{MeshAlgoError, MeshParams, Mesher3D};
@@ -343,7 +343,8 @@ fn coarsen_pass(
         let [x, y, z] = [0, 1, 2].map(|k| (a[k] + b[k]) * 0.5);
         field.metric_at(x, y, z).length(sub(b, a)) < l_min
     };
-    let out = edge_collapse_pass(&mut tm, is_short, COLLAPSE_MIN_DIHEDRAL_DEG, 0.0);
+    let incidence = &mut Incidence::new(&tm);
+    let out = edge_collapse_pass(&mut tm, incidence, is_short, COLLAPSE_MIN_DIHEDRAL_DEG, 0.0);
     write_back(&tm, mesh);
     Ok(out.collapses)
 }

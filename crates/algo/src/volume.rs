@@ -76,9 +76,11 @@ impl VolumeMeshReport {
 /// The surface must be a closed manifold triangle shell; anything else is a
 /// typed error rather than a partial volume mesh.
 ///
-/// The input triangles are the boundary of the result.
-/// [`MeshParams::optimize_passes`] bounds the rounds of the volume optimizer;
-/// `0` turns it off.
+/// The input triangles are the boundary of the result, and the elements inside
+/// have the target size, or less where the triangles are smaller.
+/// [`MeshParams::optimize_passes`] bounds the rounds of the volume optimizer.
+/// `0` turns it off; the elements then grow away from the boundary as far as
+/// their shape allows.
 pub fn volume_mesh_from_surface(
     surface: &Mesh,
     params: &MeshParams,

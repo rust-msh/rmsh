@@ -7,6 +7,13 @@ use rmsh_model::Node;
 
 // ── fixtures ──
 
+fn boundary_node_set(tm: &TetMesh) -> HashSet<u32> {
+    let incidence = Incidence::new(tm);
+    (0..tm.nodes.len() as u32)
+        .filter(|&n| incidence.on_boundary(n))
+        .collect()
+}
+
 /// Regular tetrahedron with unit edge (height sqrt(2/3)).
 fn regular_tet_points() -> [[f64; 3]; 4] {
     [
@@ -195,7 +202,8 @@ fn sliver_pair_tm() -> TetMesh {
 fn swap_pass_fixes_sliver_pair() {
     let mut tm = sliver_pair_tm();
     let before = tm_min_dihedral(&tm);
-    let swaps = edge_swap_pass(&mut tm, QualityMetric::MinAngle);
+    let incidence = &mut Incidence::new(&tm);
+    let swaps = edge_swap_pass(&mut tm, incidence, QualityMetric::MinAngle);
     let after = tm_min_dihedral(&tm);
     eprintln!(
         "swap_pass sliver pair: before={before:.6} after={after:.6} swaps={swaps} tets={}",
@@ -222,7 +230,8 @@ fn swap_pass_rejects_non_piercing_edge() {
         &[(1, [1, 2, 3, 4]), (2, [1, 2, 3, 5])],
     );
     let before_count = tm.tets.len();
-    let swaps = edge_swap_pass(&mut tm, QualityMetric::MinAngle);
+    let incidence = &mut Incidence::new(&tm);
+    let swaps = edge_swap_pass(&mut tm, incidence, QualityMetric::MinAngle);
     assert_eq!(swaps, 0, "non-piercing swap must be rejected");
     assert_eq!(tm.tets.len(), before_count);
 }
@@ -251,7 +260,8 @@ fn edge_removal_3_2_flips_the_three_tet_fan() {
             signed_volume_tet(pts[0], pts[1], pts[2], pts[3]).abs()
         })
         .sum::<f64>();
-    let flips = edge_removal_pass_3_2(&mut tm, QualityMetric::MinAngle);
+    let incidence = &mut Incidence::new(&tm);
+    let flips = edge_removal_pass_3_2(&mut tm, incidence, QualityMetric::MinAngle);
     let after = tm_min_dihedral(&tm);
     let vol_after = tm
         .tets
@@ -298,7 +308,8 @@ fn edge_removal_3_2_rejects_non_piercing_edge() {
             signed_volume_tet(pts[0], pts[1], pts[2], pts[3]).abs()
         })
         .sum::<f64>();
-    let flips = edge_removal_pass_3_2(&mut tm, QualityMetric::MinAngle);
+    let incidence = &mut Incidence::new(&tm);
+    let flips = edge_removal_pass_3_2(&mut tm, incidence, QualityMetric::MinAngle);
     assert_eq!(flips, 0, "non-piercing 3-2 must be rejected");
     assert_eq!(tm.tets.len(), 3);
     let vol_after = tm
@@ -339,7 +350,8 @@ fn relocation_improves_bad_interior_node() {
     let pos_before = tm.nodes[4];
     let free = vec![4u32]; // compact index of node id 5
     let moved = {
-        let mut state = Relocation::new(&tm);
+        let incidence = Incidence::new(&tm);
+        let mut state = Relocation::new(&tm, &incidence, QualityMetric::MinAngle);
         relocate_pass(&mut tm, &free, QualityMetric::MinAngle, &mut state)
     };
     let after = tm_min_dihedral(&tm);
@@ -358,11 +370,12 @@ fn relocation_never_moves_boundary_nodes() {
     let bnd = boundary_node_set(&tm);
     assert!(!bnd.contains(&4), "node id 5 (compact 4) is interior");
     assert_eq!(bnd.len(), 4, "the four big-tet corners are boundary");
-    let free = free_nodes(&tm, false);
+    let free = free_nodes(&Incidence::new(&tm), false);
     assert_eq!(free, vec![4u32], "only the interior node is free");
     let corners_before: Vec<[f64; 3]> = (0..4).map(|i| tm.nodes[i]).collect();
     let _ = {
-        let mut state = Relocation::new(&tm);
+        let incidence = Incidence::new(&tm);
+        let mut state = Relocation::new(&tm, &incidence, QualityMetric::MinAngle);
         relocate_pass(&mut tm, &free, QualityMetric::MinAngle, &mut state)
     };
     for (i, p) in corners_before.iter().enumerate() {
@@ -377,7 +390,8 @@ fn collapse_merges_short_edge_into_boundary_endpoint() {
     // Interior node 5 sits ~0.02 from boundary corner 1: edge (1,5) is
     // short; the boundary endpoint 1 survives.
     let mut tm = star_tm([0.02, 0.01, 0.01]);
-    let out = edge_collapse_pass(&mut tm, |a, b| dist(a, b) < 0.15, 2.0, 20.0);
+    let incidence = &mut Incidence::new(&tm);
+    let out = edge_collapse_pass(&mut tm, incidence, |a, b| dist(a, b) < 0.15, 2.0, 20.0);
     eprintln!(
         "collapse: collapses={} tets_removed={} final_tets={}",
         out.collapses,
@@ -410,7 +424,8 @@ fn collapse_skips_both_boundary_edges() {
         &[(1, [1, 2, 3, 4]), (2, [1, 2, 4, 5]), (3, [1, 2, 3, 5])],
     );
     assert_eq!(boundary_node_set(&tm).len(), 5, "all nodes are boundary");
-    let out = edge_collapse_pass(&mut tm, |a, b| dist(a, b) < 0.5, 2.0, 20.0);
+    let incidence = &mut Incidence::new(&tm);
+    let out = edge_collapse_pass(&mut tm, incidence, |a, b| dist(a, b) < 0.5, 2.0, 20.0);
     assert_eq!(out.collapses, 0, "both-boundary short edge must be skipped");
     assert_eq!(tm.tets.len(), 3);
 }
@@ -418,7 +433,8 @@ fn collapse_skips_both_boundary_edges() {
 #[test]
 fn collapse_respects_length_threshold() {
     let mut tm = star_tm([0.02, 0.01, 0.01]);
-    let out = edge_collapse_pass(&mut tm, |a, b| dist(a, b) < 1e-6, 2.0, 20.0);
+    let incidence = &mut Incidence::new(&tm);
+    let out = edge_collapse_pass(&mut tm, incidence, |a, b| dist(a, b) < 1e-6, 2.0, 20.0);
     assert_eq!(out.collapses, 0, "edge above threshold is not collapsed");
     assert_eq!(tm.tets.len(), 4);
 }
@@ -689,9 +705,8 @@ fn segment_pierces_triangle_gate_pins() {
 }
 
 #[test]
-fn normalization_keeps_the_neighbour_table_in_step() {
-    // Two of the four star tets are stored inverted; swapping their nodes
-    // without their neighbour links reported inner faces as boundary.
+fn inverted_tets_do_not_change_the_boundary() {
+    // Two of the four star tets are stored inverted.
     let tm = star_tm([0.25, 0.25, 0.25]);
     assert_eq!(boundary_node_set(&tm), HashSet::from([0, 1, 2, 3]));
 }
@@ -758,7 +773,8 @@ fn the_fused_quality_kernel_matches_the_single_measures() {
 #[test]
 fn relocation_sweeps_settle() {
     let mut tm = star_tm([0.06, 0.05, 0.04]);
-    let mut state = Relocation::new(&tm);
+    let incidence = Incidence::new(&tm);
+    let mut state = Relocation::new(&tm, &incidence, QualityMetric::MinAngle);
     let sweeps = (0..100)
         .take_while(|_| relocate_pass(&mut tm, &[4], QualityMetric::MinAngle, &mut state) > 0)
         .count();

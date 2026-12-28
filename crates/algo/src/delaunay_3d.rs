@@ -175,7 +175,7 @@ fn star_is_valid(star: &Mesh) -> bool {
 /// `size` loses to a finer candidate, and otherwise the higher quality score
 /// wins. Without the size rule a sphere is best served by joining every
 /// surface triangle to its centre, whatever element size was asked for.
-fn candidate_is_better(candidate: &Mesh, legacy: &Mesh, size: f64) -> bool {
+pub(crate) fn candidate_is_better(candidate: &Mesh, legacy: &Mesh, size: f64) -> bool {
     let gate = crate::corpus::QualityGate::roadmap_hard_gate();
     let candidate_stats = crate::corpus::tet_quality_stats(candidate);
     let legacy_stats = crate::corpus::tet_quality_stats(legacy);
@@ -637,7 +637,8 @@ pub(crate) fn radius_edge_ratio(tet: Tet) -> f64 {
     radius / shortest
 }
 
-fn validate_params(algo: &Delaunay3D, params: &MeshParams) -> Result<(), MeshAlgoError> {
+/// Refuse sizes that are not positive and finite, or contradictory.
+pub(crate) fn check_mesh_params(params: &MeshParams) -> Result<(), MeshAlgoError> {
     if !params.element_size.is_finite() || params.element_size <= 0.0 {
         return Err(MeshAlgoError::InvalidInput(
             "element_size must be a positive finite value".to_string(),
@@ -653,6 +654,11 @@ fn validate_params(algo: &Delaunay3D, params: &MeshParams) -> Result<(), MeshAlg
             "max_size must be >= element_size".to_string(),
         ));
     }
+    Ok(())
+}
+
+fn validate_params(algo: &Delaunay3D, params: &MeshParams) -> Result<(), MeshAlgoError> {
+    check_mesh_params(params)?;
     if !algo.max_radius_edge_ratio.is_finite() || algo.max_radius_edge_ratio < 2.0 {
         return Err(MeshAlgoError::InvalidInput(
             "max_radius_edge_ratio must be finite and >= 2.0".to_string(),
