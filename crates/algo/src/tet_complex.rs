@@ -620,28 +620,25 @@ impl TetComplex {
             }
             o
         };
-        // link vertex -> ring tetrahedra containing it
-        let mut incident: HashMap<u32, Vec<TetId>> = HashMap::new();
-        for &t in &ring_tets {
-            for x in others(t) {
-                incident.entry(x).or_default().push(t);
+        // the link edges; rings are short, so a scan beats a map
+        let links: Vec<[u32; 2]> = ring_tets.iter().map(|&t| others(t)).collect();
+        let mut ends: Vec<u32> = Vec::new();
+        for &x in links.iter().flatten() {
+            match links.iter().filter(|l| l.contains(&x)).count() {
+                1 => ends.push(x),
+                2 => {}
+                _ => return None, // non-manifold link
             }
         }
-        if incident.values().any(|v| v.len() > 2) {
-            return None; // non-manifold link
-        }
-        let mut ends: Vec<u32> = incident
-            .iter()
-            .filter(|(_, v)| v.len() == 1)
-            .map(|(&x, _)| x)
-            .collect();
         ends.sort_unstable();
         let closed = ends.is_empty();
         if !closed && ends.len() != 2 {
             return None;
         }
         let tets_of = |x: u32, prev: Option<TetId>| -> Option<TetId> {
-            incident.get(&x)?.iter().copied().find(|t| Some(*t) != prev)
+            (ring_tets.iter().zip(&links))
+                .find(|&(&t, l)| l.contains(&x) && Some(t) != prev)
+                .map(|(&t, _)| t)
         };
         let mut tets: Vec<TetId> = Vec::with_capacity(ring_tets.len());
         let mut link: Vec<u32> = Vec::with_capacity(ring_tets.len() + 1);
@@ -649,7 +646,7 @@ impl TetComplex {
             let first = ring_tets[0];
             (first, others(first)[0])
         } else {
-            (incident[&ends[0]][0], ends[0])
+            (tets_of(ends[0], None)?, ends[0])
         };
         tets.push(first);
         link.push(start_link);

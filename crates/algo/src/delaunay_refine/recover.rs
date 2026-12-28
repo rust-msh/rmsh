@@ -448,10 +448,35 @@ fn lawson_flip(m: &mut Mesher, t: TetId) -> Lawson {
     }
 }
 
+/// How often a recovery meets each obstacle (a face or an edge, by its
+/// vertices). Flips can run in a circle — each obstacle removed brings the
+/// next one back — which would only end with the flip budget.
+#[derive(Default)]
+struct Obstacles(HashMap<[u32; 3], u32>);
+
+impl Obstacles {
+    /// Far above what a recovery that gets anywhere needs.
+    const MAX_VISITS: u32 = 8;
+
+    /// Count a visit; `false` once the obstacle keeps coming back.
+    fn visit(&mut self, key: [u32; 3]) -> bool {
+        let n = self.0.entry(key).or_insert(0);
+        *n += 1;
+        *n <= Self::MAX_VISITS
+    }
+
+    /// The key of an edge, distinct from that of any face.
+    fn edge(a: u32, b: u32) -> [u32; 3] {
+        let [a, b] = super::key2(a, b);
+        [a, b, u32::MAX]
+    }
+}
+
 /// TetGen's `recoveredgebyflips` (first crossing only): walk from `a`
 /// toward `b` and flip away every face or edge the segment meets first.
 pub(crate) fn recover_edge_by_flips(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx) -> bool {
     m.reset_flip_budget(FLIP_ATTEMPT_BUDGET);
+    let mut obstacles = Obstacles::default();
     while m.may_flip() {
         let dir = match m.cx.find_direction(a, b) {
             Ok(d) => d,
@@ -488,6 +513,9 @@ pub(crate) fn recover_edge_by_flips(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx
                     });
                     return false;
                 }
+                if !obstacles.visit(face_key(m.cx.face(t, i))) {
+                    return false;
+                }
                 if !remove_face_by_flips(m, t, i, fc) {
                     dbg_recover(|| {
                         format!(
@@ -509,6 +537,9 @@ pub(crate) fn recover_edge_by_flips(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx
                             m.node_ids[v as usize]
                         )
                     });
+                    return false;
+                }
+                if !obstacles.visit(Obstacles::edge(u, v)) {
                     return false;
                 }
                 if !remove_edge_by_flips(m, u, v, 0, fc, &HashSet::new()) {
@@ -586,64 +617,53 @@ enum Crossed {
     Edge(u32, u32),
 }
 
-/// The faces and edges the open segment `(a, b)` crosses, in order: a walk
-/// from `a` toward `b` through the complex (`finddirection`'s traversal
-/// without stopping at the first crossing).
+/// The faces and edges the open segment `(a, b)` crosses, from `a` on: the
+/// tetrahedra along the segment are visited breadth first from the star of
+/// `a`, each through the feature the segment leaves the previous one by.
 fn crossed_features(m: &Mesher, a: u32, b: u32) -> Vec<Crossed> {
-    let pb = m.cx.pos(b);
+    let (pa, pb) = (m.cx.pos(a), m.cx.pos(b));
     let mut out = Vec::new();
-    let Some(start) = m.cx.star(a).next() else {
-        return out;
-    };
-    let mut t = start;
-    let cap = 64 + 8 * m.cx.alive_count();
-    for _ in 0..cap {
-        if !m.cx.vertices_of(t).contains(&a) {
-            // the walk left the star of a: use any tet containing a
-            match m.cx.star(a).next() {
-                Some(s) => t = s,
-                None => break,
-            }
-        }
-        let v = m.cx.vertices_of(t);
-        if v.contains(&b) {
-            break;
-        }
-        // the faces the target is beyond; a face it is exactly on is a
-        // crossing of that face's far edge
-        let mut beyond = None;
-        let mut zeros: Vec<u32> = Vec::new();
+    let mut queue: VecDeque<TetId> = m.cx.star(a).collect();
+    let mut visited: HashSet<TetId> = queue.iter().copied().collect();
+    let mut seen_edges: HashSet<[u32; 2]> = HashSet::new();
+    let mut seen_faces: HashSet<[u32; 3]> = HashSet::new();
+    while let Some(t) = queue.pop_front() {
         for i in 0..4 {
-            let fp = m.cx.face_points(m.cx.face(t, i));
-            match orient3d(fp[0], fp[1], fp[2], pb) {
-                Some(1) => {
-                    if beyond.is_none() {
-                        beyond = Some(i);
-                    }
-                }
-                Some(0) => zeros.push(v[i]),
-                _ => {}
+            let f = m.cx.face(t, i);
+            if f.contains(&a) || f.contains(&b) || !seen_faces.insert(face_key(f)) {
+                continue;
             }
-        }
-        match beyond {
-            Some(i) => {
-                out.push(Crossed::Face(t, i));
-                match m.cx.face_neighbor(t, i) {
-                    Some(nb) => t = nb,
-                    None => break, // the ray leaves the complex
-                }
+            let p = m.cx.face_points(f);
+            // the end points on opposite sides of the face's plane, and the
+            // line on one side of its three edges
+            if o3(p[0], p[1], p[2], pa) * o3(p[0], p[1], p[2], pb) != -1 {
+                continue;
             }
-            None => {
-                // the ray runs in the plane of a face or along an edge
-                if zeros.len() == 2 {
-                    out.push(Crossed::Edge(zeros[0], zeros[1]));
-                } else if let Some(i) = (0..4).find(|&i| {
-                    let fp = m.cx.face_points(m.cx.face(t, i));
-                    orient3d(fp[0], fp[1], fp[2], pb) == Some(0)
-                }) {
+            let o = [0, 1, 2].map(|k| o3(pa, pb, p[k], p[(k + 1) % 3]));
+            if o.contains(&1) && o.contains(&-1) {
+                continue;
+            }
+            let on: Vec<usize> = (0..3).filter(|&k| o[k] == 0).collect();
+            let next: Vec<TetId> = match on[..] {
+                [] => {
                     out.push(Crossed::Face(t, i));
+                    m.cx.face_neighbor(t, i).into_iter().collect()
                 }
-                break;
+                [k] => {
+                    let (u, v) = (f[k], f[(k + 1) % 3]);
+                    if !seen_edges.insert(super::key2(u, v)) {
+                        continue;
+                    }
+                    out.push(Crossed::Edge(u, v));
+                    m.cx.edge_ring(u, v).map_or_else(Vec::new, |r| r.tets)
+                }
+                // through a vertex: nothing a flip can remove
+                _ => continue,
+            };
+            for t in next {
+                if visited.insert(t) {
+                    queue.push_back(t);
+                }
             }
         }
     }
@@ -1273,17 +1293,6 @@ fn try_split_edge_boundary(
 /// of an adjacent facet. Below 60 degrees the endpoint is a feature corner
 /// and the segment is not refined.
 fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
-    let segments_at = |v: u32| -> Vec<u32> {
-        let mut out = Vec::new();
-        for s in &m.segments {
-            if s[0] == v {
-                out.push(s[1]);
-            } else if s[1] == v {
-                out.push(s[0]);
-            }
-        }
-        out
-    };
     // the boundary faces through `v` and `w`, with unit normals
     let faces_with = |v: u32, w: u32| -> Vec<([u32; 3], [f64; 3])> {
         let mut out = Vec::new();
@@ -1318,7 +1327,7 @@ fn segment_has_acute_endpoint(m: &Mesher, a: u32, b: u32) -> bool {
         // the facet angle at `v` is between the segment and the other
         // *segment* edge of a coplanar facet (a merged planar patch sums its
         // triangle angles; a curved single-triangle facet uses its own angle)
-        for z in segments_at(v) {
+        for &z in m.segments_at(v) {
             if z == w {
                 continue;
             }
@@ -1471,6 +1480,11 @@ fn replace_segment(m: &mut Mesher, a: u32, b: u32, v: u32) {
     m.seg_set.remove(&key);
     if let Some(i) = m.segments.iter().position(|&s| s == key) {
         m.segments.swap_remove(i);
+        for (x, y) in [(a, b), (b, a)] {
+            if let Some(ends) = m.seg_ends.get_mut(&x) {
+                ends.retain(|&e| e != y);
+            }
+        }
     }
     m.add_segment(a, v);
     m.add_segment(v, b);
@@ -1754,6 +1768,7 @@ fn cover_patch(m: &mut Mesher, patch: &[usize]) -> Result<(), String> {
 fn recover_face_by_flips(m: &mut Mesher, f: [u32; 3], fc: &FlipCtx) -> bool {
     let tri = m.cx.face_points(f);
     m.reset_flip_budget(FLIP_ATTEMPT_BUDGET);
+    let mut obstacles = Obstacles::default();
     for i in 0..3 {
         let (a, b) = (f[i], f[(i + 1) % 3]);
         while m.may_flip() {
@@ -1771,6 +1786,9 @@ fn recover_face_by_flips(m: &mut Mesher, f: [u32; 3], fc: &FlipCtx) -> bool {
                 // a segment crossing the facet: a self-intersection
                 if m.is_segment(d, e) {
                     return false;
+                }
+                if !obstacles.visit(Obstacles::edge(d, e)) {
+                    continue;
                 }
                 if remove_edge_by_flips(m, d, e, 0, fc, &HashSet::new()) {
                     removed = true;

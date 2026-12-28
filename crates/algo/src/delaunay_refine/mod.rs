@@ -30,7 +30,7 @@ pub(crate) mod refine;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
@@ -112,6 +112,9 @@ pub(crate) struct Mesher {
     /// The boundary edges (split segments replace their parent).
     pub segments: Vec<[u32; 2]>,
     pub seg_set: HashSet<[u32; 2]>,
+    /// The other end points of the segments at each vertex, in step with
+    /// `segments`.
+    pub seg_ends: HashMap<u32, Vec<u32>>,
     /// The boundary facets, outward oriented (splits replace their parent).
     pub facets: Vec<[u32; 3]>,
     /// The facets that are their own planar patch (curved facets): those
@@ -236,6 +239,7 @@ impl Mesher {
             ins_radius: Vec::new(),
             segments: Vec::new(),
             seg_set: HashSet::new(),
+            seg_ends: HashMap::new(),
             skipped_facets: HashSet::new(),
             facets: Vec::new(),
             singles: Vec::new(),
@@ -400,10 +404,17 @@ impl Mesher {
         self.flip_budget = budget;
     }
 
+    /// The other end points of the segments at `v`.
+    pub(crate) fn segments_at(&self, v: u32) -> &[u32] {
+        self.seg_ends.get(&v).map_or(&[], Vec::as_slice)
+    }
+
     pub(crate) fn add_segment(&mut self, a: u32, b: u32) {
         let k = key2(a, b);
         if self.seg_set.insert(k) {
             self.segments.push(k);
+            self.seg_ends.entry(a).or_default().push(b);
+            self.seg_ends.entry(b).or_default().push(a);
         }
     }
 

@@ -48,6 +48,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `Delaunay3D` no longer hangs on some fine surfaces (a sphere at
+  `element_size` 0.07): two local flips could undo each other until the pass
+  budget ran out. With the quality gate its two candidates now run in
+  parallel.
+- 3-D boundary recovery follows a stuck segment through the whole mesh
+  instead of circling in the star of its first end point; one fine sphere
+  meshes 2.8 times faster.
 - The volume optimizer relocates a node only for a relative quality gain of
   0.3% and skips nodes whose neighbourhood did not move; volume, dihedral
   angles and circumradius share one kernel. The optimized curved cases take

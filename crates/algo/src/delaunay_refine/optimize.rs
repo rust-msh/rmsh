@@ -12,7 +12,7 @@
 //! moves or adds vertices: a flip that does not improve is refused, so the
 //! pass can never trade one sliver for another.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use super::recover::{FLIP_ATTEMPT_BUDGET, FlipCtx, remove_edge_by_flips, remove_face_by_flips};
 use super::{Mesher, RefineParams};
@@ -342,8 +342,14 @@ fn move_vertex_to_improve(m: &mut Mesher, target: [f64; 3], cos_in: f64) -> bool
         let d = dist(vertex.p, target);
         near.push((d, v as u32));
     }
-    near.sort_by(|x, y| x.0.total_cmp(&y.0));
-    for (_d, v) in near.into_iter().take(4) {
+    const TRIED: usize = 4;
+    let nearer = |x: &(f64, u32), y: &(f64, u32)| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1));
+    if near.len() > TRIED {
+        near.select_nth_unstable_by(TRIED, nearer);
+        near.truncate(TRIED);
+    }
+    near.sort_unstable_by(nearer);
+    for (_d, v) in near {
         let star: Vec<TetId> = m.cx.star(v).collect();
         if star.is_empty() {
             continue;
@@ -481,11 +487,13 @@ fn smooth_vertices(m: &mut Mesher) {
 /// move (a feature corner, no boundary reference).
 fn smooth_target(m: &Mesher, v: u32) -> Option<[f64; 3]> {
     if m.cx.vertex(v).kind == VertexKind::Interior {
-        let star: BTreeSet<u32> =
+        let mut star: Vec<u32> =
             m.cx.star(v)
                 .flat_map(|t| m.cx.vertices_of(t))
                 .filter(|&x| x != v)
                 .collect();
+        star.sort_unstable();
+        star.dedup();
         return average(m, &star);
     }
     // a segment vertex slides along its segment
@@ -532,9 +540,9 @@ fn move_relaxed(m: &mut Mesher, v: u32, target: [f64; 3], mut alpha: f64) -> boo
     false
 }
 
-/// The mean position (an ordered set: the rounding of the sum, hence the
+/// The mean position (sorted vertices: the rounding of the sum, hence the
 /// mesh, must not depend on a hash seed).
-fn average(m: &Mesher, vertices: &BTreeSet<u32>) -> Option<[f64; 3]> {
+fn average(m: &Mesher, vertices: &[u32]) -> Option<[f64; 3]> {
     if vertices.is_empty() {
         return None;
     }
@@ -554,14 +562,7 @@ fn average(m: &Mesher, vertices: &BTreeSet<u32>) -> Option<[f64; 3]> {
 /// surface distinct segments meet at angles close to 180 degrees, and sliding
 /// along those would move `v` off the boundary.
 fn collinear_segment_neighbours(m: &Mesher, v: u32) -> Option<(u32, u32)> {
-    let mut neighbours = Vec::new();
-    for s in &m.segments {
-        if s[0] == v {
-            neighbours.push(s[1]);
-        } else if s[1] == v {
-            neighbours.push(s[0]);
-        }
-    }
+    let neighbours = m.segments_at(v);
     let pv = m.cx.pos(v);
     for i in 0..neighbours.len() {
         for j in (i + 1)..neighbours.len() {
@@ -577,8 +578,8 @@ fn collinear_segment_neighbours(m: &Mesher, v: u32) -> Option<(u32, u32)> {
 }
 
 /// The unique vertices sharing a boundary face with `v`.
-fn boundary_neighbours(m: &Mesher, v: u32) -> BTreeSet<u32> {
-    let mut set = BTreeSet::new();
+fn boundary_neighbours(m: &Mesher, v: u32) -> Vec<u32> {
+    let mut set = Vec::new();
     for t in m.cx.star(v) {
         for i in 0..4 {
             let face = m.cx.face(t, i);
@@ -588,12 +589,14 @@ fn boundary_neighbours(m: &Mesher, v: u32) -> BTreeSet<u32> {
             if m.cx.is_constrained(face_key(face)) || m.cx.face_neighbor(t, i).is_none() {
                 for &x in &face {
                     if x != v {
-                        set.insert(x);
+                        set.push(x);
                     }
                 }
             }
         }
     }
+    set.sort_unstable();
+    set.dedup();
     set
 }
 

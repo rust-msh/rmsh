@@ -42,7 +42,7 @@
 //! **Not yet implemented** — this module provides the public API skeleton only.
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::mesh_optimize::segment_pierces_triangle;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -119,34 +119,41 @@ impl Mesher3D for Delaunay3D {
         // We then run a quality-driven refinement loop to move toward
         // Delaunay-style radius-edge constraints.
         let seed = CentroidStarMesher3D.mesh_3d(surface, params)?;
-        let refined = refine_bad_tetrahedra(
-            seed.clone(),
-            self.max_radius_edge_ratio,
-            params.element_size,
-            params.max_size,
-            params.optimize_passes,
-        )?;
+        let refine = || {
+            refine_bad_tetrahedra(
+                seed.clone(),
+                self.max_radius_edge_ratio,
+                params.element_size,
+                params.max_size,
+                params.optimize_passes,
+            )
+        };
+        if !self.quality_gate {
+            return refine();
+        }
+        // The TetGen-style constrained-Delaunay candidate (boundary
+        // bisection, Bowyer-Watson edge insertion, repair queue,
+        // lawsonflip3d, smoothing) is independent of the legacy mesh.
+        let (refined, candidate) = rayon::join(refine, || {
+            crate::delaunay_refine::Mesher::tetrahedralize(
+                surface,
+                &crate::delaunay_refine::RefineParams::default(),
+            )
+        });
+        let refined = refined?;
         // The refinement inserts interior points; on a boundary with many
         // short edges it can create far worse elements than the seed. With
         // the quality gate, never return a mesh whose quality score is below
         // the seed's.
-        let legacy_best = if self.quality_gate && quality_score(&refined) < quality_score(&seed) {
+        let legacy_best = if quality_score(&refined) < quality_score(&seed) {
             seed
         } else {
             refined
         };
-        if !self.quality_gate {
-            return Ok(legacy_best);
-        }
-        // The TetGen-style constrained-Delaunay candidate (boundary
-        // bisection, Bowyer-Watson edge insertion, repair queue,
-        // lawsonflip3d, smoothing). It is kept only when it passes the
-        // roadmap quality gate that the legacy mesh fails, or when both pass
-        // and it scores higher. The legacy `best` above is byte-identical.
-        if let Ok((candidate, _)) = crate::delaunay_refine::Mesher::tetrahedralize(
-            surface,
-            &crate::delaunay_refine::RefineParams::default(),
-        ) {
+        // The candidate is kept only when it passes the roadmap quality gate
+        // that the legacy mesh fails, or when both pass (or both fail) and it
+        // scores higher.
+        if let Ok((candidate, _)) = candidate {
             if candidate_is_better(&candidate, &legacy_best) {
                 return Ok(candidate);
             }
@@ -424,6 +431,11 @@ fn optimize_local_face_flips(
     let mut accepted_face = 0usize;
     let mut accepted_edge = 0usize;
     let mut accepted_edge_sliver = 0usize;
+    // Edges a relaxed 3-2 flip has removed. Such a flip may lower the worst
+    // angle, so a 2-3 flip can bring the edge straight back; accepting the
+    // relaxed flip again would alternate the two until `max_passes`, each
+    // pass scanning the whole mesh.
+    let mut relaxed_edges: HashSet<[u64; 2]> = HashSet::new();
     for _ in 0..max_passes {
         let mut face_map: HashMap<[u64; 3], Vec<(usize, u64)>> = HashMap::new();
         let mut edge_map: HashMap<[u64; 2], Vec<usize>> = HashMap::new();
@@ -689,7 +701,8 @@ fn optimize_local_face_flips(
                             || ((new_s - old_s).abs() < 1e-9 && new_r < old_r - 1e-9)));
                 let sliver_delta = old_s - new_s;
                 let strong_sliver_reduction = old_s >= 0.66 && new_s <= 0.34;
-                let sliver_relaxed_improves = (sliver_delta > 0.08 || strong_sliver_reduction)
+                let sliver_relaxed_improves = !relaxed_edges.contains(&edge)
+                    && (sliver_delta > 0.08 || strong_sliver_reduction)
                     && new_d >= old_d * 0.70
                     && new_r <= old_r * 1.35;
                 if !strict_improves && !sliver_relaxed_improves {
@@ -754,6 +767,7 @@ fn optimize_local_face_flips(
 
                 accepted_edge += 1;
                 if used_sliver_relaxed {
+                    relaxed_edges.insert(removed_edge(&new_tets));
                     accepted_edge_sliver += 1;
                 }
                 did_flip = true;
@@ -786,6 +800,12 @@ fn optimize_local_face_flips(
         }
     }
     Ok((accepted_face, accepted_edge, accepted_edge_sliver))
+}
+
+/// The edge a 3-2 flip removed: the apexes of its two tetrahedra, sorted.
+fn removed_edge(new_tets: &[[u64; 4]; 2]) -> [u64; 2] {
+    let (u, v) = (new_tets[0][3], new_tets[1][3]);
+    [u.min(v), u.max(v)]
 }
 
 fn is_better_quality(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
@@ -1990,6 +2010,32 @@ mod tests {
         );
         assert_eq!(before_tets, 3);
         assert_ne!(after_tets, before_tets);
+    }
+
+    #[test]
+    fn local_flips_do_not_oscillate() {
+        // On this flat fan the relaxed 3-2 flip lowers the worst angle and
+        // the 2-3 flip back is then a strict improvement: the pair used to
+        // alternate until the pass budget ran out (minutes on a 10k-tet
+        // mesh, since every pass scans the whole mesh).
+        let mut mesh = Mesh::new();
+        for (id, p) in [
+            (1, [0.2587, -0.0127, -0.0927]),
+            (2, [0.2356, -0.0438, 0.5336]),
+            (3, [0.9940, -0.0230, 0.0]),
+            (4, [-0.8336, 0.1168, 0.0]),
+            (5, [-0.8440, -0.1134, 0.0]),
+        ] {
+            mesh.add_node(Node::new(id, p[0], p[1], p[2]));
+        }
+        for (id, nodes) in [(1, [1, 2, 3, 4]), (2, [1, 2, 4, 5]), (3, [1, 2, 5, 3])] {
+            mesh.add_element(Element::new(id, ElementType::Tetrahedron4, nodes.to_vec()));
+        }
+        let mut next_elem_id = 10_u64;
+        let (face, edge, relaxed) =
+            optimize_local_face_flips(&mut mesh, &mut next_elem_id, 200).expect("flip pass");
+        assert_eq!(relaxed, 1, "the fixture must exercise the relaxed flip");
+        assert!(face + edge <= 3, "{face} 2-3 and {edge} 3-2 flips");
     }
 
     #[test]
