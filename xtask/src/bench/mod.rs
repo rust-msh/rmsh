@@ -236,7 +236,14 @@ fn execute(args: BenchArgs, out: &mut dyn Write) -> Result<i32, String> {
 
     let gate = if args.gate {
         let base = baseline::Baseline::load(&args.baseline)?;
-        Some(base.compare(&ok_metrics, args.time_tol, args.quality_tol, args.strict))
+        // Quality is deterministic enough to compare across machines; wall
+        // time is not, so --quality-only disables the time half of the gate.
+        let time_tol = if args.quality_only {
+            f64::INFINITY
+        } else {
+            args.time_tol
+        };
+        Some(base.compare(&ok_metrics, time_tol, args.quality_tol, args.strict))
     } else {
         None
     };

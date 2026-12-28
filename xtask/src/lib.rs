@@ -51,6 +51,7 @@ OPTIONS:
     --gate               Compare against the baseline and exit 1 on regression
     --time-tol <R>       Allowed time regression ratio for --gate (default 1.25)
     --quality-tol <R>    Allowed p95 radius-edge regression ratio (default 1.10)
+    --quality-only       With --gate, ignore time and gate quality only
     --strict             With --gate, fail on runs missing from the baseline
     --list               List cases and discovered tools, then exit
     --timeout <SECS>     External tool timeout (default 300)
@@ -105,6 +106,10 @@ pub struct BenchArgs {
     pub gate: bool,
     pub time_tol: f64,
     pub quality_tol: f64,
+    /// With `--gate`, ignore time regressions and gate quality only. CI runs
+    /// against a baseline produced on a different machine, so only quality is
+    /// comparable.
+    pub quality_only: bool,
     pub strict: bool,
     pub list: bool,
     pub timeout_secs: u64,
@@ -126,6 +131,7 @@ impl Default for BenchArgs {
             gate: false,
             time_tol: 1.25,
             quality_tol: 1.10,
+            quality_only: false,
             strict: false,
             list: false,
             timeout_secs: 300,
@@ -199,6 +205,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
                         args.quality_tol =
                             parse_f64(&take(&mut rest, "--quality-tol")?, "--quality-tol")?
                     }
+                    "--quality-only" => args.quality_only = true,
                     "--strict" => args.strict = true,
                     "--list" => args.list = true,
                     "--timeout" => {
@@ -285,8 +292,20 @@ mod tests {
     #[test]
     fn bench_defaults_and_overrides() {
         let Command::Bench(args) = parse(&argv(&[
-            "xtask", "bench", "--case", "cube", "--tool", "rmsh", "--size", "0.2", "--reps", "5",
-            "--format", "json,md", "--gate",
+            "xtask",
+            "bench",
+            "--case",
+            "cube",
+            "--tool",
+            "rmsh",
+            "--size",
+            "0.2",
+            "--reps",
+            "5",
+            "--format",
+            "json,md",
+            "--gate",
+            "--quality-only",
         ]))
         .unwrap() else {
             panic!("expected bench");
@@ -297,6 +316,7 @@ mod tests {
         assert_eq!(args.reps, 5);
         assert_eq!(args.formats, vec![Format::Json, Format::Markdown]);
         assert!(args.gate);
+        assert!(args.quality_only);
         assert_eq!(args.time_tol, 1.25);
     }
 
