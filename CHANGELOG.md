@@ -42,6 +42,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `RemeshOptions::with_size` made the curvature sizing depend on the units of
+  the model: a torus got 474 triangles or 43946 depending on its scale. The
+  default is now 0.5 radians per element, about 12 around a circle.
+- Python: tetrahedra and triangles shared element tags, which put volumes in
+  the wrong physical groups.
 - `boundary_layer_2d` gave different meshes from run to run, because the
   direction of the boundary loop followed the hash order, and silently filled
   the holes of a mesh; holes are now refused.
@@ -64,6 +69,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Python `mesh.generate(3)` meshes every solid at the requested size: it
+  remeshes the surface, then fills it with the default volume mesher. It used
+  to connect the display tessellation to one interior point, which made
+  elements as long as the model and closed up holes. Without a size the target
+  is a tenth of the model diagonal; `synchronize()` is no longer required.
 - `volume_mesh_from_surface`, and with it the solid meshing of
   `rmsh-springrep`, runs the parallel volume optimizer
   after the quality-gated Delaunay mesher. The smallest dihedral angle goes

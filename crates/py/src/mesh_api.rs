@@ -7,25 +7,146 @@
 use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
-use rmsh_algo::traits::{MeshParams, Mesher3D};
+use rmsh_algo::{MeshParams, volume_mesh_from_surface};
+use rmsh_model::{Element, Mesh, Node};
+use rmsh_springrep::{RemeshOptions, surface_remesh};
 
-use crate::state::option_number;
+use crate::state::{Model, OccShape, OptionValue, option_number};
 
-fn mesh_params(
-    model: &crate::state::Model,
-    options: &std::collections::BTreeMap<String, crate::state::OptionValue>,
-) -> MeshParams {
-    let size = model
-        .mesh_size
-        .or_else(|| option_number(options, "Mesh.MeshSizeMax"))
-        .unwrap_or(0.25);
-    let mut params = MeshParams::with_size(size);
-    if let Some(min) = option_number(options, "Mesh.MeshSizeMin") {
-        if min > 0.0 {
-            params.min_size = min;
+/// The target and the smallest element size. Without `mesh.setSize` or
+/// `Mesh.MeshSizeMax` the target is a tenth of the model diagonal.
+fn mesh_sizes(
+    model: &Model,
+    options: &std::collections::BTreeMap<String, OptionValue>,
+    diagonal: f64,
+) -> (f64, f64) {
+    let max = option_number(options, "Mesh.MeshSizeMax").filter(|&s| s > 0.0 && s < 1e22);
+    let size = match (model.mesh_size, max) {
+        (Some(size), Some(max)) => size.min(max),
+        (size, max) => size.or(max).unwrap_or(diagonal * 0.1),
+    }
+    .min(diagonal);
+    let min = option_number(options, "Mesh.MeshSizeMin")
+        .filter(|&s| s > 0.0)
+        .unwrap_or(size * 0.1);
+    (size, min.min(size))
+}
+
+fn diagonal(points: impl Iterator<Item = [f64; 3]>) -> f64 {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in points {
+        for d in 0..3 {
+            lo[d] = lo[d].min(p[d]);
+            hi[d] = hi[d].max(p[d]);
         }
     }
-    params
+    (0..3).map(|d| (hi[d] - lo[d]).powi(2)).sum::<f64>().sqrt()
+}
+
+fn meshing_error(e: impl std::fmt::Display) -> PyErr {
+    PyRuntimeError::new_err(e.to_string())
+}
+
+/// Append `part` with fresh node and element ids, recording `entity` as the
+/// source of its elements.
+fn append(
+    mesh: &mut Mesh,
+    element_entity: &mut std::collections::BTreeMap<u64, i32>,
+    part: &Mesh,
+    entity: i32,
+) {
+    let node_offset = mesh.nodes.keys().copied().max().unwrap_or(0);
+    for n in part.nodes.values() {
+        let p = n.position;
+        mesh.add_node(Node::new(n.id + node_offset, p.x, p.y, p.z));
+    }
+    let mut next = mesh.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+    for element in &part.elements {
+        let node_ids = element.node_ids.iter().map(|n| n + node_offset).collect();
+        mesh.add_element(Element::new(next, element.etype, node_ids));
+        element_entity.insert(next, entity);
+        next += 1;
+    }
+}
+
+/// Fill the closed `surface`; the result holds its triangles, then the
+/// tetrahedra.
+fn fill(surface: &Mesh, params: &MeshParams) -> PyResult<Mesh> {
+    let volume = volume_mesh_from_surface(surface, params).map_err(meshing_error)?;
+    let mut mesh = Mesh::new();
+    mesh.physical_names = surface.physical_names.clone();
+    for node in volume.nodes.values() {
+        mesh.add_node(node.clone());
+    }
+    for element in &surface.elements {
+        mesh.add_element(element.clone());
+    }
+    let mut next = surface.elements.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+    for element in volume.elements.iter().filter(|e| e.dimension() == 3) {
+        let mut element = element.clone();
+        element.id = next;
+        next += 1;
+        mesh.add_element(element);
+    }
+    Ok(mesh)
+}
+
+fn generate_volume(
+    options: &std::collections::BTreeMap<String, OptionValue>,
+    model: &mut Model,
+) -> PyResult<()> {
+    let has_solid = model
+        .shapes
+        .values()
+        .any(|s| matches!(s, OccShape::Body { dim: 3, .. }));
+    if !has_solid {
+        // A mesh without CAD, for example read from a file: fill its surface.
+        let mut surface = Mesh::new();
+        surface.physical_names = model.mesh.physical_names.clone();
+        for element in model.mesh.elements.iter().filter(|e| e.dimension() == 2) {
+            for id in &element.node_ids {
+                surface.add_node(model.mesh.nodes[id].clone());
+            }
+            surface.add_element(element.clone());
+        }
+        let extent = diagonal(
+            surface
+                .nodes
+                .values()
+                .map(|n| [n.position.x, n.position.y, n.position.z]),
+        );
+        let (size, min) = mesh_sizes(model, options, extent);
+        let mut params = MeshParams::with_size(size);
+        params.min_size = min;
+        model.mesh = fill(&surface, &params)?;
+        return Ok(());
+    }
+
+    let (lo, hi) = model.bbox();
+    let (size, min) = mesh_sizes(model, options, diagonal([lo, hi].into_iter()));
+    let mut params = MeshParams::with_size(size);
+    params.min_size = min;
+    let mut remesh = RemeshOptions::with_size(size);
+    remesh.min_size = min;
+
+    let mut mesh = Mesh::new();
+    mesh.physical_names = model.mesh.physical_names.clone();
+    let mut element_entity = std::collections::BTreeMap::new();
+    for (&tag, shape) in &model.shapes {
+        let OccShape::Body { dim, body } = shape else {
+            continue;
+        };
+        let (surface, _) = surface_remesh(body, &remesh).map_err(meshing_error)?;
+        let part = if *dim == 3 {
+            fill(&surface, &params)?
+        } else {
+            surface
+        };
+        append(&mut mesh, &mut element_entity, &part, tag);
+    }
+    model.mesh = mesh;
+    model.element_entity = element_entity;
+    Ok(())
 }
 
 #[pyfunction]
@@ -56,23 +177,7 @@ pub fn model_mesh_generate(dim: i32) -> PyResult<()> {
                 }
                 Ok(())
             }
-            3 => {
-                let params = mesh_params(model, options);
-                let volume = rmsh_algo::CentroidStarMesher3D
-                    .mesh_3d(&model.mesh, &params)
-                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-                // Keep the surface elements: re-add the 2-D elements of the
-                // synchronized mesh on top of the volume mesh (boundary node
-                // ids are preserved by the centroid-star mesher).
-                let mut combined = volume;
-                for element in &model.mesh.elements {
-                    if element.dimension() == 2 {
-                        combined.add_element(element.clone());
-                    }
-                }
-                model.mesh = combined;
-                Ok(())
-            }
+            3 => generate_volume(options, model),
             other => Err(PyValueError::new_err(format!(
                 "mesh.generate supports dim 2 or 3, got {other}"
             ))),

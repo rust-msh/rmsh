@@ -26,6 +26,15 @@ def approx(a, b, tol):
     assert abs(a - b) <= tol, f"{a} vs {b} (tol {tol})"
 
 
+def tet_volume(t):
+    a, b, c = ([t[i][d] - t[0][d] for d in range(3)] for i in (1, 2, 3))
+    return abs(
+        a[0] * (b[1] * c[2] - b[2] * c[1])
+        - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0])
+    ) / 6.0
+
+
 def main():
     assert rmsh.initialize() is None
 
@@ -85,6 +94,14 @@ def main():
     assert 4 in types, f"expected gmsh Tet4 (4) among {types}"
     assert len(etags[types.index(4)]) > 20
 
+    # the tetrahedra fill the solid and are well shaped
+    by_tag = {t: coords[3 * i : 3 * i + 3] for i, t in enumerate(node_tags)}
+    tets = ntags[types.index(4)]
+    tets = [[by_tag[n] for n in tets[i : i + 4]] for i in range(0, len(tets), 4)]
+    approx(sum(tet_volume(t) for t in tets), expect, 2e-2)
+    longest = max(math.dist(p, q) for t in tets for p in t for q in t)
+    assert longest < 4 * 0.25, f"an edge is {longest} long at size 0.25"
+
     # surface elements exist too
     stypes, _, _ = rmsh.model.mesh.getElements(2)
     assert 2 in stypes, f"expected gmsh Tri3 (2) among {stypes}"
@@ -125,6 +142,37 @@ def main():
     rmsh.model.mesh.generate(2)
     rect_types, _, _ = rmsh.model.mesh.getElements(2)
     assert 2 in rect_types, f"2-D generate must produce Tri3: {rect_types}"
+
+    # ── two solids, physical groups, a default size, a mesh without CAD ─
+    rmsh.model.add("two")
+    first = rmsh.model.occ.addBox(0, 0, 0, 1.0, 1.0, 1.0)
+    second = rmsh.model.occ.addBox(3, 0, 0, 1.0, 1.0, 1.0)
+    group = rmsh.model.addPhysicalGroup(3, [second])
+    rmsh.model.setPhysicalName(3, group, "second")
+    rmsh.model.mesh.generate(3)
+    all_tags = [t for tags in rmsh.model.mesh.getElements()[1] for t in tags]
+    assert len(all_tags) == len(set(all_tags)), "element tags must be unique"
+    n_two = len(rmsh.model.mesh.getElements(3)[1][0])
+    assert first != second and n_two > 100
+    two_path = os.path.join(OUT, "two_rt.msh")
+    rmsh.write(two_path)
+    with open(two_path) as f:
+        text = f.read()
+    assert '"second"' in text
+    lines = text.split("$Elements\n")[1].splitlines()[1:]
+    rows = [line.split() for line in lines if len(line.split()) > 4]
+    tagged = sum(1 for r in rows if r[1] == "4" and r[3] == str(group))
+    assert 0 < tagged < n_two, f"{tagged} of {n_two} tetrahedra are in the group"
+    rmsh.model.remove()
+
+    rmsh.model.add("refill")
+    rmsh.open(msh_path)
+    rmsh.model.mesh.setSize([], 0.25)
+    before = len(rmsh.model.mesh.getElements(2)[1][0])
+    rmsh.model.mesh.generate(3)
+    assert len(rmsh.model.mesh.getElements(2)[1][0]) == before
+    assert len(rmsh.model.mesh.getElements(3)[1][0]) > 100
+    rmsh.model.setCurrent("e2e")
 
     # ── options surface ──────────────────────────────────────────────
     rmsh.option.setNumber("Mesh.MeshSizeMax", 0.3)

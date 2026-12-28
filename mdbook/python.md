@@ -70,7 +70,6 @@ rmsh.model.occ.cut([(3, box)], [(3, hole)])
 rmsh.model.occ.synchronize()
 
 rmsh.model.mesh.generate(3)
-rmsh.model.mesh.optimize()
 rmsh.write("bracket.msh")
 rmsh.finalize()
 ```
@@ -111,7 +110,7 @@ Import/export and synchronization:
 ## `model.mesh`
 
 - `setSize(dimTags, size)`
-- `generate(dim)`: 2 or 3
+- `generate(dim)`: 2 keeps the triangles of `synchronize()`; 3 remeshes the surface of every solid at the target size and fills it with optimized tetrahedra. The size is the smaller of `setSize` and `Mesh.MeshSizeMax`, or a tenth of the model diagonal when neither is set. Solids that touch are meshed separately, so their meshes do not share nodes.
 - `setOrder(order)`
 - `getNodes(dim=-1, tag=-1, includeBoundary=False, returnParametricCoord=False)`
 - `getElements(dim=-1, tag=-1)`

@@ -215,3 +215,16 @@ fn volume_meshes_are_optimized_by_default() {
     assert!((report.volume - surface_volume(&surface)).abs() < 1e-9);
     assert!(surface.nodes.keys().all(|id| mesh.nodes.contains_key(id)));
 }
+
+#[test]
+fn the_default_sizing_does_not_depend_on_the_units() {
+    let count = |k: f64| {
+        let torus = primitives::torus([0.0; 3], [0.0, 0.0, 1.0], k, 0.35 * k).unwrap();
+        let (surface, _) = surface_remesh(&torus, &RemeshOptions::with_size(0.3 * k)).unwrap();
+        surface.elements.len() as f64
+    };
+    let unit = count(1.0);
+    for k in [0.01, 100.0] {
+        assert!((count(k) / unit - 1.0).abs() < 0.05, "scale {k}");
+    }
+}

@@ -52,7 +52,8 @@ pub enum SphereStrategy {
 pub struct RemeshOptions {
     /// The uniform target edge length.
     pub element_size: f64,
-    /// Curvature sizing: `h = curvature_factor / k_max`.
+    /// Curvature sizing: `h = curvature_factor / k_max`, the angle in radians
+    /// an element spans on a circle.
     pub curvature_factor: f64,
     /// Lower clamp on the target size.
     pub min_size: f64,
@@ -63,11 +64,12 @@ pub struct RemeshOptions {
 }
 
 impl RemeshOptions {
-    /// Uniform sizing with curvature refinement bounded to `[h/10, 2h]`.
+    /// Uniform sizing with about 12 elements around a full circle where that is
+    /// finer, bounded to `[h/10, 2h]`.
     pub fn with_size(element_size: f64) -> Self {
         RemeshOptions {
             element_size,
-            curvature_factor: element_size,
+            curvature_factor: 0.5,
             min_size: element_size / 10.0,
             max_size: element_size * 2.0,
             sphere_strategy: SphereStrategy::Auto,
