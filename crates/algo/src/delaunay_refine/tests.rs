@@ -500,7 +500,7 @@ fn boundary_bisection_keeps_the_mesh_valid() {
     }
 }
 
-/// The Bowyer–Watson boundary-edge insertion (`split_edge_bw`) bisects a
+/// The Bowyer–Watson boundary-edge insertion (`plan_split`) bisects a
 /// segment in place, keeps the complex consistent and preserves the volume
 /// and the boundary.
 #[test]
@@ -541,4 +541,154 @@ fn split_edge_is_a_valid_insertion() {
             "the boundary is preserved"
         );
     }
+}
+
+/// A recovered and carved icosphere: every facet is slanted, so the points
+/// computed on them are off their planes by a rounding.
+fn carved_icosphere(level: usize) -> Mesher {
+    let boundary = boundary::Boundary::from_mesh(&icosphere(level)).expect("a valid boundary");
+    let mut m = Mesher::new(boundary).expect("the initial complex");
+    recover::recover_boundary(&mut m).expect("recovery");
+    recover::carve(&mut m).expect("carving");
+    m
+}
+
+/// Every face with a single tetrahedron is a constrained boundary face.
+fn assert_boundary_is_constrained(m: &Mesher, when: &str) {
+    for t in m.cx.alive_tets() {
+        for i in 0..4 {
+            if m.cx.face_neighbor(t, i).is_none() {
+                assert!(
+                    m.cx.is_constrained(face_key(m.cx.face(t, i))),
+                    "a boundary face lost its constraint {when}"
+                );
+            }
+        }
+    }
+}
+
+/// Splitting a slanted facet replaces it by its three parts. Leaving it to
+/// the predicates kept the facet and put a flat tetrahedron behind it.
+#[test]
+fn a_slanted_facet_is_split_without_a_flat_tetrahedron() {
+    let mut m = carved_icosphere(1);
+    let facets = m.singles.clone();
+    let mut splits = 0;
+    for f in facets {
+        let Some(v) = recover::split_facet(&mut m, f) else {
+            continue;
+        };
+        splits += 1;
+        assert!(!m.face_exists(f), "the split facet is gone");
+        for k in 0..3 {
+            let part = face_key([f[k], f[(k + 1) % 3], v]);
+            assert!(m.cx.has_face(part) && m.cx.is_constrained(part));
+        }
+    }
+    assert!(splits > 20, "only {splits} facets were split");
+    m.cx.verify().expect("consistent after the splits");
+    // (the symmetric interior has flat tetrahedra of its own, but none may
+    // lie along the boundary)
+    for t in m.cx.alive_tets().filter(|&t| m.is_flat(t)) {
+        assert!(
+            (0..4).all(|i| m.cx.face_neighbor(t, i).is_some()),
+            "a flat tetrahedron lies along the boundary"
+        );
+    }
+    assert_boundary_is_constrained(&m, "in a facet split");
+}
+
+/// The boundary stays protected through every stage, so neither the volume
+/// nor the shape of a curved domain drifts.
+#[test]
+fn a_curved_boundary_stays_constrained_through_every_stage() {
+    let mut m = carved_icosphere(2);
+    let volume = m.volume();
+    assert_boundary_is_constrained(&m, "in the carving");
+    let params = RefineParams {
+        bisect_boundary: true,
+        ..RefineParams::default()
+    };
+    refine::refine(&mut m, &params).expect("refinement");
+    assert_boundary_is_constrained(&m, "in the refinement");
+    assert!((m.volume() - volume).abs() < 1e-12 * volume);
+    optimize::optimize(&mut m, &params).expect("optimization");
+    assert_boundary_is_constrained(&m, "in the optimization");
+    assert!((m.volume() - volume).abs() < 1e-12 * volume);
+}
+
+/// Restoring the Delaunay property by flips ends, and ends Delaunay when
+/// nothing is constrained.
+#[test]
+fn lawson_flips_restore_the_delaunay_property() {
+    let boundary = boundary::Boundary::from_mesh(&icosphere(2)).expect("a valid boundary");
+    let mut m = Mesher::new(boundary).expect("the initial complex");
+    m.cx.verify_delaunay().expect("Delaunay after insertion");
+    // disturb it: every flip that is geometrically possible, once
+    let mut disturbed = 0;
+    for t in m.cx.alive_tets().collect::<Vec<_>>() {
+        if m.cx.is_alive(t) && m.cx.flip23(t, 0).is_ok() {
+            disturbed += 1;
+        }
+    }
+    assert!(disturbed > 10, "only {disturbed} flips were possible");
+    let count = |m: &Mesher| {
+        let mut open = 0;
+        for t in m.cx.alive_tets() {
+            for i in 0..4 {
+                let Some(nb) = m.cx.face_neighbor(t, i) else {
+                    continue;
+                };
+                let face = m.cx.face(t, i);
+                let apex = m.cx.vertices_of(nb).into_iter().find(|v| !face.contains(v));
+                let [a, b, c, d] = m.cx.points(t);
+                let e = m.cx.pos(apex.expect("an apex"));
+                open += usize::from(crate::predicates::insphere(a, b, c, d, e) == Some(1));
+            }
+        }
+        open
+    };
+    let before = count(&m);
+    recover::lawson(&mut m);
+    m.cx.verify().expect("consistent after the flips");
+    let after = count(&m);
+    assert!(
+        after * 10 <= before,
+        "locally non-Delaunay faces: {before} -> {after}"
+    );
+}
+
+/// The volume optimizer keeps the domain and does not trade away the worst
+/// angle: a collapse may not undo what the relocations gained.
+#[test]
+fn optimizing_a_curved_mesh_keeps_the_volume_and_the_worst_angle() {
+    use crate::mesh_optimize::{MeshQualityOptimizer, mesh_quality_stats};
+    use crate::traits::{MeshOptimizer, OptimizeParams};
+    let surface = icosphere(1);
+    let (mut mesh, _) =
+        Mesher::tetrahedralize(&surface, &RefineParams::default()).expect("the pipeline runs");
+    let before = mesh_quality_stats(&mesh);
+    MeshQualityOptimizer::new()
+        .optimize(&mut mesh, &OptimizeParams::default())
+        .expect("the optimizer runs");
+    let after = mesh_quality_stats(&mesh);
+    assert!((tet_volume(&mesh) - surface_volume(&surface).abs()).abs() < 1e-9);
+    assert!(after.min_dihedral_deg >= before.min_dihedral_deg);
+    assert!(after.sliver_fraction <= before.sliver_fraction);
+}
+
+/// A facet queued twice is split once: the second entry names a facet that
+/// is gone, and inserting its centre again put a second vertex a rounding
+/// away from the first.
+#[test]
+fn a_facet_queued_twice_is_split_once() {
+    let mut m = carved_icosphere(1);
+    m.refining = true;
+    let f = m.singles[0];
+    let p = m.cx.pos(f[0]);
+    m.enc_facets = vec![(f, p), (f, p)];
+    let vertices = m.cx.verts.len();
+    assert!(refine::drain_encroachments(&mut m, &mut 10));
+    assert_eq!(m.cx.verts.len(), vertices + 1);
+    assert_boundary_is_constrained(&m, "in the repeated split");
 }

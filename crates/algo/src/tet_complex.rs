@@ -163,6 +163,19 @@ pub(crate) struct InsertPlan {
     pub(crate) cavity: Vec<TetId>,
 }
 
+/// A validated edge or face split (see [`TetComplex::plan_split`]).
+#[derive(Debug, Clone)]
+pub(crate) struct SplitPlan {
+    /// The vertices of the split edge or face.
+    feature: Vec<u32>,
+    p: [f64; 3],
+    /// The tetrahedra the split replaces.
+    pub(crate) cavity: Vec<TetId>,
+    /// The faces joined to the new vertex, one per new tetrahedron.
+    pub(crate) fan: Vec<[u32; 3]>,
+    split_constrained: Vec<[u32; 3]>,
+}
+
 /// How the ray from a vertex toward another vertex leaves the star of the
 /// first one (see [`TetComplex::find_direction`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,10 +333,7 @@ pub(crate) fn tet_quality(p: [[f64; 3]; 4]) -> TetQuality {
 /// The largest of the six dihedral angles, along the edges the public
 /// helper enumerates for the smallest one.
 fn max_dihedral_deg(p: [[f64; 3]; 4]) -> f64 {
-    dihedral_cosines(p)
-        .iter()
-        .map(|&c| c.clamp(-1.0, 1.0).acos().to_degrees())
-        .fold(0.0, f64::max)
+    max_dihedral_cos(p).acos().to_degrees()
 }
 
 /// The cosine of the largest dihedral angle (the smallest of the six
@@ -480,6 +490,17 @@ impl TetComplex {
             .enumerate()
             .filter(|(_, t)| t.alive)
             .map(|(i, _)| i as TetId)
+    }
+
+    /// The id the next tetrahedron will take. Ids are never reused, so
+    /// [`TetComplex::alive_tets_from`] of it lists what a change created.
+    pub(crate) fn next_tet(&self) -> TetId {
+        self.tets.len() as TetId
+    }
+
+    /// Every live tetrahedron with an id of at least `first`, in id order.
+    pub(crate) fn alive_tets_from(&self, first: TetId) -> impl Iterator<Item = TetId> + '_ {
+        (first..self.next_tet()).filter(|&t| self.is_alive(t))
     }
 
     #[inline]
@@ -778,7 +799,10 @@ impl TetComplex {
                     } else if e.t1 == t {
                         e.t1 = NO_TET;
                     }
-                    e.t0 == NO_TET
+                    // The flag of a domain-boundary face must outlive its
+                    // only tetrahedron: the operation that deletes it fills
+                    // the same solid again and re-creates the face.
+                    e.t0 == NO_TET && !e.constrained
                 }
                 None => false,
             };
@@ -789,6 +813,14 @@ impl TetComplex {
         self.star_tombstones += 4;
         if self.star_tombstones > 2 * (self.alive * 4) + 64 {
             self.rebuild_stars();
+        }
+    }
+
+    /// Forget a constrained face an operation replaced for good (split, or
+    /// flipped inside its surface patch).
+    fn release_face(&mut self, key: [u32; 3]) {
+        if self.faces.get(&key).is_some_and(|e| e.t0 == NO_TET) {
+            self.faces.remove(&key);
         }
     }
 
@@ -1143,6 +1175,31 @@ impl TetComplex {
         Ok(InsertPlan { cavity })
     }
 
+    /// Whether the planned insertion of `p` would split a constrained face
+    /// other than `except`: one interior to the cavity, or one on its
+    /// boundary with `p` in its plane.
+    pub(crate) fn splits_constrained_face(
+        &self,
+        p: [f64; 3],
+        plan: &InsertPlan,
+        except: Option<[u32; 3]>,
+    ) -> bool {
+        let inside: HashSet<TetId> = plan.cavity.iter().copied().collect();
+        plan.cavity.iter().any(|&t| {
+            (0..4).any(|i| {
+                let face = self.face(t, i);
+                let key = face_key(face);
+                if Some(key) == except || !self.is_constrained(key) {
+                    return false;
+                }
+                let fp = self.face_points(face);
+                self.face_neighbor(t, i)
+                    .is_some_and(|nb| inside.contains(&nb))
+                    || orient3d(fp[0], fp[1], fp[2], p) == Some(0)
+            })
+        })
+    }
+
     /// Replace the planned cavity by the fan from the new vertex `p` (every
     /// planned tetrahedron must still be alive).
     pub(crate) fn commit_insertion(
@@ -1302,6 +1359,7 @@ impl TetComplex {
             new_tets.push(self.create_tet([f[0], f[1], f[2], vertex])?);
         }
         for f in split_constrained {
+            self.release_face(face_key(f));
             for (x, y) in [(0usize, 1usize), (1, 2), (2, 0)] {
                 self.constrain_face(face_key([f[x], f[y], vertex]));
             }
@@ -1313,27 +1371,37 @@ impl TetComplex {
         })
     }
 
-    /// Insert `p` exactly on an existing edge `[a, b]` through a Bowyer–Watson
-    /// cavity (TetGen's `splitseg` insertion): the cavity starts from the edge
-    /// ring and grows through unconstrained faces to every tetrahedron whose
-    /// circumball contains `p`; it is pruned to the star-shaped part, then
-    /// re-triangulated from `p`. A cavity boundary face through `[a, b]` is
-    /// split by `p` (its constraint moves to the two halves); every other
-    /// boundary face is fanned. `p` must lie strictly between the endpoints.
-    pub(crate) fn split_edge_bw(
-        &mut self,
-        a: u32,
-        b: u32,
-        p: [f64; 3],
-        kind: VertexKind,
-        node_id: u64,
-    ) -> TetResult<Inserted> {
+    /// Insert `p` on an existing `feature` — an edge (two vertices) or a face
+    /// (three) — through a Bowyer–Watson cavity (TetGen's `splitseg` /
+    /// `splitsub` insertion): the cavity starts from the tetrahedra around the
+    /// feature and grows through unconstrained faces to every tetrahedron
+    /// whose circumball contains `p`; it is pruned to the star-shaped part,
+    /// then re-triangulated from `p`. A cavity boundary face through the
+    /// feature is split by `p` (its constraint moves to the parts); every
+    /// other boundary face is fanned. `p` must lie strictly inside the
+    /// feature — up to rounding: that the feature is split is prescribed, not
+    /// derived from the coordinates. A point of a slanted face is hardly ever
+    /// exactly in its plane, and an insertion that asks the predicates leaves
+    /// the face whole, with a flat tetrahedron behind it.
+    ///
+    /// This is the planning half: it leaves the complex untouched, so the
+    /// caller can inspect the outcome and drop the plan for free. A plan that
+    /// would swallow a constrained face not through the feature is refused.
+    pub(crate) fn plan_split(&mut self, feature: &[u32], p: [f64; 3]) -> TetResult<SplitPlan> {
         if self.has_position(p) {
             return Err(TetError::Duplicate);
         }
-        let ring = self.edge_ring(a, b).ok_or(TetError::Invalid)?;
-        let start = *ring.tets.first().ok_or(TetError::Invalid)?;
-        // 1. strict Bowyer–Watson cavity from the ring, through unconstrained
+        let around: Vec<TetId> = match *feature {
+            [a, b] => self.edge_ring(a, b).ok_or(TetError::Invalid)?.tets,
+            [a, b, c] => {
+                let (t0, t1) = self.face_tets(face_key([a, b, c]));
+                t0.into_iter().chain(t1).collect()
+            }
+            _ => return Err(TetError::Invalid),
+        };
+        let start = *around.first().ok_or(TetError::Invalid)?;
+        let through = |face: &[u32; 3]| feature.iter().all(|v| face.contains(v));
+        // 1. strict Bowyer–Watson cavity from there, through unconstrained
         //    faces only
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
@@ -1343,7 +1411,7 @@ impl TetComplex {
         let epoch = self.epoch;
         let mut cavity: Vec<TetId> = Vec::new();
         let mut queue = VecDeque::new();
-        for &t in &ring.tets {
+        for &t in &around {
             if self.marks[t as usize] != epoch {
                 self.marks[t as usize] = epoch;
                 queue.push_back(t);
@@ -1368,8 +1436,8 @@ impl TetComplex {
                 }
             }
         }
-        // 2. prune to the star-shaped part; a face through [a, b] is split by
-        //    `p` and is always accepted
+        // 2. prune to the star-shaped part; a face through the feature is
+        //    split by `p` and is always accepted
         loop {
             let mut bad: Vec<TetId> = Vec::new();
             for &t in &cavity {
@@ -1379,7 +1447,7 @@ impl TetComplex {
                     if nb.is_some_and(|nb| self.marks[nb as usize] == epoch) {
                         continue; // interior to the cavity
                     }
-                    if face.contains(&a) && face.contains(&b) {
+                    if through(&face) {
                         continue;
                     }
                     if !self.face_accepted(face, nb, p)? {
@@ -1404,21 +1472,14 @@ impl TetComplex {
                 }
             });
         }
-        // 3. the fan faces and the constrained faces on the cavity boundary
+        // 3. the fan faces and the constrained faces `p` splits
         let mut fan: Vec<[u32; 3]> = Vec::with_capacity(cavity.len() * 2 + 4);
         let mut split_constrained: Vec<[u32; 3]> = Vec::new();
-        let mut kept_constrained: Vec<[u32; 3]> = Vec::new();
         for &t in &cavity {
             for i in 0..4 {
                 let face = self.face(t, i);
                 let key = face_key(face);
-                if self
-                    .face_neighbor(t, i)
-                    .is_some_and(|nb| self.marks[nb as usize] == epoch)
-                {
-                    continue; // interior to the cavity
-                }
-                if face.contains(&a) && face.contains(&b) {
+                if through(&face) {
                     if self.is_constrained(key)
                         && !split_constrained.iter().any(|g| face_key(*g) == key)
                     {
@@ -1426,8 +1487,14 @@ impl TetComplex {
                     }
                     continue; // split by `p`, not fanned
                 }
-                if self.is_constrained(key) {
-                    kept_constrained.push(face);
+                if self
+                    .face_neighbor(t, i)
+                    .is_some_and(|nb| self.marks[nb as usize] == epoch)
+                {
+                    if self.is_constrained(key) {
+                        return Err(TetError::Invalid);
+                    }
+                    continue; // interior to the cavity
                 }
                 let fp = self.face_points(face);
                 match orient3d(fp[0], fp[1], fp[2], p).ok_or(TetError::Arithmetic)? {
@@ -1437,28 +1504,41 @@ impl TetComplex {
                 }
             }
         }
-        for &t in &cavity {
-            self.marks[t as usize] = 0;
+        Ok(SplitPlan {
+            feature: feature.to_vec(),
+            p,
+            cavity,
+            fan,
+            split_constrained,
+        })
+    }
+
+    /// Carry out a [`TetComplex::plan_split`] plan (nothing may have changed
+    /// in between).
+    pub(crate) fn commit_split(
+        &mut self,
+        plan: &SplitPlan,
+        kind: VertexKind,
+        node_id: u64,
+    ) -> TetResult<Inserted> {
+        for &t in &plan.cavity {
             self.delete_tet(t);
         }
-        let vertex = self.add_vertex(p, kind, node_id);
-        let mut new_tets = Vec::with_capacity(fan.len());
-        for f in fan {
+        let vertex = self.add_vertex(plan.p, kind, node_id);
+        let mut new_tets = Vec::with_capacity(plan.fan.len());
+        for f in &plan.fan {
             new_tets.push(self.create_tet([f[0], f[1], f[2], vertex])?);
         }
-        // a boundary face reused by the fan keeps its constraint (its face
-        // entry was removed with the old tetrahedron)
-        for f in kept_constrained {
-            self.constrain_face(face_key(f));
-        }
-        for f in split_constrained {
-            let x = f
-                .iter()
-                .copied()
-                .find(|&y| y != a && y != b)
-                .ok_or(TetError::Invalid)?;
-            self.constrain_face(face_key([a, vertex, x]));
-            self.constrain_face(face_key([vertex, b, x]));
+        for f in &plan.split_constrained {
+            self.release_face(face_key(*f));
+            // each part has the new vertex in place of one of the feature's;
+            // inside a cavity that extends to both sides a part may be missing
+            for &old in &plan.feature {
+                let part = face_key(f.map(|v| if v == old { vertex } else { v }));
+                if self.has_face(part) {
+                    self.constrain_face(part);
+                }
+            }
         }
         Ok(Inserted {
             vertex,
@@ -1494,20 +1574,17 @@ impl TetComplex {
             return Err(TetError::Invalid);
         }
         let (pd, pe) = (self.pos(d), self.pos(e));
-        for j in 0..4 {
-            if j == i {
-                continue;
-            }
-            let s = self.face_points(self.face(t, j));
-            if orient3d(s[0], s[1], s[2], pe).ok_or(TetError::Arithmetic)? != -1 {
-                return Err(TetError::Invalid);
-            }
-            let s2 = self.face_points(self.face(t2, j));
-            if face_key(self.face(t2, j)) == key {
-                return Err(TetError::Invalid);
-            }
-            if orient3d(s2[0], s2[1], s2[2], pd).ok_or(TetError::Arithmetic)? != -1 {
-                return Err(TetError::Invalid);
+        // The shared face has its own local index in each tetrahedron: the
+        // side faces of `t2` are the ones not opposite `e`.
+        for (tet, apex, other) in [(t, d, pe), (t2, e, pd)] {
+            for j in 0..4 {
+                if self.tets[tet as usize].v[j] == apex {
+                    continue; // the shared face
+                }
+                let s = self.face_points(self.face(tet, j));
+                if orient3d(s[0], s[1], s[2], other).ok_or(TetError::Arithmetic)? != -1 {
+                    return Err(TetError::Invalid);
+                }
             }
         }
         let mut oriented = [[0u32; 4]; 3];
@@ -1549,17 +1626,11 @@ impl TetComplex {
                 constrained.push(k);
             }
         }
-        match constrained.as_slice() {
-            [] => {}
-            [i, j] => {
-                let k = if *j == ((*i + 1) % 3) { *i } else { *j };
-                let (l0, l1) = (ring.link[*i], ring.link[*j]);
-                let _ = k;
-                self.constrain_face(face_key([a, l0, l1]));
-                self.constrain_face(face_key([b, l0, l1]));
-            }
+        let handed_over = match constrained.as_slice() {
+            [] => None,
+            [i, j] => Some((ring.link[*i], ring.link[*j])),
             _ => return Err(TetError::Invalid),
-        }
+        };
         let (px, py, pz) = (self.pos(x), self.pos(y), self.pos(z));
         let oa = orient3d(px, py, pz, self.pos(a)).ok_or(TetError::Arithmetic)?;
         let ob = orient3d(px, py, pz, self.pos(b)).ok_or(TetError::Arithmetic)?;
@@ -1573,12 +1644,18 @@ impl TetComplex {
         for t in ring.tets {
             self.delete_tet(t);
         }
-        oriented
-            .iter()
-            .try_fold(Vec::with_capacity(2), |mut out, tri| {
-                out.push(self.create_tet(*tri)?);
-                Ok(out)
-            })
+        let mut out = Vec::with_capacity(2);
+        for quad in oriented {
+            out.push(self.create_tet(quad)?);
+        }
+        // only a flip that happened moves the surface patch
+        if let Some((l0, l1)) = handed_over {
+            self.release_face(face_key([a, b, l0]));
+            self.release_face(face_key([a, b, l1]));
+            self.constrain_face(face_key([a, l0, l1]));
+            self.constrain_face(face_key([b, l0, l1]));
+        }
+        Ok(out)
     }
 
     /// 4-to-4 flip (TetGen's flat case of `flipnm`): the ring of four

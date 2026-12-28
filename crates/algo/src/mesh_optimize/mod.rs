@@ -82,7 +82,8 @@
 //!   endpoints must equal exactly the apex set of the edge ring), and a
 //!   geometric simulation of the merge — every surviving affected tet must
 //!   keep positive signed volume and a minimum dihedral of at least
-//!   `floor = clamp(threshold/10, 0.5°, 5°)`.
+//!   `floor = clamp(threshold/10, 0.5°, 5°)`, and below `threshold` it may
+//!   not be worse than the elements the merge replaces.
 //! * **Node insertion** — deliberately NOT part of the v1 volume optimizer.
 //!   The skeleton's "insert into the worst element" todo is resolved to a
 //!   documented total error path: interior-point insertion cannot repair the
@@ -98,7 +99,7 @@
 //! # The corner-diagonal spindle family (per-family quality baseline)
 //!
 //! The charter `p95 radius-edge <= 2.0` gate is NOT met on the unit-box
-//! fixture (measured 6.107 after optimization, 2026-10-13) — by DECISION,
+//! fixture (measured 4.492 after optimization) — by DECISION,
 //! not by omission (the P3-tail spindle card, 2026-10-13). The probe of
 //! the optimized box shows the residual concentrated in the corner-
 //! diagonal spindle family: 18 of 74 tets score radius-edge > 3.0, every
@@ -115,8 +116,8 @@
 //! Resolution: per-family baseline, the form the charter itself sanctions
 //! (the charter quality gate reads "p95 radius-edge <= 2.0 ... pinned into
 //! the corpus per scenario family"). The box family's baseline is the
-//! measured 6.107 (pinned ±0.05 in the fixture test) with the charter's
-//! OTHER gates holding (min dihedral 20.6 >= 5, slivers 0). The upgrade
+//! measured 4.492 (pinned ±0.05 in the fixture test) with the charter's
+//! OTHER gates holding (min dihedral 20.3 >= 5, slivers 0). The upgrade
 //! path if a consumer needs sub-6 p95 on boxes is composite multi-flip
 //! machinery — 4-4 and 5-6 flips retetrahedralizing a boundary-edge pocket
 //! in several bistellar steps, or annealing acceptance over flip
@@ -179,37 +180,32 @@ pub fn signed_volume_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> 
     dot3(ad, cross3(bd, cd)) / 6.0
 }
 
-/// Dihedral angle at edge `(p, q)` between the faces `(p,q,r)` and `(p,q,s)`
-/// (degrees). Zero for degenerate (collinear) input.
-fn dihedral_angle(p: [f64; 3], q: [f64; 3], r: [f64; 3], s: [f64; 3]) -> f64 {
-    let pq = sub3(q, p);
-    let pr = sub3(r, p);
-    let ps = sub3(s, p);
-    let n1 = cross3(pq, pr);
-    let n2 = cross3(pq, ps);
-    let dot = dot3(n1, n2);
-    let l1 = len3(n1);
-    let l2 = len3(n2);
-    if l1 < 1e-15 || l2 < 1e-15 {
-        return 0.0;
-    }
-    (dot / (l1 * l2)).clamp(-1.0, 1.0).acos().to_degrees()
-}
-
 /// Minimum dihedral angle of a tetrahedron over its 6 edges (degrees).
 pub fn min_dihedral_deg_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    let edges = [
-        (a, b, c, d),
-        (a, c, b, d),
-        (a, d, b, c),
-        (b, c, a, d),
-        (b, d, a, c),
-        (c, d, a, b),
+    // Every dihedral angle lies between two of the four faces; with the unit
+    // normals `n` all outward (or all inward) its cosine is `-n_i . n_j`. The
+    // smallest angle has the largest cosine, so one `acos` serves them all.
+    let (ab, ac, ad) = (sub3(b, a), sub3(c, a), sub3(d, a));
+    let mut n = [
+        cross3(ab, ac),
+        cross3(ac, ad),
+        cross3(ad, ab),
+        cross3(sub3(d, b), sub3(c, b)),
     ];
-    edges
-        .iter()
-        .map(|&(p, q, r, s)| dihedral_angle(p, q, r, s))
-        .fold(f64::MAX, f64::min)
+    for v in &mut n {
+        let l = len3(*v);
+        if l < 1e-15 {
+            return 0.0; // a degenerate face
+        }
+        *v = v.map(|x| x / l);
+    }
+    let mut min_dot = f64::INFINITY;
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            min_dot = min_dot.min(dot3(n[i], n[j]));
+        }
+    }
+    (-min_dot).clamp(-1.0, 1.0).acos().to_degrees()
 }
 
 /// Solve a 3x3 linear system by Gaussian elimination with partial pivoting.
@@ -273,9 +269,11 @@ pub fn radius_edge_ratio_tet(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3])
     let mut lmin = f64::MAX;
     for i in 0..4 {
         for j in (i + 1)..4 {
-            lmin = lmin.min(len3(sub3(pts[i], pts[j])));
+            let e = sub3(pts[i], pts[j]);
+            lmin = lmin.min(dot3(e, e));
         }
     }
+    let lmin = lmin.sqrt();
     if lmin < VOL_EPS {
         return f64::INFINITY;
     }
@@ -391,15 +389,16 @@ fn affected_quality(tm: &TetMesh, tets: &[[u32; 4]], metric: QualityMetric) -> O
     Some((primary, secondary))
 }
 
-/// Strict lexicographic improvement of a quality tuple.
+/// Strict lexicographic improvement of a quality tuple (both components are
+/// goodness values: higher is better).
 fn quality_tuple_better(new: (f64, f64), old: (f64, f64)) -> bool {
-    (new.0 > old.0 + 1e-6) || ((new.0 - old.0).abs() <= 1e-6 && new.1 < old.1 - 1e-9)
+    (new.0 > old.0 + 1e-6) || ((new.0 - old.0).abs() <= 1e-6 && new.1 > old.1 + 1e-9)
 }
 
 /// Hold-or-improve: the primary may not degrade (beyond slack), and when it
 /// is not strictly improving the secondary may not degrade either.
 fn quality_tuple_holds(new: (f64, f64), old: (f64, f64)) -> bool {
-    new.0 >= old.0 - 1e-6 && (new.0 > old.0 + 1e-6 || new.1 <= old.1 + 1e-9)
+    new.0 >= old.0 - 1e-6 && (new.0 > old.0 + 1e-6 || new.1 >= old.1 - 1e-9)
 }
 
 /// Sliver-relaxed acceptance, mirroring the `sliver_relaxed_improves`
@@ -740,7 +739,12 @@ impl MeshQualityOptimizer {
             );
 
             if self.config.edge_collapse {
-                let out = edge_collapse_pass(&mut tm, collapse_threshold, floor_deg);
+                let out = edge_collapse_pass(
+                    &mut tm,
+                    collapse_threshold,
+                    floor_deg,
+                    self.config.threshold,
+                );
                 stats.collapses += out.collapses;
                 stats.tets_removed_by_collapse += out.tets_removed;
             }
@@ -808,6 +812,8 @@ impl MeshOptimizer for MeshQualityOptimizer {
 // ─── TetMesh plumbing ─────────────────────────────────────────────────────────
 
 /// Re-orient every tet to positive signed volume; error on zero-volume tets.
+/// Zero is relative to the tet's own size where that is small: a sound tet
+/// with edges of `1e-5` has a volume of about [`VOL_EPS`].
 ///
 /// Returns the number of tets whose node order was flipped.
 pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgoError> {
@@ -818,10 +824,17 @@ pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgo
         let c = tm.nodes[tet.nodes[2] as usize];
         let d = tm.nodes[tet.nodes[3] as usize];
         let v = signed_volume_tet(a, b, c, d);
-        if v < -VOL_EPS {
+        let longest = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
+            .iter()
+            .map(|&(p, q)| len3(sub3(p, q)))
+            .fold(0.0, f64::max);
+        let eps = VOL_EPS * longest.powi(3).min(1.0);
+        if v < -eps {
             tet.nodes.swap(2, 3);
+            // face `i` is opposite node `i`: the neighbour links move along
+            tet.neighbors.swap(2, 3);
             flipped += 1;
-        } else if v <= VOL_EPS {
+        } else if v <= eps {
             return Err(MeshAlgoError::Generation(format!(
                 "degenerate (zero-volume) tetrahedron with nodes {:?}",
                 tet.nodes
@@ -965,24 +978,101 @@ pub(crate) fn mesh_worst_quality_tuple(tm: &TetMesh, metric: QualityMetric) -> (
     affected_quality(tm, &nodes, metric).unwrap_or((f64::MAX, f64::MAX))
 }
 
-/// Nodes sharing a tet with `x`, excluding `x` itself.
-fn vertex_neighbors(tm: &TetMesh, x: u32) -> HashSet<u32> {
-    let mut set = HashSet::new();
-    for tet in &tm.tets {
-        if tet.nodes.contains(&x) {
+/// Node → incident tets, kept current through the topology edits of a pass so
+/// that every candidate costs its star instead of a scan of the whole mesh.
+///
+/// It owns the edits: they reproduce the `swap_remove` / `push` order of the
+/// tet table exactly, and leave the *neighbour* table stale — a pass rebuilds
+/// that once, when its sweep is done (nothing reads it in between).
+struct Incidence {
+    of_node: Vec<Vec<u32>>,
+}
+
+impl Incidence {
+    fn new(tm: &TetMesh) -> Self {
+        let mut of_node = vec![Vec::new(); tm.nodes.len()];
+        for (ti, tet) in tm.tets.iter().enumerate() {
             for &n in &tet.nodes {
-                if n != x {
-                    set.insert(n);
+                of_node[n as usize].push(ti as u32);
+            }
+        }
+        Self { of_node }
+    }
+
+    fn tets_of(&self, x: u32) -> &[u32] {
+        &self.of_node[x as usize]
+    }
+
+    /// The tets containing every node of `nodes`, in ascending index order.
+    fn tets_with(&self, tm: &TetMesh, nodes: &[u32]) -> Vec<u32> {
+        let Some(fewest) = nodes.iter().min_by_key(|&&n| self.tets_of(n).len()) else {
+            return Vec::new();
+        };
+        let mut out: Vec<u32> = self
+            .tets_of(*fewest)
+            .iter()
+            .copied()
+            .filter(|&ti| {
+                let tet = &tm.tets[ti as usize].nodes;
+                nodes.iter().all(|n| tet.contains(n))
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Nodes sharing a tet with `x`, excluding `x` itself.
+    fn neighbors(&self, tm: &TetMesh, x: u32) -> HashSet<u32> {
+        self.tets_of(x)
+            .iter()
+            .flat_map(|&ti| tm.tets[ti as usize].nodes)
+            .filter(|&n| n != x)
+            .collect()
+    }
+
+    /// Remove `tets` (ascending), highest index first, each by `swap_remove`.
+    fn remove(&mut self, tm: &mut TetMesh, tets: &[u32]) {
+        for &ti in tets.iter().rev() {
+            for n in tm.tets[ti as usize].nodes {
+                self.of_node[n as usize].retain(|&t| t != ti);
+            }
+            let last = tm.tets.len() as u32 - 1;
+            if ti != last {
+                for n in tm.tets[last as usize].nodes {
+                    for t in &mut self.of_node[n as usize] {
+                        if *t == last {
+                            *t = ti;
+                        }
+                    }
+                }
+            }
+            tm.tets.swap_remove(ti as usize);
+        }
+    }
+
+    fn push(&mut self, tm: &mut TetMesh, nodes: [u32; 4]) {
+        let ti = tm.tets.len() as u32;
+        for n in nodes {
+            self.of_node[n as usize].push(ti);
+        }
+        tm.tets.push(Tet {
+            nodes,
+            neighbors: [u32::MAX; 4],
+        });
+    }
+
+    /// Retarget every reference to `from` at `to` (no tet may hold both).
+    fn merge(&mut self, tm: &mut TetMesh, from: u32, to: u32) {
+        let moved = std::mem::take(&mut self.of_node[from as usize]);
+        for &ti in &moved {
+            for n in &mut tm.tets[ti as usize].nodes {
+                if *n == from {
+                    *n = to;
                 }
             }
         }
+        self.of_node[to as usize].extend(moved);
     }
-    set
-}
-
-/// Number of tets containing node `x`.
-fn count_tets_with_node(tm: &TetMesh, x: u32) -> usize {
-    tm.tets.iter().filter(|t| t.nodes.contains(&x)).count()
 }
 
 // ─── Pass 1: edge collapse ────────────────────────────────────────────────────
@@ -1009,11 +1099,13 @@ pub(crate) fn edge_collapse_pass(
     tm: &mut TetMesh,
     threshold: f64,
     floor_deg: f64,
+    target_deg: f64,
 ) -> CollapseOutcome {
     let mut out = CollapseOutcome::default();
     for _sweep in 0..16 {
         let bnd = boundary_node_set(tm);
         let edge_keys: Vec<[u32; 2]> = tet_edge_map(tm).into_keys().collect();
+        let mut incidence = Incidence::new(tm);
         let mut accepted = 0usize;
 
         for [u, v] in edge_keys {
@@ -1023,13 +1115,7 @@ pub(crate) fn edge_collapse_pass(
             }
             // Current edge ring: all tets containing both endpoints. A
             // manifold interior edge has a ring of >= 3 tets.
-            let ring: Vec<u32> = tm
-                .tets
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| t.nodes.contains(&u) && t.nodes.contains(&v))
-                .map(|(i, _)| i as u32)
-                .collect();
+            let ring = incidence.tets_with(tm, &[u, v]);
             if ring.len() < 3 {
                 continue;
             }
@@ -1047,8 +1133,8 @@ pub(crate) fn edge_collapse_pass(
             } else if vb {
                 (v, u)
             } else {
-                let cu = count_tets_with_node(tm, u);
-                let cv = count_tets_with_node(tm, v);
+                let cu = incidence.tets_of(u).len();
+                let cv = incidence.tets_of(v).len();
                 if cu > cv || (cu == cv && u < v) {
                     (u, v)
                 } else {
@@ -1058,8 +1144,8 @@ pub(crate) fn edge_collapse_pass(
 
             // Link condition (vertex-link form): the common neighbours of the
             // endpoints must be exactly the apex set of the ring.
-            let n_keep = vertex_neighbors(tm, keep);
-            let n_remove = vertex_neighbors(tm, remove);
+            let n_keep = incidence.neighbors(tm, keep);
+            let n_remove = incidence.neighbors(tm, remove);
             let common: HashSet<u32> = n_keep.intersection(&n_remove).copied().collect();
             let mut apexes: HashSet<u32> = HashSet::new();
             for &ti in &ring {
@@ -1073,51 +1159,44 @@ pub(crate) fn edge_collapse_pass(
                 continue;
             }
 
-            // Geometric simulation: every tet touched by the merge (contains
-            // keep or remove, outside the ring) must keep positive volume and
-            // at least `floor_deg` minimum dihedral.
-            let ring_set: HashSet<u32> = ring.iter().copied().collect();
-            let mut ok = true;
-            for (ti, t) in tm.tets.iter().enumerate() {
-                if ring_set.contains(&(ti as u32)) {
-                    continue;
-                }
-                if t.nodes.contains(&keep) || t.nodes.contains(&remove) {
-                    let nodes = t.nodes.map(|n| if n == remove { keep } else { n });
-                    let a = tm.nodes[nodes[0] as usize];
-                    let b = tm.nodes[nodes[1] as usize];
-                    let c = tm.nodes[nodes[2] as usize];
-                    let d = tm.nodes[nodes[3] as usize];
-                    if signed_volume_tet(a, b, c, d) <= VOL_EPS
-                        || min_dihedral_deg_tet(a, b, c, d) < floor_deg
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
+            // Geometric simulation: every tet the merge retargets (contains
+            // `remove`, outside the ring) must keep positive volume and at
+            // least `floor_deg` minimum dihedral.
+            // Beyond the floor it must not undo what the other passes gained:
+            // below `target_deg` the merge may not be worse than what it
+            // replaces. (`keep`'s own tets do not change.)
+            let before = incidence
+                .tets_of(remove)
+                .iter()
+                .map(|&ti| {
+                    let [a, b, c, d] = tm.tets[ti as usize].nodes.map(|n| tm.nodes[n as usize]);
+                    min_dihedral_deg_tet(a, b, c, d)
+                })
+                .fold(target_deg, f64::min);
+            let bound = floor_deg.max(before);
+            let ok = incidence
+                .tets_of(remove)
+                .iter()
+                .filter(|ti| !ring.contains(ti))
+                .all(|&ti| {
+                    let nodes = tm.tets[ti as usize].nodes;
+                    let [a, b, c, d] =
+                        nodes.map(|n| tm.nodes[if n == remove { keep } else { n } as usize]);
+                    signed_volume_tet(a, b, c, d) > VOL_EPS
+                        && min_dihedral_deg_tet(a, b, c, d) >= bound
+                });
             if !ok {
                 continue;
             }
 
-            // Apply: delete the ring (descending for swap_remove safety),
-            // retarget `remove` → `keep`, rebuild.
-            let mut ring_sorted = ring;
-            ring_sorted.sort_unstable();
-            ring_sorted.reverse();
-            for &ti in &ring_sorted {
-                tm.tets.swap_remove(ti as usize);
-            }
-            for t in tm.tets.iter_mut() {
-                for n in t.nodes.iter_mut() {
-                    if *n == remove {
-                        *n = keep;
-                    }
-                }
-            }
-            tm.build_neighbors();
+            // Apply: delete the ring, retarget `remove` → `keep`.
+            incidence.remove(tm, &ring);
+            incidence.merge(tm, remove, keep);
             accepted += 1;
-            out.tets_removed += ring_set.len();
+            out.tets_removed += ring.len();
+        }
+        if accepted > 0 {
+            tm.build_neighbors();
         }
 
         out.collapses += accepted;
@@ -1176,20 +1255,18 @@ pub(crate) fn segment_pierces_triangle(p: [f64; 3], q: [f64; 3], tri: [[f64; 3];
 /// `apex_a`, the other `apex_b`. Returns their indices or `None`.
 fn find_face_pair(
     tm: &TetMesh,
+    incidence: &Incidence,
     face: [u32; 3],
     apex_a: u32,
     apex_b: u32,
-) -> Option<(usize, usize)> {
+) -> Option<(u32, u32)> {
     let mut ti = None;
     let mut tj = None;
-    for (i, t) in tm.tets.iter().enumerate() {
-        let has_face = face.iter().all(|n| t.nodes.contains(n));
-        if !has_face {
-            continue;
-        }
-        if t.nodes.contains(&apex_a) {
+    for i in incidence.tets_with(tm, &face) {
+        let nodes = &tm.tets[i as usize].nodes;
+        if nodes.contains(&apex_a) {
             ti = Some(i);
-        } else if t.nodes.contains(&apex_b) {
+        } else if nodes.contains(&apex_b) {
             tj = Some(i);
         }
         if ti.is_some() && tj.is_some() {
@@ -1231,13 +1308,14 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
             }
         }
 
+        let mut incidence = Incidence::new(tm);
         let mut any = false;
         for (face, apex_a, apex_b) in candidates {
             if apex_a == apex_b {
                 continue;
             }
             // Re-locate the pair in the current (churned) mesh.
-            let Some((ti, tj)) = find_face_pair(tm, face, apex_a, apex_b) else {
+            let Some((ti, tj)) = find_face_pair(tm, &incidence, face, apex_a, apex_b) else {
                 continue;
             };
             let pa = tm.nodes[apex_a as usize];
@@ -1275,7 +1353,7 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
             // Acceptance: strict lexicographic improvement of the affected
             // set, or the sliver-relaxed gate (strong radius-edge reduction
             // with bounded primary regression) for corner-diagonal slivers.
-            let old_set = [tm.tets[ti].nodes, tm.tets[tj].nodes];
+            let old_set = [tm.tets[ti as usize].nodes, tm.tets[tj as usize].nodes];
             let Some(old_q) = affected_quality(tm, &old_set, metric) else {
                 continue;
             };
@@ -1283,16 +1361,10 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
                 continue;
             };
             if quality_tuple_better(new_q, old_q) || quality_tuple_sliver_relaxed(new_q, old_q) {
-                let (hi, lo) = if ti > tj { (ti, tj) } else { (tj, ti) };
-                tm.tets.swap_remove(hi);
-                tm.tets.swap_remove(lo);
+                incidence.remove(tm, &[ti.min(tj), ti.max(tj)]);
                 for t in new_tets {
-                    tm.tets.push(Tet {
-                        nodes: t,
-                        neighbors: [u32::MAX; 4],
-                    });
+                    incidence.push(tm, t);
                 }
-                tm.build_neighbors();
                 swaps += 1;
                 any = true;
             }
@@ -1300,6 +1372,7 @@ pub(crate) fn edge_swap_pass(tm: &mut TetMesh, metric: QualityMetric) -> usize {
         if !any {
             break;
         }
+        tm.build_neighbors();
     }
     swaps
 }
@@ -1326,20 +1399,20 @@ pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> 
                 candidates.push(key);
             }
         }
+        let mut incidence = Incidence::new(tm);
         let mut any = false;
         for [u, v] in candidates {
             // Re-derive the ring in the current (churned) mesh; the three
             // opposite vertices must be distinct and pairwise connected by
             // the shared faces (i.e. they form the opposite triangle).
-            let mut ring: Vec<[u32; 4]> = Vec::new();
-            for t in &tm.tets {
-                if t.nodes.contains(&u) && t.nodes.contains(&v) {
-                    ring.push(t.nodes);
-                }
-            }
-            if ring.len() != 3 {
+            let ring_tets = incidence.tets_with(tm, &[u, v]);
+            if ring_tets.len() != 3 {
                 continue;
             }
+            let ring: Vec<[u32; 4]> = ring_tets
+                .iter()
+                .map(|&ti| tm.tets[ti as usize].nodes)
+                .collect();
             let mut opposite: Vec<u32> = Vec::new();
             for nodes in &ring {
                 let opp: Vec<u32> = nodes
@@ -1403,26 +1476,10 @@ pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> 
                 continue;
             };
             if quality_tuple_better(new_q, old_q) || quality_tuple_sliver_relaxed(new_q, old_q) {
-                // Remove the ring tets (descending for swap_remove safety),
-                // push the pair, rebuild.
-                let mut remove: Vec<u32> = Vec::new();
-                for (ti, t) in tm.tets.iter().enumerate() {
-                    if t.nodes.contains(&u) && t.nodes.contains(&v) {
-                        remove.push(ti as u32);
-                    }
-                }
-                remove.sort_unstable();
-                remove.reverse();
-                for ti in remove {
-                    tm.tets.swap_remove(ti as usize);
-                }
+                incidence.remove(tm, &ring_tets);
                 for t in new_tets {
-                    tm.tets.push(Tet {
-                        nodes: t,
-                        neighbors: [u32::MAX; 4],
-                    });
+                    incidence.push(tm, t);
                 }
-                tm.build_neighbors();
                 flips += 1;
                 any = true;
             }
@@ -1430,6 +1487,7 @@ pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> 
         if !any {
             break;
         }
+        tm.build_neighbors();
     }
     flips
 }
@@ -1437,8 +1495,9 @@ pub(crate) fn edge_removal_pass_3_2(tm: &mut TetMesh, metric: QualityMetric) -> 
 // ─── Pass 3: node relocation ──────────────────────────────────────────────────
 
 /// One golden-section maximization of `f` over `[lo, hi]` (unimodal
-/// assumption; 24 iterations, ratio 0.618 — the `optimizeMeshGRegion`
-/// search scheme).
+/// assumption; ratio 0.618 — the `optimizeMeshGRegion` search scheme). Ten
+/// iterations place the node within 1% of the bracket; the following sweeps
+/// search again from there, so a finer line search only costs time.
 fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_894_9;
     let (mut a, mut b) = (lo, hi);
@@ -1446,7 +1505,7 @@ fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
     let mut d = a + PHI * (b - a);
     let mut fc = f(c);
     let mut fd = f(d);
-    for _ in 0..24 {
+    for _ in 0..10 {
         if fc > fd {
             b = d;
             d = c;
@@ -1558,7 +1617,7 @@ pub(crate) fn relocate_candidate_for_node(
         let mut p = best;
         p[axis] = t;
         let q = quality_at(p);
-        if q.0 > best_q.0 || ((q.0 - best_q.0).abs() <= 1e-6 && q.1 < best_q.1) {
+        if q.0 > best_q.0 || ((q.0 - best_q.0).abs() <= 1e-6 && q.1 > best_q.1) {
             best = p;
             best_q = q;
         }

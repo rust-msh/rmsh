@@ -432,3 +432,36 @@ fn relocation_refuses_to_invert_the_star() {
     assert!(cx.move_vertex(v, cx.pos(nb)).is_err());
     cx.verify().expect("valid after the refusal");
 }
+
+/// A 2-3 flip succeeds exactly when the three new tetrahedra are positive,
+/// whatever the position of the shared face within its two tetrahedra.
+#[test]
+fn flip23_accepts_every_convex_pair() {
+    let (mut cx, t) = seeded();
+    insert_all(&mut cx, &random_points(60, 0xf11b), t);
+    let (mut convex, mut refused) = (0, 0);
+    for t in cx.alive_tets().collect::<Vec<_>>() {
+        for i in 0..4 {
+            let Some(nb) = cx.face_neighbor(t, i) else {
+                continue;
+            };
+            let face = cx.face(t, i);
+            let apex = |t: TetId| cx.vertices_of(t).into_iter().find(|v| !face.contains(v));
+            let (d, e) = (cx.pos(apex(t).unwrap()), cx.pos(apex(nb).unwrap()));
+            let f = cx.face_points(face);
+            let o = [0, 1, 2].map(|k| orient3d(f[k], f[(k + 1) % 3], d, e).unwrap());
+            let possible = o[0] != 0 && o[0] == o[1] && o[1] == o[2];
+            let before = total_volume(&cx);
+            let mut trial = cx.clone();
+            assert_eq!(trial.flip23(t, i).is_ok(), possible, "{o:?}");
+            if possible {
+                convex += 1;
+                trial.verify().expect("consistent after the flip");
+                assert!((total_volume(&trial) - before).abs() < 1e-9 * before);
+            } else {
+                refused += 1;
+            }
+        }
+    }
+    assert!(convex > 50 && refused > 50, "{convex} / {refused}");
+}

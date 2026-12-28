@@ -12,7 +12,7 @@
 //! moves or adds vertices: a flip that does not improve is refused, so the
 //! pass can never trade one sliver for another.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::recover::{FLIP_ATTEMPT_BUDGET, FlipCtx, remove_edge_by_flips, remove_face_by_flips};
 use super::{Mesher, RefineParams};
@@ -32,6 +32,9 @@ const SLIVER_ANGLE_DEG: f64 = 172.0;
 const SLIVER_MIN_DIH_DEG: f64 = 6.0;
 /// The flip link levels the optimizer tries (`-O#`, default 3).
 const MAX_FLIP_LEVEL: usize = 3;
+/// Repair rounds without a new minimum of the sliver count before a flip
+/// level is given up.
+const MAX_STALLED_ROUNDS: usize = 3;
 
 /// Whether a tetrahedron is a sliver the optimizer must repair.
 fn is_sliver(m: &Mesher, t: TetId, sliver_deg: f64) -> bool {
@@ -54,10 +57,24 @@ pub(crate) fn optimize(m: &mut Mesher, params: &RefineParams) -> Result<(), Stri
     // progress.
     for level in 1..=MAX_FLIP_LEVEL {
         m.link_level = level;
+        // A failed attempt keeps its partial flips, so repairs can recreate
+        // each other's slivers: stop once the count no longer reaches a new
+        // minimum.
+        let mut fewest = usize::MAX;
+        let mut stalled = 0usize;
         loop {
             let pending = pending_slivers(m, sliver_deg);
             if pending.is_empty() {
                 return Ok(());
+            }
+            if pending.len() < fewest {
+                fewest = pending.len();
+                stalled = 0;
+            } else {
+                stalled += 1;
+                if stalled >= MAX_STALLED_ROUNDS {
+                    break;
+                }
             }
             let mut progress = false;
             for t in pending {
@@ -464,14 +481,11 @@ fn smooth_vertices(m: &mut Mesher) {
 /// move (a feature corner, no boundary reference).
 fn smooth_target(m: &Mesher, v: u32) -> Option<[f64; 3]> {
     if m.cx.vertex(v).kind == VertexKind::Interior {
-        let mut star: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for t in m.cx.star(v) {
-            for x in m.cx.vertices_of(t) {
-                if x != v {
-                    star.insert(x);
-                }
-            }
-        }
+        let star: BTreeSet<u32> =
+            m.cx.star(v)
+                .flat_map(|t| m.cx.vertices_of(t))
+                .filter(|&x| x != v)
+                .collect();
         return average(m, &star);
     }
     // a segment vertex slides along its segment
@@ -518,7 +532,9 @@ fn move_relaxed(m: &mut Mesher, v: u32, target: [f64; 3], mut alpha: f64) -> boo
     false
 }
 
-fn average(m: &Mesher, vertices: &std::collections::HashSet<u32>) -> Option<[f64; 3]> {
+/// The mean position (an ordered set: the rounding of the sum, hence the
+/// mesh, must not depend on a hash seed).
+fn average(m: &Mesher, vertices: &BTreeSet<u32>) -> Option<[f64; 3]> {
     if vertices.is_empty() {
         return None;
     }
@@ -534,7 +550,9 @@ fn average(m: &Mesher, vertices: &std::collections::HashSet<u32>) -> Option<[f64
 }
 
 /// Two segment neighbours of `v` lying on opposite sides of it (a vertex of
-/// a split segment).
+/// a split segment). Collinear to rounding only: on a finely tessellated
+/// surface distinct segments meet at angles close to 180 degrees, and sliding
+/// along those would move `v` off the boundary.
 fn collinear_segment_neighbours(m: &Mesher, v: u32) -> Option<(u32, u32)> {
     let mut neighbours = Vec::new();
     for s in &m.segments {
@@ -550,7 +568,7 @@ fn collinear_segment_neighbours(m: &Mesher, v: u32) -> Option<(u32, u32)> {
             let (pa, pb) = (m.cx.pos(neighbours[i]), m.cx.pos(neighbours[j]));
             let (u, w) = (sub(pa, pv), sub(pb, pv));
             let (lu, lw) = (dot(u, u).sqrt(), dot(w, w).sqrt());
-            if lu > 0.0 && lw > 0.0 && dot(u, w) / (lu * lw) < -0.9999 {
+            if lu > 0.0 && lw > 0.0 && dot(u, w) / (lu * lw) < -1.0 + 1.0e-12 {
                 return Some((neighbours[i], neighbours[j]));
             }
         }
@@ -559,8 +577,8 @@ fn collinear_segment_neighbours(m: &Mesher, v: u32) -> Option<(u32, u32)> {
 }
 
 /// The unique vertices sharing a boundary face with `v`.
-fn boundary_neighbours(m: &Mesher, v: u32) -> std::collections::HashSet<u32> {
-    let mut set = std::collections::HashSet::new();
+fn boundary_neighbours(m: &Mesher, v: u32) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
     for t in m.cx.star(v) {
         for i in 0..4 {
             let face = m.cx.face(t, i);

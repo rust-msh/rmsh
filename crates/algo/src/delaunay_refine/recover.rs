@@ -15,10 +15,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::Mesher;
 use crate::intersect::{self, SegTri, Spot};
+use crate::mesh_optimize::min_dihedral_deg_tet;
 use crate::predicates::{insphere, orient3d};
 use crate::tet_complex::{
-    Direction, EdgeRing, TetComplex, TetId, VertexKind, cross, dist, dot, face_key,
-    max_dihedral_cos, sub,
+    Direction, EdgeRing, TetId, VertexKind, cross, dist, dot, face_key, max_dihedral_cos, sub,
 };
 
 /// The feature a flip must stay clear of (TetGen's `flipconstraints`).
@@ -126,7 +126,9 @@ fn o3(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> i32 {
 
 /// Debug output of the recovery, behind `RM_RECOVER_DBG`.
 fn dbg_recover(msg: impl Fn() -> String) {
-    if std::env::var_os("RM_RECOVER_DBG").is_some() {
+    // read once: this sits in the innermost flip loops
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("RM_RECOVER_DBG").is_some()) {
         eprintln!("recover: {}", msg());
     }
 }
@@ -322,66 +324,127 @@ fn describe_segments(m: &Mesher, missing: &[[u32; 2]]) -> String {
         .join(" ")
 }
 
-/// Lawson's algorithm: flip every face whose two tetrahedra are not
-/// locally Delaunay (the apex of one is strictly inside the other's
-/// circumsphere) until none is left. TetGen restores the Delaunay property
-/// between the recovery steps (`recoverdelaunay` / `lawsonflip3d`); on
-/// co-spherical input — a tessellated sphere — the initial incremental
-/// tetrahedralization alone is not locally Delaunay, and the flip chains
-/// of the recovery only terminate in a locally Delaunay one.
+/// Lawson's algorithm over the whole complex: flip every face whose two
+/// tetrahedra are not locally Delaunay (the apex of one is strictly inside
+/// the other's circumsphere) until none is left. TetGen restores the Delaunay
+/// property between the recovery steps (`recoverdelaunay` / `lawsonflip3d`);
+/// on co-spherical input — a tessellated sphere — the initial incremental
+/// tetrahedralization alone is not locally Delaunay, and the flip chains of
+/// the recovery only terminate in a locally Delaunay one.
 pub(crate) fn lawson(m: &mut Mesher) {
-    let limit = (8 * m.cx.alive_count() + 1024) as u64;
-    let mut flips = 0u64;
+    let all = m.cx.alive_tets().collect();
+    lawson_from(m, all);
+}
+
+/// [`lawson`] restricted to what a local change can have broken: the faces of
+/// `stack` (the tetrahedra the change created) and, transitively, of every
+/// tetrahedron the flips create.
+///
+/// Each flip replaces a face that fails the strict in-sphere test, so it
+/// strictly lowers the lifted surface and no configuration can recur; the
+/// limit is a safety net only.
+pub(crate) fn lawson_from(m: &mut Mesher, mut stack: Vec<TetId>) {
+    let limit = 8 * m.cx.alive_count() + 1024;
+    let mut flips = 0usize;
+    // Tetrahedra with a non-Delaunay face no flip applies to right now; a
+    // later flip nearby may unlock it.
+    let mut stuck: Vec<TetId> = Vec::new();
+    let mut progress = false;
     loop {
-        let tets: Vec<TetId> = m.cx.alive_tets().collect();
-        let mut progress = false;
-        for t in tets {
+        while let Some(t) = stack.pop() {
             if !m.cx.is_alive(t) {
                 continue;
             }
-            for i in 0..4 {
-                if !m.cx.is_alive(t) {
-                    break;
-                }
-                let key = face_key(m.cx.face(t, i));
-                if m.cx.is_constrained(key) {
-                    continue;
-                }
-                let Some(t2) = m.cx.face_neighbor(t, i) else {
-                    continue;
-                };
-                let face = m.cx.face(t, i);
-                let e = match m.cx.vertices_of(t2).into_iter().find(|x| !face.contains(x)) {
-                    Some(e) => e,
-                    None => continue,
-                };
-                let q = m.cx.points(t);
-                if insphere(q[0], q[1], q[2], q[3], m.cx.pos(e)) != Some(1) {
-                    continue; // locally Delaunay
-                }
-                m.reset_flip_budget(1024);
-                let d = m.cx.vertices_of(t)[i];
-                let mut flipped = m.cx.flip23(t, i).is_ok() || m.cx.flip32(d, e).is_ok();
-                // co-spherical flat case: TetGen's `lawsonflip3d` uses the
-                // 4-to-4 flip (the 2-to-3 and 3-to-2 flips are both refused
-                // because the edge has four cospherical tetrahedra)
-                if !flipped {
-                    flipped = (0..4).any(|k| m.cx.flip44(d, e, k).is_ok());
-                }
-                if flipped {
+            match lawson_flip(m, t) {
+                Lawson::Delaunay => {}
+                Lawson::Stuck => stuck.push(t),
+                Lawson::Flipped(new) => {
                     m.flips += 1;
                     flips += 1;
+                    if flips > limit {
+                        return;
+                    }
                     progress = true;
-                    break;
+                    stack.extend(new);
                 }
             }
-            if flips > limit {
-                return;
-            }
         }
-        if !progress {
+        if !progress || stuck.is_empty() {
             return;
         }
+        progress = false;
+        std::mem::swap(&mut stack, &mut stuck);
+    }
+}
+
+/// What [`lawson_flip`] found at a tetrahedron.
+enum Lawson {
+    /// Every unconstrained face is locally Delaunay.
+    Delaunay,
+    /// Some face is not, but no flip applies to it.
+    Stuck,
+    /// A flip replaced the tetrahedron by these.
+    Flipped(Vec<TetId>),
+}
+
+/// Flip the first non-Delaunay face of `t` a flip applies to: 2-to-3 when the
+/// two tetrahedra form a convex union, else the 3-to-2 or (exactly flat)
+/// 4-to-4 flip that removes one of the *face's* edges. Segments and facets
+/// are never flipped.
+fn lawson_flip(m: &mut Mesher, t: TetId) -> Lawson {
+    let mut stuck = false;
+    let q = m.cx.points(t);
+    for i in 0..4 {
+        let face = m.cx.face(t, i);
+        if m.cx.is_constrained(face_key(face)) {
+            continue;
+        }
+        let Some(t2) = m.cx.face_neighbor(t, i) else {
+            continue;
+        };
+        let Some(e) = m.cx.vertices_of(t2).into_iter().find(|x| !face.contains(x)) else {
+            continue;
+        };
+        if insphere(q[0], q[1], q[2], q[3], m.cx.pos(e)) != Some(1) {
+            continue; // locally Delaunay
+        }
+        if let Ok(new) = m.cx.flip23(t, i) {
+            return Lawson::Flipped(new);
+        }
+        for k in 0..3 {
+            let (a, b, c) = (face[k], face[(k + 1) % 3], face[(k + 2) % 3]);
+            if m.is_segment(a, b) {
+                continue;
+            }
+            let Some(ring) = m.cx.edge_ring(a, b) else {
+                continue;
+            };
+            if !ring.closed
+                || ring
+                    .link
+                    .iter()
+                    .any(|&x| m.cx.is_constrained(face_key([a, b, x])))
+            {
+                continue;
+            }
+            let flipped = match ring.tets.len() {
+                3 => m.cx.flip32(a, b),
+                4 => match ring.link.iter().position(|&x| x == c) {
+                    Some(at) => m.cx.flip44(a, b, at),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            if let Ok(new) = flipped {
+                return Lawson::Flipped(new);
+            }
+        }
+        stuck = true;
+    }
+    if stuck {
+        Lawson::Stuck
+    } else {
+        Lawson::Delaunay
     }
 }
 
@@ -486,9 +549,6 @@ fn recover_edge_by_flips_full(m: &mut Mesher, a: u32, b: u32, fc: &FlipCtx) -> b
         }
         let mut progress = false;
         for c in crossings {
-            if !m.cx.is_alive(a) || !m.cx.is_alive(b) {
-                break;
-            }
             match c {
                 Crossed::Face(t, i) => {
                     if !m.cx.is_alive(t) || m.cx.is_constrained(face_key(m.cx.face(t, i))) {
@@ -636,23 +696,10 @@ pub(crate) fn remove_face_by_flips(m: &mut Mesher, t: TetId, i: usize, fc: &Flip
                     m.flips += 1;
                     return true;
                 }
-                Err(err) => {
+                Err(err) => dbg_recover(|| {
                     let has = m.cx.has_edge(d, e);
-                    let mut side = String::new();
-                    for j in 0..4 {
-                        if j == i {
-                            continue;
-                        }
-                        let s = m.cx.face_points(m.cx.face(t, j));
-                        let s2 = m.cx.face_points(m.cx.face(t2, j));
-                        side.push_str(&format!(
-                            " j{j}=({:?},{:?})",
-                            orient3d(s[0], s[1], s[2], pe),
-                            orient3d(s2[0], s2[1], s2[2], pd)
-                        ));
-                    }
-                    dbg_recover(|| format!("  face: 2-3 refused {err:?} has_edge={has}{side}"));
-                }
+                    format!("  face: 2-3 refused {err:?} has_edge={has}")
+                }),
             }
         } else {
             dbg_recover(|| "  face: 2-3 not eligible".to_string());
@@ -677,7 +724,6 @@ pub(crate) fn remove_face_by_flips(m: &mut Mesher, t: TetId, i: usize, fc: &Flip
                 m.node_ids[f[(k + 1) % 3] as usize]
             )
         });
-        m.reset_flip_budget(FLIP_ATTEMPT_BUDGET);
         if remove_edge_by_flips(m, f[k], f[(k + 1) % 3], 0, fc, &HashSet::new()) {
             return true;
         }
@@ -703,6 +749,11 @@ pub(crate) fn remove_edge_by_flips(
     if m.is_segment(a, b) {
         return false;
     }
+    // Every retry must work on a strictly smaller ring. Partial reductions
+    // are kept (TetGen undoes them), so without this a link-edge flip that
+    // grows the ring and a ring flip that shrinks it chase each other until
+    // the flip budget is gone.
+    let mut smallest = usize::MAX;
     'restart: loop {
         if !m.may_flip() {
             return false;
@@ -712,6 +763,10 @@ pub(crate) fn remove_edge_by_flips(
             return false;
         };
         let n = ring.tets.len();
+        if n >= smallest {
+            return false;
+        }
+        smallest = n;
         if n == 3 {
             let tri = [ring.link[0], ring.link[1], ring.link[2]];
             if !eligible_32(m, fc, tri, a, b) {
@@ -800,7 +855,7 @@ pub(crate) fn remove_edge_by_flips(
                 continue;
             }
             m.flips += 1;
-            return remove_edge_by_flips(m, a, b, level, fc, outer);
+            continue 'restart; // the ring is one tetrahedron smaller
         }
         if !reflex || level >= m.link_level {
             dbg_recover(|| {
@@ -843,11 +898,9 @@ pub(crate) fn remove_edge_by_flips(
                 continue;
             }
             let before = m.flips;
-            if remove_edge_by_flips(m, u, v, level + 1, fc, &star) {
-                return remove_edge_by_flips(m, a, b, level, fc, outer);
-            }
-            if m.flips != before {
-                // the link edge survived, its star changed: refresh the ring
+            if remove_edge_by_flips(m, u, v, level + 1, fc, &star) || m.flips != before {
+                // the link edge is gone, or it survived with a changed star:
+                // refresh the ring
                 continue 'restart;
             }
         }
@@ -1047,29 +1100,30 @@ fn new_face_hits_segment(
 /// insertion may drop the edges of segments recovered earlier — the
 /// recovery loop retries them, and each Steiner point halves a feature, so
 /// the process terminates. `Ok` carries the segments it dropped, if any.
-/// The segments whose edge the trial complex no longer has (they are
-/// re-recovered later; TetGen's segment records live independently).
-fn lost_segments(m: &Mesher, trial: &TetComplex) -> Vec<[u32; 2]> {
-    m.segments
-        .iter()
-        .copied()
-        .filter(|k| !trial.has_edge(k[0], k[1]))
-        .collect()
+/// The segments among the edges of a cavity: the only ones its replacement
+/// can drop.
+fn cavity_segments(m: &Mesher, cavity: &[TetId]) -> Vec<[u32; 2]> {
+    let mut out: Vec<[u32; 2]> = Vec::new();
+    for &t in cavity {
+        let v = m.cx.vertices_of(t);
+        for i in 0..4 {
+            for j in (i + 1)..4 {
+                if m.is_segment(v[i], v[j]) {
+                    out.push(super::key2(v[i], v[j]));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
-/// Adopt a successful trial insertion: replace the complex, record the new
-/// vertex's node id and insertion radius, and count the statistics. Returns
-/// the new vertex.
-fn commit_boundary_steiner(
-    m: &mut Mesher,
-    trial: TetComplex,
-    vertex: u32,
-    lost: &[[u32; 2]],
-    radius: f64,
-) -> u32 {
+/// Record an inserted boundary Steiner vertex: its node id, its insertion
+/// radius and the statistics. Returns the vertex.
+fn register_boundary_steiner(m: &mut Mesher, vertex: u32, lost: &[[u32; 2]], radius: f64) -> u32 {
     let id = m.next_node_id;
     m.next_node_id += 1;
-    m.cx = trial;
     let v = vertex as usize;
     if m.node_ids.len() <= v {
         m.node_ids.resize(v + 1, u64::MAX);
@@ -1103,23 +1157,50 @@ fn try_insert_boundary(
         let (a, b) = m.cx.face_tets(face_key(f));
         a.or(b)
     });
-    let mut trial = m.cx.clone();
-    let out = match trial.insert(p, VertexKind::Boundary, u64::MAX, hint) {
+    if m.cx.has_position(p) {
+        return Err(());
+    }
+    // An existing facet is split as such: `p` is in its plane only up to
+    // rounding, which the plain insertion would take literally.
+    if let Some(f) = splitting.filter(|f| m.face_exists(*f)) {
+        let plan = m.cx.plan_split(&f, p).map_err(|e| {
+            dbg_recover(|| format!("  split facet {p:?}: {e:?}"));
+        })?;
+        let mut lost = cavity_segments(m, &plan.cavity);
+        let out =
+            m.cx.commit_split(&plan, VertexKind::Boundary, u64::MAX)
+                .map_err(|e| {
+                    dbg_recover(|| format!("  split facet {p:?}: {e:?}"));
+                })?;
+        lost.retain(|s| !m.cx.has_edge(s[0], s[1]));
+        let vertex = register_boundary_steiner(m, out.vertex, &lost, protect);
+        return Ok((vertex, lost));
+    }
+    let plan = match m.cx.plan_insertion(p, hint) {
+        Ok(plan) => plan,
+        Err(e) => {
+            dbg_recover(|| format!("  insert {p:?}: {e:?}"));
+            return Err(());
+        }
+    };
+    if m.cx
+        .splits_constrained_face(p, &plan, splitting.map(face_key))
+    {
+        dbg_recover(|| format!("  insert {p:?}: a recovered facet was split"));
+        return Err(());
+    }
+    let mut lost = cavity_segments(m, &plan.cavity);
+    let out = match m
+        .cx
+        .commit_insertion(p, VertexKind::Boundary, u64::MAX, &plan)
+    {
         Ok(out) => out,
         Err(e) => {
             dbg_recover(|| format!("  insert {p:?}: {e:?}"));
             return Err(());
         }
     };
-    let split_key = splitting.map(face_key);
-    if (0..m.facets.len()).any(|i| {
-        let key = face_key(m.facets[i]);
-        Some(key) != split_key && m.cx.is_constrained(key) && !trial.is_constrained(key)
-    }) {
-        dbg_recover(|| format!("  insert {p:?}: a recovered facet was split"));
-        return Err(());
-    }
-    let lost = lost_segments(m, &trial);
+    lost.retain(|s| !m.cx.has_edge(s[0], s[1]));
     for &[a, b] in lost.iter().take(3) {
         dbg_recover(|| {
             format!(
@@ -1128,7 +1209,7 @@ fn try_insert_boundary(
             )
         });
     }
-    let vertex = commit_boundary_steiner(m, trial, out.vertex, &lost, protect);
+    let vertex = register_boundary_steiner(m, out.vertex, &lost, protect);
     Ok((vertex, lost))
 }
 
@@ -1141,38 +1222,39 @@ fn try_split_edge_boundary(
     b: u32,
     p: [f64; 3],
 ) -> Option<(u32, Vec<[u32; 2]>)> {
-    let protect = m.cx.nearest_vertex_distance(p).unwrap_or(0.0);
-    let mut trial = m.cx.clone();
-    let out = match trial.split_edge_bw(a, b, p, VertexKind::Boundary, u64::MAX) {
+    let plan = match m.cx.plan_split(&[a, b], p) {
+        Ok(plan) => plan,
+        Err(e) => {
+            dbg_recover(|| format!("  split edge {p:?}: {e:?}"));
+            return None;
+        }
+    };
+    // a split that creates a near-degenerate tetrahedron is not worth the
+    // shorter edge
+    let worst = plan
+        .fan
+        .iter()
+        .map(|&f| {
+            let [x, y, z] = m.cx.face_points(f);
+            min_dihedral_deg_tet(x, y, z, p)
+        })
+        .fold(180.0, f64::min);
+    if worst < MIN_SPLIT_DIH_DEG {
+        dbg_recover(|| format!("  split edge {p:?}: new tets reach {worst:.2} deg, refused"));
+        return None;
+    }
+    let mut lost = cavity_segments(m, &plan.cavity);
+    // the split edge itself is replaced by its halves
+    lost.retain(|s| *s != super::key2(a, b));
+    let out = match m.cx.commit_split(&plan, VertexKind::Boundary, u64::MAX) {
         Ok(out) => out,
         Err(e) => {
             dbg_recover(|| format!("  split edge {p:?}: {e:?}"));
             return None;
         }
     };
-    if (0..m.facets.len()).any(|i| {
-        let f = m.facets[i];
-        !(f.contains(&a) && f.contains(&b)) && {
-            let key = face_key(f);
-            m.cx.is_constrained(key) && !trial.is_constrained(key)
-        }
-    }) {
-        dbg_recover(|| format!("  split edge {p:?}: a recovered facet was split"));
-        return None;
-    }
-    // a split that creates a near-degenerate tetrahedron is not worth the
-    // shorter edge
-    let worst = out
-        .new_tets
-        .iter()
-        .map(|&t| trial.quality(t).min_dihedral_deg)
-        .fold(180.0, f64::min);
-    if worst < MIN_SPLIT_DIH_DEG {
-        dbg_recover(|| format!("  split edge {p:?}: new tets reach {worst:.2} deg, refused"));
-        return None;
-    }
-    let lost = lost_segments(m, &trial);
-    let vertex = commit_boundary_steiner(m, trial, out.vertex, &lost, protect);
+    lost.retain(|s| !m.cx.has_edge(s[0], s[1]));
+    let vertex = register_boundary_steiner(m, out.vertex, &lost, 0.0);
     // the new boundary vertex protects itself with its shortest incident
     // edge (TetGen's insertion radius), so later circumcentres are not
     // inserted right next to it
@@ -1501,7 +1583,13 @@ fn facet_round(m: &mut Mesher, seed: &mut u64) {
         .collect();
     shuffle(&mut missing, seed);
     for &f in &missing {
-        if m.skipped_facets.contains(&f) || m.face_exists(f) || !ensure_facet_edges(m, f) {
+        // a flip for another facet may have created this one: protect it
+        // too, or the carving leaks through it
+        if m.face_exists(f) {
+            m.constrain(f);
+            continue;
+        }
+        if m.skipped_facets.contains(&f) || !ensure_facet_edges(m, f) {
             continue;
         }
         let fc = FlipCtx {
@@ -1579,6 +1667,10 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
         if split == 0 {
             break;
         }
+    }
+    // every recovered facet separates the domain from its exterior
+    for i in 0..m.singles.len() {
+        m.constrain(m.singles[i]);
     }
     let missing = missing_facets(m);
     if missing > 0 {
@@ -1732,7 +1824,10 @@ fn crossing_edges(
 pub(crate) fn split_facet(m: &mut Mesher, f: [u32; 3]) -> Option<u32> {
     let tri = m.cx.face_points(f);
     let mut ip = centroid(&tri);
-    'outer: for i in 0..3 {
+    // Nothing crosses a facet that is a face of the complex (the refinement
+    // case); a crossing found there is a rounding artefact on its edges.
+    let sides = if m.face_exists(f) { 0..0 } else { 0..3 };
+    'outer: for i in sides {
         let (a, b) = (f[i], f[(i + 1) % 3]);
         let Some(ring) = m.cx.edge_ring(a, b) else {
             continue;

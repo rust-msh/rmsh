@@ -371,7 +371,7 @@ fn collapse_merges_short_edge_into_boundary_endpoint() {
     // Interior node 5 sits ~0.02 from boundary corner 1: edge (1,5) is
     // short; the boundary endpoint 1 survives.
     let mut tm = star_tm([0.02, 0.01, 0.01]);
-    let out = edge_collapse_pass(&mut tm, 0.15, 2.0);
+    let out = edge_collapse_pass(&mut tm, 0.15, 2.0, 20.0);
     eprintln!(
         "collapse: collapses={} tets_removed={} final_tets={}",
         out.collapses,
@@ -404,7 +404,7 @@ fn collapse_skips_both_boundary_edges() {
         &[(1, [1, 2, 3, 4]), (2, [1, 2, 4, 5]), (3, [1, 2, 3, 5])],
     );
     assert_eq!(boundary_node_set(&tm).len(), 5, "all nodes are boundary");
-    let out = edge_collapse_pass(&mut tm, 0.5, 2.0);
+    let out = edge_collapse_pass(&mut tm, 0.5, 2.0, 20.0);
     assert_eq!(out.collapses, 0, "both-boundary short edge must be skipped");
     assert_eq!(tm.tets.len(), 3);
 }
@@ -412,7 +412,7 @@ fn collapse_skips_both_boundary_edges() {
 #[test]
 fn collapse_respects_length_threshold() {
     let mut tm = star_tm([0.02, 0.01, 0.01]);
-    let out = edge_collapse_pass(&mut tm, 1e-6, 2.0);
+    let out = edge_collapse_pass(&mut tm, 1e-6, 2.0, 20.0);
     assert_eq!(out.collapses, 0, "edge above threshold is not collapsed");
     assert_eq!(tm.tets.len(), 4);
 }
@@ -665,7 +665,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "charter gate: min dihedral {:.3} < 5",
         after.min_dihedral_deg
     );
-    // p95 radius-edge improves sharply (measured 20.629 -> 6.107). The
+    // p95 radius-edge improves sharply (measured 8.855 -> 4.492). The
     // 2.0 charter gate resolves to the PER-FAMILY BASELINE decision
     // (P3-tail spindle card, 2026-10-13): the residual is the corner-
     // diagonal spindle family — the probe showed 18 of 74 tets above
@@ -680,7 +680,7 @@ fn fixture_box_delaunay_optimize_improves_quality() {
         "box: p95 radius-edge must not degrade"
     );
     assert!(
-        (after.p95_radius_edge - 6.107).abs() < 0.05,
+        (after.p95_radius_edge - 4.492).abs() < 0.05,
         "box family baseline drifted to {}",
         after.p95_radius_edge
     );
@@ -703,7 +703,10 @@ fn fixture_stretched_box_delaunay_optimize_improves_quality() {
     assert!(after.min_dihedral_deg >= before.min_dihedral_deg);
     assert!(after.p95_radius_edge <= before.p95_radius_edge);
     assert!((after.p95_radius_edge - 1204.910).abs() < 1.0);
-    assert!(after.sliver_fraction <= before.sliver_fraction);
+    // The count, not the fraction: collapses remove sound tets as well (17 of
+    // 66 before, 16 of 59 after).
+    let count = |q: &TetMeshQualityStats| (q.sliver_fraction * q.tet_count as f64).round();
+    assert!(count(&after) <= count(&before));
 }
 
 #[test]
@@ -732,4 +735,40 @@ fn segment_pierces_triangle_gate_pins() {
     // Endpoint exactly on the triangle plane: no strict piercing.
     let on_plane = [0.5, 0.1, 0.2];
     assert!(!segment_pierces_triangle(pa, on_plane, tri_hit));
+}
+
+#[test]
+fn normalization_keeps_the_neighbour_table_in_step() {
+    // Two of the four star tets are stored inverted; swapping their nodes
+    // without their neighbour links reported inner faces as boundary.
+    let tm = star_tm([0.25, 0.25, 0.25]);
+    assert_eq!(boundary_node_set(&tm), HashSet::from([0, 1, 2, 3]));
+}
+
+#[test]
+fn normalization_accepts_a_small_sound_tet_and_rejects_a_flat_one() {
+    let tet = |z: f64, s: f64| {
+        let mut mesh = Mesh::new();
+        for (id, p) in [
+            (1u64, [0.0, 0.0, 0.0]),
+            (2, [s, 0.0, 0.0]),
+            (3, [0.0, s, 0.0]),
+            (4, [0.2 * s, 0.3 * s, z * s]),
+        ] {
+            mesh.add_node(Node::new(id, p[0], p[1], p[2]));
+        }
+        mesh.add_element(Element::new(1, ElementType::Tetrahedron4, vec![1, 2, 3, 4]));
+        normalize_orientations(&mut TetMesh::from_mesh(&mesh))
+    };
+    assert!(tet(1.0, 1.0e-6).is_ok(), "volume 1.7e-19, but sound");
+    assert!(tet(1.0e-17, 1.0).is_err());
+    assert!(tet(1.0e-17, 1.0e-6).is_err());
+}
+
+#[test]
+fn quality_tuples_prefer_the_better_radius_edge() {
+    // (min dihedral, -radius-edge): both are goodness values
+    let (worse, better) = ((20.0, -3.0), (20.0, -1.5));
+    assert!(quality_tuple_better(better, worse) && !quality_tuple_better(worse, better));
+    assert!(quality_tuple_holds(better, worse) && !quality_tuple_holds(worse, better));
 }

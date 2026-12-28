@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rmsh_model::{Element, ElementType, Mesh, Node, Point3};
 use thiserror::Error;
@@ -74,7 +74,8 @@ pub fn tetrahedralize_closed_surface(mesh: &Mesh) -> Result<Mesh, Mesh3DError> {
         ));
     }
 
-    let mut boundary_nodes: HashSet<u64> = HashSet::new();
+    // ordered: the centroid sum must not depend on a hash seed
+    let mut boundary_nodes: BTreeSet<u64> = BTreeSet::new();
     for tri in &boundary_tris {
         boundary_nodes.insert(tri[0]);
         boundary_nodes.insert(tri[1]);
@@ -192,7 +193,7 @@ fn collect_boundary_polygons(mesh: &Mesh) -> Result<Vec<Vec<u64>>, Mesh3DError> 
     Ok(polys)
 }
 
-fn centroid_of_nodes(mesh: &Mesh, ids: &HashSet<u64>) -> Result<Point3, Mesh3DError> {
+fn centroid_of_nodes(mesh: &Mesh, ids: &BTreeSet<u64>) -> Result<Point3, Mesh3DError> {
     if ids.is_empty() {
         return Err(Mesh3DError::Generation(
             "Cannot compute centroid from an empty node set".to_string(),
@@ -411,13 +412,13 @@ mod tests {
     #[test]
     fn centroid_of_nodes_reports_empty_and_missing_node_errors() {
         let mesh = Mesh::new();
-        let empty = HashSet::<u64>::new();
+        let empty = BTreeSet::<u64>::new();
         let err = centroid_of_nodes(&mesh, &empty).expect_err("empty centroid set should fail");
         match err {
             Mesh3DError::Generation(msg) => assert!(msg.contains("empty node set")),
         }
 
-        let mut ids = HashSet::<u64>::new();
+        let mut ids = BTreeSet::<u64>::new();
         ids.insert(42);
         let err = centroid_of_nodes(&mesh, &ids).expect_err("missing node should fail");
         match err {
@@ -620,7 +621,7 @@ mod tests {
         mesh.add_node(Node::new(3, 0.0, 2.0, 0.0));
         mesh.add_node(Node::new(4, 0.0, 0.0, 2.0));
 
-        let ids: std::collections::HashSet<u64> = [1, 2, 3, 4].into();
+        let ids: BTreeSet<u64> = [1, 2, 3, 4].into();
         let c = centroid_of_nodes(&mesh, &ids).expect("centroid should succeed");
         assert!((c.x - 0.5).abs() < 1e-12);
         assert!((c.y - 0.5).abs() < 1e-12);

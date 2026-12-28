@@ -27,8 +27,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - CI now builds the Python wheel and runs `crates/py/tests/e2e.py` on
   Ubuntu and Windows, not just a compile check.
 
+### Fixed
+
+- 3-D boundary recovery: `flip23` tested the side faces with the wrong local
+  index and refused most valid flips, and the Lawson pass flipped the wrong
+  edges. Curved boundaries are now recovered by flips alone, so the input
+  triangulation is kept where Steiner points used to re-triangulate it.
+- Boundary faces kept losing their constraint after the exterior was carved
+  away, which let the refinement change the domain volume. The candidate
+  mesher now checks that the volume is unchanged and that no flat
+  tetrahedron is left.
+- Splitting a slanted boundary facet left the facet whole with a zero-volume
+  tetrahedron behind it (hidden, because the statistics skip such elements).
+- The volume optimizer compared the radius-edge tie-break the wrong way
+  round, could collapse a boundary edge after re-orienting the input, let a
+  collapse undo the angle gained by relocation, and rejected sound
+  tetrahedra with edges around `1e-5` as degenerate.
+- The sphere strategies and the centroid star numbered nodes and summed
+  coordinates in hash order; meshes are now identical from run to run.
+
 ### Changed
 
+- 3-D meshing is faster: on the benchmark matrix the quality-gated Delaunay
+  path takes 1/2 to 1/17 of the time on the curved cases and the optimizer
+  path 1/2 to 1/6 (boundary recovery without restarts, one recovery shared
+  by two candidates that run in parallel, a double-double stage before the
+  exact in-sphere test, and an incidence index instead of whole-mesh scans).
 - All project documentation (mdBook, benchmark README, roadmap and the
   historical design/handoff notes) is now English.
 - Clippy is a blocking CI gate. The workspace cleared its ~100 lib/bin

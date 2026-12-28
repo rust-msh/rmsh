@@ -185,7 +185,7 @@ fn insert_for(
 /// queued during the pass. Unlike the direct split, the acute-endpoint guard
 /// is off (`encpt != NULL` in TetGen), so an encroached feature is bisected
 /// even at a corner. Returns whether anything was split.
-fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
+pub(super) fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
     let mut split = false;
     let segments = std::mem::take(&mut m.enc_segments);
     for ([a, b], q) in segments {
@@ -195,9 +195,10 @@ fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
         if !m.cx.has_edge(a, b) {
             continue; // already split
         }
+        let first_new = m.cx.next_tet();
         if recover::split_segment(m, a, b, Some(q), false).is_some() {
             *budget -= 1;
-            recover::lawson(m);
+            recover::lawson_from(m, m.cx.alive_tets_from(first_new).collect());
             split = true;
         }
     }
@@ -206,9 +207,13 @@ fn drain_encroachments(m: &mut Mesher, budget: &mut usize) -> bool {
         if *budget == 0 {
             break;
         }
+        if !m.face_exists(f) {
+            continue; // already split
+        }
+        let first_new = m.cx.next_tet();
         if recover::split_facet(m, f).is_some() {
             *budget -= 1;
-            recover::lawson(m);
+            recover::lawson_from(m, m.cx.alive_tets_from(first_new).collect());
             split = true;
         }
     }

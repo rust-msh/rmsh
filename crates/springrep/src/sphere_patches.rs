@@ -125,9 +125,9 @@ fn remesh_cube_sphere(center: [f64; 3], radius: f64, options: &RemeshOptions) ->
             .mesh_2d(&domain, &params)
             .map_err(|e| SpringrepError::Remesh(format!("cube-sphere patch {patch}: {e}")))?;
         let mut map: HashMap<u64, u32> = HashMap::new();
-        for (id, node) in &mesh2d.nodes {
+        for (id, node) in nodes_by_id(&mesh2d) {
             let p = cube_to_sphere(center, radius, w, u, v, node.position.x, node.position.y);
-            map.insert(*id, positions.len() as u32);
+            map.insert(id, positions.len() as u32);
             positions.push(p);
         }
         for element in &mesh2d.elements {
@@ -142,6 +142,14 @@ fn remesh_cube_sphere(center: [f64; 3], radius: f64, options: &RemeshOptions) ->
         }
     }
     Ok(weld_mesh(&positions, &triangles))
+}
+
+/// The nodes in id order: `Mesh::nodes` is a hash map, and the numbering of the
+/// output must not depend on its seed.
+fn nodes_by_id(mesh: &Mesh) -> Vec<(u64, &Node)> {
+    let mut nodes: Vec<(u64, &Node)> = mesh.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    nodes.sort_unstable_by_key(|(id, _)| *id);
+    nodes
 }
 
 /// Weld vertices by quantized coordinates, so shared edge samples that differ
@@ -290,7 +298,7 @@ fn band_mesh(
         .map_err(|e| SpringrepError::Remesh(format!("band: {e}")))?;
 
     let mut map: HashMap<u64, u64> = HashMap::new();
-    for (id, node) in &mesh2d.nodes {
+    for (id, node) in nodes_by_id(&mesh2d) {
         let key = (node.position.x.to_bits(), node.position.y.to_bits());
         let gid = if let Some(&g) = node_of_uv.get(&key) {
             g
@@ -298,7 +306,7 @@ fn band_mesh(
             let p = surface.eval(node.position.x, node.position.y);
             registry.add([p.x, p.y, p.z])
         };
-        map.insert(*id, gid);
+        map.insert(id, gid);
     }
     let mut triangles: Vec<[u64; 3]> = Vec::new();
     for element in &mesh2d.elements {
@@ -401,8 +409,8 @@ fn remesh_equator_split(
     let mut triangles: Vec<[u32; 3]> = Vec::new();
     for mesh in [&north, &south] {
         let mut map: HashMap<u64, u32> = HashMap::new();
-        for (id, node) in &mesh.nodes {
-            map.insert(*id, positions.len() as u32);
+        for (id, node) in nodes_by_id(mesh) {
+            map.insert(id, positions.len() as u32);
             positions.push([node.position.x, node.position.y, node.position.z]);
         }
         for element in &mesh.elements {

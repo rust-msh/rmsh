@@ -6,7 +6,7 @@
 //! three nodes, fanned from its first node. The pipeline needs more than the
 //! centroid star: an edge-manifold, consistently oriented surface, outward.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rmsh_model::Mesh;
 
@@ -150,7 +150,7 @@ impl Boundary {
 /// rules): with volume elements, the element faces used by one element;
 /// otherwise the 2-D elements.
 fn boundary_polygons(mesh: &Mesh) -> Vec<Vec<u64>> {
-    let mut counts: HashMap<Vec<u64>, (usize, Vec<u64>)> = HashMap::new();
+    let mut counts: BTreeMap<Vec<u64>, (usize, Vec<u64>)> = BTreeMap::new();
     let mut has_volume = false;
     for elem in &mesh.elements {
         if elem.dimension() != 3 {

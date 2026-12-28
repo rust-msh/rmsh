@@ -410,6 +410,70 @@ mod tests {
 
 use crate::exact_int::Int;
 
+/// A double-double (`hi + lo`, about 106 significant bits): the second stage
+/// of the filter. Points of a curved surface are co-spherical up to rounding,
+/// so the first stage gives up on them constantly although their determinant
+/// is far above this one's noise; only (near-)exact degeneracies are left to
+/// the integers.
+#[derive(Clone, Copy)]
+struct Dd(f64, f64);
+
+/// `p + e == a * b` exactly, by Dekker's splitting: unlike `mul_add` it is no
+/// library call on targets without a fused multiply-add. Valid while neither
+/// factor exceeds ~1e300 and the product does not underflow.
+fn two_product_split(a: f64, b: f64) -> (f64, f64) {
+    let split = |x: f64| {
+        let c = 134_217_729.0 * x; // 2^27 + 1
+        let hi = c - (c - x);
+        (hi, x - hi)
+    };
+    let p = a * b;
+    let ((ah, al), (bh, bl)) = (split(a), split(b));
+    (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
+}
+
+impl Dd {
+    /// `a + b` of a dominant `a`, renormalized.
+    fn quick(a: f64, b: f64) -> Dd {
+        let s = a + b;
+        Dd(s, b - (s - a))
+    }
+
+    fn add(self, o: Dd) -> Dd {
+        let (s, e) = two_sum(self.0, o.0);
+        Dd::quick(s, e + (self.1 + o.1))
+    }
+
+    fn sub(self, o: Dd) -> Dd {
+        self.add(Dd(-o.0, -o.1))
+    }
+
+    fn mul(self, o: Dd) -> Dd {
+        let (p, e) = two_product_split(self.0, o.0);
+        Dd::quick(p, e + (self.0 * o.1 + self.1 * o.0))
+    }
+
+    fn det3(p: [Dd; 3], q: [Dd; 3], r: [Dd; 3]) -> Dd {
+        let minor = |i: usize, j: usize| q[i].mul(r[j]).sub(q[j].mul(r[i]));
+        p[0].mul(minor(1, 2))
+            .sub(p[1].mul(minor(0, 2)))
+            .add(p[2].mul(minor(0, 1)))
+    }
+
+    /// The sign, when the value is beyond `errbound`.
+    fn certain_sign(self, errbound: f64) -> Option<i32> {
+        (self.0.abs() > errbound).then_some(if self.0 > 0.0 { 1 } else { -1 })
+    }
+}
+
+/// `2^-100`: a double-double operation loses at most `2^-103` of the
+/// magnitudes it combines, whatever cancels.
+const DD_EPS: f64 = 7.888_609_052_210_118e-31;
+
+/// The second stage's range: products of the lowest relevant order stay far
+/// from underflow and the split far from overflow.
+const DD_RANGE: std::ops::RangeInclusive<f64> = 1.0e-40..=1.0e40;
+
 /// `x = mantissa * 2^exponent` with an integer mantissa (`None` for zero).
 fn decompose(x: f64) -> Option<(u64, i32)> {
     if x == 0.0 {
@@ -517,6 +581,14 @@ pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Op
         two_sum(c[1], -d[1]),
         two_sum(c[2], -d[2]),
     ];
+    if DD_RANGE.contains(&x) {
+        let row = |i: usize| [0, 1, 2].map(|k| Dd(pairs[3 * i + k].0, pairs[3 * i + k].1));
+        // the terms sum to at most 6 x^3; `(b-a).((c-a)x(d-a))` = -det[a,b,c]
+        let det = Dd::det3(row(0), row(1), row(2));
+        if let Some(sign) = det.certain_sign(64.0 * DD_EPS * x * x * x) {
+            return Some(-sign);
+        }
+    }
     let mut v = [Int::ZERO; 9];
     let bits = to_exact(&pairs, &mut v)?;
     if !Int::fits(bits, 3) {
@@ -593,6 +665,20 @@ pub(crate) fn insphere(
         two_sum(d[1], -e[1]),
         two_sum(d[2], -e[2]),
     ];
+    if DD_RANGE.contains(&x) {
+        let row = |i: usize| [0, 1, 2].map(|k| Dd(pairs[3 * i + k].0, pairs[3 * i + k].1));
+        let (ra, rb, rc, rd) = (row(0), row(1), row(2), row(3));
+        let lift = |r: [Dd; 3]| r[0].mul(r[0]).add(r[1].mul(r[1])).add(r[2].mul(r[2]));
+        // the terms sum to at most 72 x^5
+        let det = lift(rb)
+            .mul(Dd::det3(ra, rc, rd))
+            .sub(lift(ra).mul(Dd::det3(rb, rc, rd)))
+            .add(lift(rd).mul(Dd::det3(ra, rb, rc)))
+            .sub(lift(rc).mul(Dd::det3(ra, rb, rd)));
+        if let Some(sign) = det.certain_sign(4096.0 * DD_EPS * x * x * x * x * x) {
+            return Some(-sign);
+        }
+    }
     let mut v = [Int::ZERO; 12];
     let bits = to_exact(&pairs, &mut v)?;
     if !Int::fits(bits, 5) {
@@ -767,6 +853,35 @@ mod tests_3d {
                 assert_eq!(insphere(a, b, c, d, e), Some(-sign(s)));
             }
         }
+    }
+
+    #[test]
+    fn second_stage_agrees_with_the_integers_near_degeneracy() {
+        // Points on a sphere / in a plane up to rounding: the first stage
+        // cannot decide them. Scaling by 2^150 leaves every sign unchanged
+        // but is outside `DD_RANGE`, so it takes the integer path.
+        let mut rng = Lcg(0x5eed_1234);
+        let up = |p: [f64; 3]| p.map(|v| v * 2.0f64.powi(150));
+        let mut decided = 0;
+        for _ in 0..5_000 {
+            let s = [(); 5].map(|_| {
+                let p = [(); 3].map(|_| rng.sym(1_000_000) as f64 + 0.5);
+                let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                p.map(|v| v / n + 0.1)
+            });
+            let r = insphere(s[0], s[1], s[2], s[3], s[4]);
+            assert!(r.is_some());
+            assert_eq!(
+                r,
+                insphere(up(s[0]), up(s[1]), up(s[2]), up(s[3]), up(s[4]))
+            );
+            let q = s.map(|p| [p[0], p[1], 0.3 * p[0] + 0.7 * p[1]]);
+            let o = orient3d(q[0], q[1], q[2], q[3]);
+            assert!(o.is_some());
+            assert_eq!(o, orient3d(up(q[0]), up(q[1]), up(q[2]), up(q[3])));
+            decided += i32::from(r != Some(0)) + i32::from(o != Some(0));
+        }
+        assert!(decided > 5_000, "the cases must not all be exact zeros");
     }
 
     #[test]

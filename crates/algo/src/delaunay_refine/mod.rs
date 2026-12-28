@@ -34,7 +34,8 @@ use std::collections::HashSet;
 
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
-use crate::tet_complex::{TetComplex, VertexKind, face_key};
+use crate::mesh_optimize::signed_volume_tet;
+use crate::tet_complex::{TetComplex, TetId, VertexKind, dist, face_key};
 
 /// Parameters of the candidate mesher.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +102,7 @@ pub struct RefineStats {
 
 /// The mesh under construction: the kernel complex plus the boundary
 /// bookkeeping the pipeline needs.
+#[derive(Clone)]
 pub(crate) struct Mesher {
     pub cx: TetComplex,
     /// Node id of every kernel vertex (input ids on the boundary).
@@ -157,11 +159,12 @@ impl Mesher {
         surface: &Mesh,
         params: &RefineParams,
     ) -> Result<(Mesh, RefineStats), String> {
-        let run = |bisect: bool| -> Result<(Mesh, RefineStats), String> {
-            let boundary = boundary::Boundary::from_mesh(surface)?;
-            let mut m = Mesher::new(boundary)?;
-            recover::recover_boundary(&mut m)?;
-            recover::carve(&mut m)?;
+        let boundary = boundary::Boundary::from_mesh(surface)?;
+        let mut recovered = Mesher::new(boundary)?;
+        recover::recover_boundary(&mut recovered)?;
+        recover::carve(&mut recovered)?;
+        let run = |mut m: Mesher, bisect: bool| -> Result<(Mesh, RefineStats), String> {
+            let volume = m.volume();
             let mut p = params.clone();
             p.bisect_boundary = bisect;
             // the guarded candidate skips smoothing (it costs p95); the
@@ -169,25 +172,49 @@ impl Mesher {
             p.smooth_vertices = bisect;
             refine::refine(&mut m, &p)?;
             optimize::optimize(&mut m, &p)?;
+            // Nothing after the carving may move the boundary.
+            let after = m.volume();
+            if (after - volume).abs() > 1.0e-9 * volume {
+                return Err(format!(
+                    "the refinement changed the domain volume ({volume:.9} -> {after:.9})"
+                ));
+            }
+            // A flat element is useless to any solver, and the quality
+            // statistics skip it: refuse the mesh instead.
+            let flat = m.cx.alive_tets().filter(|&t| m.is_flat(t)).count();
+            if flat > 0 {
+                return Err(format!("{flat} flat tetrahedra are left"));
+            }
             let mesh = m.to_mesh()?;
             m.stats.tetrahedra = mesh.elements.len();
             Ok((mesh, m.stats.clone()))
         };
         if !params.bisect_boundary {
-            return run(false);
+            return run(recovered, false);
         }
         // The full TetGen `repairencsegs` path and the guarded path are both
         // run; the better mesh is returned. The bisection is algorithmically
         // complete (and reaches TetGen's split count / p95 on the sphere), but
         // on the tessellated-sphere corpus the shorter boundary edges still
         // cost ~0.1 p95, so the guarded mesh is usually kept.
-        let (bisected, bisected_stats) = run(true)?;
-        let (guarded, guarded_stats) = run(false)?;
+        // Both start from the same recovered boundary and are independent, so
+        // they run side by side; each is deterministic on its own.
+        let copy = recovered.clone();
+        let (bisected, guarded) = rayon::join(|| run(copy, true), || run(recovered, false));
+        let ((bisected, bisected_stats), (guarded, guarded_stats)) = match (bisected, guarded) {
+            (Ok(b), Ok(g)) => (b, g),
+            (Ok(one), Err(_)) | (Err(_), Ok(one)) => return Ok(one),
+            (Err(e), Err(_)) => return Err(e),
+        };
         let score = |mesh: &Mesh| {
             let s = crate::corpus::tet_quality_stats(mesh);
             s.min_dihedral_deg - 2.0 * s.p95_radius_edge - 100.0 * s.sliver_fraction
         };
-        if score(&bisected) >= score(&guarded) {
+        // Splits re-triangulate the input boundary and make the mesh up to
+        // twice as large: then it has to be clearly better.
+        let split = bisected_stats.segment_splits + bisected_stats.facet_splits > 0;
+        let margin = if split { 2.0 } else { 0.0 };
+        if score(&bisected) >= score(&guarded) + margin {
             Ok((bisected, bisected_stats))
         } else {
             Ok((guarded, guarded_stats))
@@ -328,6 +355,26 @@ impl Mesher {
             .map(|(_, f)| *f)
             .collect();
         Ok(m)
+    }
+
+    /// Whether the volume of `t` is rounding noise at its own size.
+    fn is_flat(&self, t: TetId) -> bool {
+        let p = self.cx.points(t);
+        let longest = (0..4)
+            .flat_map(|i| (0..i).map(move |j| dist(p[i], p[j])))
+            .fold(0.0, f64::max);
+        signed_volume_tet(p[0], p[1], p[2], p[3]).abs() <= 1.0e-12 * longest.powi(3)
+    }
+
+    /// The volume of the complex.
+    fn volume(&self) -> f64 {
+        self.cx
+            .alive_tets()
+            .map(|t| {
+                let p = self.cx.points(t);
+                signed_volume_tet(p[0], p[1], p[2], p[3]).abs()
+            })
+            .sum()
     }
 
     pub(crate) fn is_segment(&self, a: u32, b: u32) -> bool {

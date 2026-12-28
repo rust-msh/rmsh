@@ -4,6 +4,14 @@ Updated: 2026-12-27 (round 9)
 Current `main`: see the most recent commit (rounds 3–8: boundary bisection + TetGen guard + Bowyer–Watson insertion + `repairencsegs` queue + `smooth_vertices` + Lawson 4-4; round 9: Step 5 wiring, product-path acceptance passed)
 Status: `cargo test --workspace` all green (0 failed); `cargo check --workspace --tests` passes.
 
+> **Round 10 (2026-12-28).** `flip23` and the Lawson pass were defective, which
+> is what made recovery fail or restart on curved boundaries; facets are now
+> split topologically (`TetComplex::plan_split`, which replaces
+> `split_edge_bw`), boundary faces keep their constraint after carving, and
+> both candidates share one recovery. Details in `CHANGELOG.md`; the notes
+> below describe the state before that. Open: the min dihedral of the raw
+> `sphere` tessellation (3.0° before the optimizer, 10.4° after).
+
 ## 1. Goal (unchanged)
 
 `sphere_cube` p95 radius-edge ratio 4.97 → ≤1.25 (gmsh order of magnitude), 0 sliver, volume error < 2%, and `cube_remeshed` does not regress (gate stays legacy: min_dih ≥ 35°, p95 ≤ 0.87). Keep the quality gate and corpus pin, do not touch the default path, keep `cargo test --workspace` all green.

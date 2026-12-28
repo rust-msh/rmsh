@@ -249,6 +249,27 @@ code rather than a snapshot. Reports land in `bench-out/`.
 
 ## What the numbers say (release, 2026-12-27, reps 3)
 
+> **The rmsh rows below predate the recovery / optimizer fixes of
+> 2026-12-28** (see `CHANGELOG.md`); `baseline.json` holds the current ones.
+> The external tools were not re-run. The curved cases of the gated Delaunay
+> path, original against current on the same machine:
+>
+> | case | ms | tets | min dih | p95 RE |
+> |---|---:|---:|---:|---:|
+> | sphere | 5004 → 589 | 834 → 3983 | 3.01° → 3.01° | 6.068 → 2.645 |
+> | sphere_cube | 1453 → 84 | 3457 → 2514 | 6.00° → 6.31° | 1.238 → 1.207 |
+> | sphere_band | 142 → 40 | 900 → 799 | 7.29° → 6.47° | 1.263 → 1.285 |
+> | sphere_equator | 132 → 51 | 906 → 830 | 9.49° → 6.00° | 1.256 → 1.336 |
+>
+> The last two give up a little quality because the input triangulation is
+> now kept exactly; it used to be split where the recovery failed.
+>
+> **The `bracket` volume error is 32%, not 0.32%** (the reports print the
+> fraction 3.24e-1). It is in the fixture, for every tool: the procedural
+> shell has a volume of 0.8775 (exact 0.8743), but the ten Laplacian rounds
+> of `bracket_remeshed` round off the box edges and leave 0.5913. The
+> bracket rows are therefore not comparable with gmsh's CAD part.
+
 Machine: Windows 10, x86-64, 24 logical cores, rustc 1.99.1, release build.
 Times vary by a few percent (and the curved cases' p95 by ~0.02) between runs;
 the table is one representative run. Command:
