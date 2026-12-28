@@ -44,7 +44,7 @@
 
 ## 发布状态
 
-0.1.0 的 crates.io / PyPI 发布流程和 CI 已就位，但需要仓库 secret（`CARGO_REGISTRY_TOKEN`、`PYPI_API_TOKEN`）才能实际发布；文档站需要先开启 GitHub Pages，并把 Actions 变量 `PAGES_ENABLED` 设为 `true`（GITHUB_TOKEN 无法自行创建 Pages 站点）。
+0.1.0 的 crates.io / PyPI 发布流程和 CI 已就位，但需要仓库 secret（`CARGO_REGISTRY_TOKEN`、`PYPI_API_TOKEN`）才能实际发布。文档站已启用并部署到 <https://rust-msh.github.io/rmsh/>；部署 job 仍由 Actions 变量 `PAGES_ENABLED=true` 门控，首次启用需要仓库管理员完成（GITHUB_TOKEN 无法自行创建 Pages 站点）。
 
 ## 报告问题
 

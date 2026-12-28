@@ -231,8 +231,9 @@
   LICENSE/CHANGELOG、rustfmt、CI 测试/fmt/clippy 门禁、cargo-audit，
   tag 触发的 crates.io / PyPI wheel / GitHub Release 流水线，以及
   mdBook 文档站与 Pages 构建）。clippy 暂为 advisory，待清 ~70 条 lint 债；
-  Pages 部署需管理员在 Settings 开启 Pages 并设 Actions 变量
-  `PAGES_ENABLED=true`（GITHUB_TOKEN 不能自行创建站点）。
+  Pages 已于 2026-12-28 启用并部署到
+  https://rust-msh.github.io/rmsh/ （部署由 Actions 变量
+  `PAGES_ENABLED=true` 门控）。
 - 验收：绑定 e2e、分区与 VTK/VTU 互操作、基准公开、文档完整、
   发布流水线就位（实际发布需 crates.io / PyPI secret）
 

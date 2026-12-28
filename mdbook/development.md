@@ -97,7 +97,7 @@ mdbook serve
 mdbook build
 ```
 
-源文件在 `mdbook/`，`book.toml` 在仓库根目录。CI 在 PR 上只构建，不部署；main 推送时先构建。首次启用需要把仓库 Settings → Pages → Build and deployment → Source 设为 **GitHub Actions**，然后新建 Actions variable `PAGES_ENABLED=true`（Settings → Secrets and variables → Actions → Variables）；`docs.yml` 的 deploy job 只在变量为 `true` 时执行。GITHUB_TOKEN 不能自行创建 Pages 站点，所以这一步需要仓库管理员手动完成。
+源文件在 `mdbook/`，`book.toml` 在仓库根目录。CI 在 PR 上只构建，不部署；main 推送时构建并部署。Pages 已启用（Settings → Pages → Source: GitHub Actions），站点在 <https://rust-msh.github.io/rmsh/>；部署 job 由 Actions 变量 `PAGES_ENABLED=true` 门控。
 
 ## 变更记录
 

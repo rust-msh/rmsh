@@ -14,8 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Tag-driven release workflow (`.github/workflows/release.yml`): crates.io in
   dependency order, abi3 wheels on PyPI for Linux/Windows/macOS, and a GitHub
   Release.
-- mdBook documentation site (`mdbook/`, `book.toml`) with a GitHub Pages
-  workflow (`.github/workflows/docs.yml`).
+- mdBook documentation site (`mdbook/`, `book.toml`), deployed at
+  <https://rust-msh.github.io/rmsh/> by `.github/workflows/docs.yml`.
 - `benchmarks/baseline.json` (rmsh implementations only) and a `Bench`
   workflow (`.github/workflows/bench.yml`) that gates quality on every
   PR/push over a fast case subset (`--quality-only`, so cross-machine wall
