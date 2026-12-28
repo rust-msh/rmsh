@@ -1,5 +1,7 @@
 # RMSH Test Cases vs GMSH Mapping Table
 
+> Historical note (2026-12-28): this table predates the kernel-decoupling refactor. Some paths no longer exist — STEP I/O lives in `rmsh-springrep`'s `step` module, there is no `crates/renderer`, and the current module map is in the mdBook architecture page. The table is kept for traceability.
+
 ## Overview
 
 rmsh (Rust Mesh) is a Rust mesh generation and optimization framework whose algorithm system, file formats, Python API, and topological classification are all designed around the GMSH ecosystem. This document uses **GMSH functional dimensions** as the thread and maps the corresponding rmsh test cases item by item.
