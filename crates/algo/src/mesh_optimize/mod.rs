@@ -721,6 +721,7 @@ pub(crate) fn optimize_rounds(
             stats.tets_removed_by_collapse += out.tets_removed;
         }
         if config.edge_swap {
+            incidence.find_bad(tm);
             stats.face_swaps_2_3 += edge_swap_pass(tm, incidence, metric);
             stats.edge_flips_3_2 += edge_removal_pass_3_2(tm, incidence, metric);
             let out = edge_removal_pass(tm, incidence, metric);
@@ -887,7 +888,7 @@ fn replace_sweeps<const K: usize, const N: usize>(
         let since = incidence.begin_sweep(pass);
         let is_touched = |n: &u32| incidence.changed[*n as usize] >= since;
         let mut keys = incidence.parts_since(tm, since, |ti, keys| {
-            if incidence.is_poor(ti as usize) {
+            if incidence.is_poor(tm, ti as usize) {
                 for key in parts(tm.tets[ti as usize].nodes) {
                     if key.iter().all(is_touched) {
                         keys.push(key);
@@ -984,6 +985,9 @@ pub(crate) struct Incidence {
     /// The quality of each tet, as from [`worst_quality`]: most tets never
     /// change, and every pass asks for the poor ones.
     quality: Vec<TetQuality>,
+    /// Whether the node had a tet with an angle below [`GOOD_ANGLE_DEG`] or a
+    /// ratio above [`FLIP_RATIO`] when the round began. Empty when no tet had.
+    near_bad: Vec<bool>,
 }
 
 impl Incidence {
@@ -1029,6 +1033,7 @@ impl Incidence {
             .map(|t| affected_quality(tm, &[t.nodes], metric))
             .collect();
         Self {
+            near_bad: Vec::new(),
             changed: vec![0; of_node.len()],
             clock: 0,
             last_sweep: [0; 4],
@@ -1043,14 +1048,18 @@ impl Incidence {
     /// were in `before`.
     fn nodes_moved(&mut self, tm: &TetMesh, before: &[[f64; 3]]) {
         let metric = self.metric;
-        let moved = |&n: &u32| tm.nodes[n as usize] != before[n as usize];
-        let updates: Vec<_> = (tm.tets.par_iter().enumerate())
-            .filter(|(_, tet)| tet.nodes.iter().any(moved))
-            .map(|(ti, tet)| (ti, affected_quality(tm, &[tet.nodes], metric)))
+        let mut tets: Vec<u32> = (tm.nodes.par_iter().zip(before).enumerate())
+            .filter(|(_, (now, before))| now != before)
+            .flat_map_iter(|(n, _)| self.tets_of(n as u32).iter().copied())
             .collect();
-        for (ti, quality) in updates {
-            self.quality[ti] = quality;
-            self.touch(tm.tets[ti].nodes);
+        tets.par_sort_unstable();
+        tets.dedup();
+        let updates: Vec<_> = (tets.par_iter())
+            .map(|&t| affected_quality(tm, &[tm.tets[t as usize].nodes], metric))
+            .collect();
+        for (t, quality) in tets.into_iter().zip(updates) {
+            self.quality[t as usize] = quality;
+            self.touch(tm.tets[t as usize].nodes);
         }
     }
 
@@ -1130,13 +1139,37 @@ impl Incidence {
             .unwrap_or((f64::MAX, f64::MAX))
     }
 
-    /// Whether a tet is worth changing the connectivity for: it has an angle
-    /// below [`FLIP_ANGLE_DEG`] or a radius-edge ratio above [`FLIP_RATIO`]
-    /// (Gmsh has an `OptimizeThreshold` too), or the metric is not the angle.
-    fn is_poor(&self, ti: usize) -> bool {
+    /// Whether the quality has an angle below `angle` or a radius-edge ratio above
+    /// [`FLIP_RATIO`].
+    fn is_below(quality: TetQuality, angle: f64) -> bool {
+        quality.is_none_or(|(a, ratio)| a < angle || -ratio > FLIP_RATIO)
+    }
+
+    /// Note the nodes of the bad tets.
+    fn find_bad(&mut self, tm: &TetMesh) {
+        let bad: Vec<u32> = (tm.tets.par_iter().zip(&self.quality))
+            .filter(|(_, quality)| Self::is_below(**quality, GOOD_ANGLE_DEG))
+            .flat_map_iter(|(t, _)| t.nodes)
+            .collect();
+        self.near_bad.clear();
+        if bad.is_empty() {
+            return;
+        }
+        self.near_bad.resize(self.of_node.len(), false);
+        for n in bad {
+            self.near_bad[n as usize] = true;
+        }
+    }
+
+    /// Whether a tet is worth changing the connectivity for: it is bad, or it is
+    /// below [`FLIP_ANGLE_DEG`] and next to a bad one, or no tet is bad, or the
+    /// metric is not the angle.
+    fn is_poor(&self, tm: &TetMesh, ti: usize) -> bool {
         self.metric != QualityMetric::MinAngle
-            || self.quality[ti]
-                .is_none_or(|(angle, ratio)| angle < FLIP_ANGLE_DEG || -ratio > FLIP_RATIO)
+            || Self::is_below(self.quality[ti], GOOD_ANGLE_DEG)
+            || (Self::is_below(self.quality[ti], FLIP_ANGLE_DEG)
+                && (tm.tets[ti].nodes.iter())
+                    .any(|&n| self.near_bad.get(n as usize).is_none_or(|&bad| bad)))
     }
 
     pub(crate) fn on_boundary(&self, x: u32) -> bool {
@@ -1512,7 +1545,8 @@ fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
 /// on such stars it has next to nothing to gain.
 const GOOD_ANGLE_DEG: f64 = 30.0;
 /// Flips are cheaper than relocation, and are tried up to a larger angle: with 30
-/// degrees here too, small meshes stay visibly worse.
+/// degrees here too, small meshes stay visibly worse. This makes room for the bad
+/// tetrahedra, so it is only done next to them, or when there are none.
 const FLIP_ANGLE_DEG: f64 = 40.0;
 /// The radius-edge ratio the quality gate allows at the 95th percentile.
 const FLIP_RATIO: f64 = 2.0;
