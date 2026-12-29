@@ -545,6 +545,7 @@ fn largest<const N: usize>(values: [f64; N]) -> f64 {
 /// `-1` negatively oriented, `0` exactly coplanar. Equivalently
 /// `orient3d(x, y, z, p) > 0` iff `p` lies strictly on the outer side of the
 /// outward-oriented face `(x, y, z)` of a positively oriented tetrahedron.
+#[inline]
 pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<i32> {
     let adx = a[0] - d[0];
     let ady = a[1] - d[1];
@@ -572,7 +573,13 @@ pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Op
             return Some(if det > 0.0 { 1 } else { -1 });
         }
     }
+    orient3d_exact(a, b, c, d, x)
+}
 
+/// [`orient3d`] when rounding may hide the sign; `x` is the largest difference.
+#[cold]
+#[inline(never)]
+fn orient3d_exact(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], x: f64) -> Option<i32> {
     let pairs = [
         two_sum(a[0], -d[0]),
         two_sum(a[1], -d[1]),
@@ -618,6 +625,7 @@ fn det3(x: [Int; 3], y: [Int; 3], z: [Int; 3]) -> Int {
 /// `det[[a-e, |a-e|^2], [b-e, ...], [c-e, ...], [d-e, ...]]` is NEGATIVE
 /// inside for a positive tetrahedron; this returns its negated sign. Use
 /// [`in_circumsphere`] when the orientation is not known.
+#[inline]
 pub(crate) fn insphere(
     a: [f64; 3],
     b: [f64; 3],
@@ -652,7 +660,20 @@ pub(crate) fn insphere(
             return Some(if det > 0.0 { -1 } else { 1 });
         }
     }
+    insphere_exact(a, b, c, d, e, x)
+}
 
+/// [`insphere`] when rounding may hide the sign; `x` is the largest difference.
+#[cold]
+#[inline(never)]
+fn insphere_exact(
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    d: [f64; 3],
+    e: [f64; 3],
+    x: f64,
+) -> Option<i32> {
     let pairs = [
         two_sum(a[0], -e[0]),
         two_sum(a[1], -e[1]),

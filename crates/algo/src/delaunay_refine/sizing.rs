@@ -43,7 +43,7 @@ const CELL: f64 = 2.0;
 /// Candidates per unit of parallel work.
 const CHUNK: usize = 128;
 /// Points per block of [`SizedMesh::insert_blocks`].
-const BLOCK: usize = 4096;
+const BLOCK: usize = 8192;
 /// Rounds of blocks before the rest is inserted on one thread.
 const MAX_ROUNDS: u32 = 5;
 /// The block of a vertex that belongs to all.
@@ -499,15 +499,16 @@ impl SizedMesh {
     /// vertex, so these still do not belong to different blocks.
     fn insert_vertices(&mut self, vertices: std::ops::Range<usize>, h: f64, outer: usize) {
         let first = vertices.start;
-        let mut open = vec![true; vertices.len()];
-        let mut left = open.len();
+        let mut open: Vec<u32> = (0..vertices.len() as u32).collect();
         for round in 0.. {
-            if left == 0 {
+            if open.is_empty() {
                 break;
             }
-            let blocks = match open.len() / BLOCK {
-                n if left > BLOCK && round < MAX_ROUNDS => n.max(1),
-                _ => 1,
+            // (fewer points get larger blocks, with less in their way)
+            let blocks = if round < MAX_ROUNDS {
+                (open.len() / BLOCK).max(1)
+            } else {
+                1
             };
             let shift = [0.0, 0.37, 0.71].map(|s| {
                 // the vertices of [`Self::delaunay`] come in the order of this curve
@@ -517,8 +518,8 @@ impl SizedMesh {
             let curve = Curve::new(&self.points[outer..], shift);
             let place = |p: &[f64; 3]| curve.position(*p);
             let points = &self.points[..vertices.end];
-            let mut order: Vec<(u64, u32)> = (points[first..].par_iter().enumerate())
-                .map(|(i, p)| (place(p), i as u32))
+            let mut order: Vec<(u64, u32)> = (open.par_iter())
+                .map(|&i| (place(&points[first + i as usize]), i))
                 .collect();
             order.par_sort_unstable();
             let cut = |b: usize| b * order.len() / blocks;
@@ -541,8 +542,8 @@ impl SizedMesh {
             let mut end = self.tets.len();
             let work: Vec<(Vec<u32>, std::ops::Range<u32>)> = (0..blocks)
                 .map(|b| {
-                    let part = order[cut(b)..cut(b + 1)].iter().map(|o| o.1);
-                    let part: Vec<u32> = part.filter(|&i| open[i as usize]).collect();
+                    let part = &order[cut(b)..cut(b + 1)];
+                    let part: Vec<u32> = part.iter().map(|o| o.1).collect();
                     let begin = end;
                     end += SLOTS * part.len() + BLOCK / 4;
                     (part, begin as u32..end as u32)
@@ -550,7 +551,7 @@ impl SizedMesh {
                 .collect();
             self.grow(end);
             let this = &*self;
-            let settled: Vec<Vec<u32>> = work
+            let left: Vec<Vec<u32>> = work
                 .into_par_iter()
                 .zip(hosts)
                 .enumerate()
@@ -559,14 +560,11 @@ impl SizedMesh {
                     this.insert_block(&part, first as u32, slots, host, h, block)
                 })
                 .collect();
-            let before = left;
-            for i in settled.into_iter().flatten() {
-                open[i as usize] = false;
-                left -= 1;
-            }
-            if blocks == 1 && left == before {
+            let left = left.concat();
+            if blocks == 1 && left.len() == open.len() {
                 break;
             }
+            open = left;
         }
     }
 
@@ -605,7 +603,7 @@ impl SizedMesh {
     /// Insert the vertices `first + i` for the `i` in `part`, changing
     /// only tetrahedra with all vertices in `block` (the block of every vertex,
     /// and this one), or any when there is no other block. Returns the `i`
-    /// that are inserted or dropped.
+    /// that are left for another round.
     fn insert_block(
         &self,
         part: &[u32],
@@ -617,13 +615,14 @@ impl SizedMesh {
     ) -> Vec<u32> {
         let inside =
             |v: u32| block.is_none_or(|(of, b)| of[v as usize] == b || of[v as usize] == EVERY);
-        let mut settled = Vec::with_capacity(part.len());
         if host == NONE {
-            return settled;
+            return part.to_vec();
         }
+        let mut left = Vec::new();
         let mut free: Vec<u32> = Vec::new();
         let mut batch = Batch::default();
-        for &i in part {
+        let mut edges = EdgeTable::default();
+        for (k, &i) in part.iter().enumerate() {
             let candidate = Candidate {
                 tet: NONE,
                 p: self.points[(first + i) as usize],
@@ -636,9 +635,15 @@ impl SizedMesh {
                 // at work it is not safe to look elsewhere.)
                 Err(_) if block.is_none() => match self.host(candidate, NONE) {
                     Some(t) => host = t,
-                    None => continue,
+                    None => {
+                        left.push(i);
+                        continue;
+                    }
                 },
-                Err(_) => continue,
+                Err(_) => {
+                    left.push(i);
+                    continue;
+                }
             }
             batch.cavity.clear();
             batch.faces.clear();
@@ -648,27 +653,31 @@ impl SizedMesh {
                     while free.len() < missing {
                         match slots.next() {
                             Some(t) => free.push(t),
-                            None => return settled,
+                            None => {
+                                left.extend(&part[k..]);
+                                return left;
+                            }
                         }
                     }
-                    let extra = free.split_off(free.len() - missing);
+                    let kept = free.len() - missing;
                     self.sizes[(first + i) as usize].store(size.to_bits(), Relaxed);
                     fill(
                         &self.tets,
                         &batch.cavity,
                         &batch.faces,
-                        |k| extra[k],
+                        |k| free[kept + k],
                         first + i,
+                        &mut edges,
                     );
+                    free.truncate(kept);
                     host = batch.cavity[0];
                     free.extend(batch.cavity.iter().skip(batch.faces.len()));
-                    settled.push(i);
                 }
-                Err(Refusal::Dropped) => settled.push(i),
-                Err(Refusal::Conflict) => {}
+                Err(Refusal::Dropped) => {}
+                Err(Refusal::Conflict) => left.push(i),
             }
         }
-        settled
+        left
     }
 
     /// Insert points until no tetrahedron has room for another vertex at the
@@ -1021,6 +1030,7 @@ impl SizedMesh {
                     faces,
                     |k| (extra + k) as u32,
                     first_vertex + i as u32,
+                    &mut EdgeTable::default(),
                 );
                 (cavity.iter().copied())
                     .chain(extra as u32..)
@@ -1038,16 +1048,17 @@ fn fill(
     faces: &[([u32; 3], u32)],
     extra: impl Fn(usize) -> u32,
     p: u32,
+    edges: &mut EdgeTable,
 ) {
     let slot = |k: usize| match cavity.get(k) {
         Some(&t) => t,
         None => extra(k - cavity.len()),
     };
-    let edges = EdgeTable::new(faces);
+    edges.set(faces);
     for (k, &([a, b, c], across)) in faces.iter().enumerate() {
         // the edge opposite each corner, found reversed in the next face
         let to = |corner: usize| {
-            let (next, corner) = edges.reversed(k, corner);
+            let (next, corner) = edges.reversed(faces, k, corner);
             // corners b and c trade places in the new tetrahedron
             4 * slot(next) + [0, 2, 1][corner]
         };
@@ -1067,8 +1078,10 @@ fn fill(
 const MAX_FACES: usize = 60;
 
 /// The directed edges of the closed surface around a cavity.
-struct EdgeTable<'a> {
-    surface: &'a [([u32; 3], u32)],
+///
+/// It is kept from one cavity to the next, as clearing it takes longer than
+/// filling it; entries of earlier surfaces are never looked up.
+struct EdgeTable {
     /// The vertices of each face, numbered within this surface.
     faces: [[u8; 3]; MAX_FACES],
     /// `4 * face + corner` of the edge from one of these vertices to another.
@@ -1078,23 +1091,28 @@ struct EdgeTable<'a> {
     large: FastMap<[u32; 2], (usize, usize)>,
 }
 
-impl<'a> EdgeTable<'a> {
-    fn new(surface: &'a [([u32; 3], u32)]) -> Self {
-        // the edge opposite each corner
-        const EDGES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
-        let mut out = Self {
-            surface,
+impl Default for EdgeTable {
+    fn default() -> Self {
+        Self {
             faces: [[0; 3]; MAX_FACES],
             at: [[0; 32]; 32],
             large: FastMap::default(),
-        };
+        }
+    }
+}
+
+impl EdgeTable {
+    fn set(&mut self, surface: &[([u32; 3], u32)]) {
+        // the edge opposite each corner
+        const EDGES: [(usize, usize); 3] = [(1, 2), (2, 0), (0, 1)];
         if surface.len() > MAX_FACES {
+            self.large.clear();
             let faces = surface.iter().enumerate();
-            out.large.extend(faces.flat_map(|(k, (f, _))| {
+            self.large.extend(faces.flat_map(|(k, (f, _))| {
                 let edges = EDGES.iter().enumerate();
                 edges.map(move |(corner, &(i, j))| ([f[i], f[j]], (k, corner)))
             }));
-            return out;
+            return;
         }
         let mut keys = [NONE; 64];
         let mut numbers = [0u8; 64];
@@ -1114,21 +1132,20 @@ impl<'a> EdgeTable<'a> {
         };
         for (k, (f, _)) in surface.iter().enumerate() {
             let f = [number(f[0]), number(f[1]), number(f[2])];
-            out.faces[k] = f;
+            self.faces[k] = f;
             for (corner, (i, j)) in EDGES.into_iter().enumerate() {
-                out.at[f[i] as usize % 32][f[j] as usize % 32] = (4 * k + corner) as u8;
+                self.at[f[i] as usize % 32][f[j] as usize % 32] = (4 * k + corner) as u8;
             }
         }
-        out
     }
 
-    /// The face on the other side of the edge opposite `corner` of face `k`, and
-    /// the corner opposite the edge there.
-    #[inline]
-    fn reversed(&self, k: usize, corner: usize) -> (usize, usize) {
+    /// The face on the other side of the edge opposite `corner` of face `k` of
+    /// `surface`, and the corner opposite the edge there.
+    #[inline(always)]
+    fn reversed(&self, surface: &[([u32; 3], u32)], k: usize, corner: usize) -> (usize, usize) {
         let (from, to) = [(1, 2), (2, 0), (0, 1)][corner];
-        if self.surface.len() > MAX_FACES {
-            let f = self.surface[k].0;
+        if surface.len() > MAX_FACES {
+            let f = surface[k].0;
             return self.large[&[f[to], f[from]]];
         }
         let f = self.faces[k];
