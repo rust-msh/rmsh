@@ -832,13 +832,18 @@ impl SizedMesh {
         {
             return Err(Refusal::Dropped);
         }
+        let faces_start = batch.faces.len();
         let mut next = start;
         while next < batch.cavity.len() {
             let tet = &self.tets[batch.cavity[next] as usize];
             next += 1;
             for i in 0..4 {
                 let across = tet.adjacent(i);
-                if across == NONE || batch.marks.contains(across / 4) {
+                if across == NONE {
+                    batch.faces.push((face(tet.vertices(), i), across));
+                    continue;
+                }
+                if batch.marks.contains(across / 4) {
                     continue;
                 }
                 let v = self.tets[(across / 4) as usize].vertices();
@@ -853,12 +858,36 @@ impl SizedMesh {
                         return Err(Refusal::Dropped);
                     }
                     batch.push(across / 4);
+                } else {
+                    batch.faces.push((face(tet.vertices(), i), across));
                 }
             }
         }
+        let sees = |f: [u32; 3]| {
+            let [a, b, c, _] = self.corners([f[0], f[1], f[2], f[0]]);
+            orient3d(a, b, c, p)
+                .map(|side| side < 0)
+                .ok_or(Refusal::Dropped)
+        };
+        let blocks = |&(f, across): &([u32; 3], u32), size: f64| {
+            across == NONE && encroaches(p, f.map(|x| self.points[x as usize]), size)
+        };
+        let mut all_seen = true;
+        for face in &batch.faces[faces_start..] {
+            if !sees(face.0)? {
+                all_seen = false;
+                break;
+            }
+            if blocks(face, size) {
+                return Err(Refusal::Dropped);
+            }
+        }
+        if all_seen {
+            return Ok(size);
+        }
         // Drop the tetrahedra behind a face that `p` does not see.
-        let faces_start = batch.faces.len();
         loop {
+            batch.faces.truncate(faces_start);
             let mut hidden = Vec::new();
             for k in start..batch.cavity.len() {
                 let t = batch.cavity[k];
@@ -869,18 +898,15 @@ impl SizedMesh {
                     if across != NONE && batch.marks.contains(across / 4) {
                         continue;
                     }
-                    let f = face(v, i);
-                    let [a, b, c, _] = self.corners([f[0], f[1], f[2], f[0]]);
-                    let corners = [a, b, c];
-                    if orient3d(corners[0], corners[1], corners[2], p).ok_or(Refusal::Dropped)? >= 0
-                    {
+                    let face = (face(v, i), across);
+                    if !sees(face.0)? {
                         hidden.push(t);
                         break;
                     }
-                    if across == NONE && encroaches(p, corners, size) {
+                    if blocks(&face, size) {
                         return Err(Refusal::Dropped);
                     }
-                    batch.faces.push((f, across));
+                    batch.faces.push(face);
                 }
             }
             if hidden.is_empty() {
@@ -889,7 +915,6 @@ impl SizedMesh {
             if hidden.contains(&host) {
                 return Err(Refusal::Dropped);
             }
-            batch.faces.truncate(faces_start);
             batch.remove(start, &hidden);
         }
     }

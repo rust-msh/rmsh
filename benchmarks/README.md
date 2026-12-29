@@ -251,27 +251,29 @@ code rather than a snapshot. Reports land in `bench-out/`.
 
 ## Against Gmsh 5 on larger meshes
 
-Unit cube, uniform target size `h`, volume meshing only, 24 logical cores,
-one or two runs each. rmsh is `volume_mesh_from_surface`; Gmsh 5.0.0 is `pdel3d`.
+Unit cube, uniform target size `h`, volume meshing only, middle of three runs
+on an i7-13700. That processor has fast and slow cores, and Windows often puts
+a single thread on a slow one, which costs up to 1.6 times: runs on 1 and 8
+threads are bound to fast cores. rmsh is `volume_mesh_from_surface`; Gmsh 5.0.0 is `pdel3d`.
 Each mesher fills its own surface mesh, and rmsh makes smaller elements for the
 same `h`, so the element counts differ: compare the rates.
 
 | h | mesher | threads | tets | s | tets/s | min dihedral |
 |---:|---|---:|---:|---:|---:|---:|
-| 0.05 | rmsh | 1 | 50437 | 0.18 | 280 k | 28.9° |
-| 0.05 | rmsh | 8 | 50437 | 0.12 | 420 k | 28.9° |
+| 0.05 | rmsh | 1 | 50437 | 0.16 | 315 k | 28.9° |
+| 0.05 | rmsh | 8 | 50437 | 0.10 | 504 k | 28.9° |
 | 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
-| 0.03 | rmsh | 1 | 226835 | 0.58 | 391 k | 26.0° |
-| 0.03 | rmsh | 8 | 226835 | 0.30 | 756 k | 26.0° |
+| 0.03 | rmsh | 1 | 226835 | 0.50 | 454 k | 26.0° |
+| 0.03 | rmsh | 8 | 226835 | 0.26 | 872 k | 26.0° |
 | 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
-| 0.015 | rmsh | 1 | 1800831 | 6.1 | 295 k | 27.3° |
-| 0.015 | rmsh | 8 | 1800831 | 1.58 | 1140 k | 27.3° |
-| 0.015 | rmsh | 24 | 1800831 | 1.50 | 1201 k | 27.3° |
-| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.29 | 903 k | – |
-| 0.015 | gmsh-pdel3d | 8 | 1165838 | 0.58 | 2000 k | – |
+| 0.015 | rmsh | 1 | 1800831 | 3.90 | 462 k | 27.3° |
+| 0.015 | rmsh | 8 | 1800831 | 1.47 | 1225 k | 27.3° |
+| 0.015 | rmsh | 24 | 1800831 | 1.32 | 1364 k | 27.3° |
+| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.25 | 934 k | – |
+| 0.015 | gmsh-pdel3d | 8 | 1166178 | 0.59 | 1977 k | – |
 
 rmsh reaches a better worst angle, gives the same mesh for every number of
-threads, and is about 1.8 times slower on 8 threads and 3.1 times on one. It
+threads, and is about 1.6 times slower on 8 threads and 2.0 times on one. It
 gains little beyond 8: the vertices of the boundary are inserted on one thread.
 
 ## What the numbers say (release, 2026-12-27, reps 3)

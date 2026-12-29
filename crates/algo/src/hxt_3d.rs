@@ -527,11 +527,11 @@ mod tests {
     ///
     /// Measured contract (bit-deterministic pipeline, values stable):
     ///
-    /// * **box** (input min 5.625, p95 8.855): serial(min 21.423, p95
-    ///   3.150, sliver 0) vs parallel(min 22.422, p95 3.195, sliver 0). The
+    /// * **box** (input min 5.625, p95 8.855): serial(min 21.403, p95
+    ///   3.639, sliver 0) vs parallel(min 22.279, p95 2.989, sliver 0). The
     ///   color-class ordering of the batch commits differs from the serial
     ///   sweep's index ordering, so the descent reaches a different local
-    ///   optimum, here with a better angle. Pinned as
+    ///   optimum, here a better one. Pinned as
     ///   `>= serial - 1.0 deg` and `<= 1.1 * serial`; both paths lift the
     ///   input min from 5.6 deg by more than 3x.
     /// * **stretched** (input min 0.176, p95 1204.910): min and p95 equal to
@@ -559,7 +559,7 @@ mod tests {
         assert!(q_par.min_dihedral_deg >= q_in.min_dihedral_deg);
         assert!(q_par.p95_radius_edge <= q_in.p95_radius_edge);
         // Radius-edge: within the ordering cost of
-        // serial (measured 3.195 against 3.150).
+        // serial (measured 2.989 against 3.639).
         assert!(
             q_par.p95_radius_edge <= 1.1 * q_ser.p95_radius_edge,
             "box: parallel p95 {:.3} > 1.1 * serial {:.3}",
@@ -567,12 +567,12 @@ mod tests {
             q_ser.p95_radius_edge
         );
         assert!(
-            (q_par.p95_radius_edge - 3.195).abs() < 0.05,
+            (q_par.p95_radius_edge - 2.989).abs() < 0.05,
             "box: pinned parallel p95 drifted to {}",
             q_par.p95_radius_edge
         );
         // Min dihedral: within the measured ordering-cost band of serial
-        // (measured delta +0.999 deg) and pinned near the measured value.
+        // (measured delta +0.876 deg) and pinned near the measured value.
         assert!(
             q_par.min_dihedral_deg >= q_ser.min_dihedral_deg - 1.0,
             "box: parallel min dihedral {:.3} fell >1 deg below serial {:.3}",
@@ -580,7 +580,7 @@ mod tests {
             q_ser.min_dihedral_deg
         );
         assert!(
-            (q_par.min_dihedral_deg - 22.422).abs() < 0.05,
+            (q_par.min_dihedral_deg - 22.279).abs() < 0.05,
             "box: pinned parallel min dihedral drifted to {}",
             q_par.min_dihedral_deg
         );

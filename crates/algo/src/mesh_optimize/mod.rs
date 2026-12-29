@@ -288,48 +288,109 @@ fn worst_quality(
 }
 
 /// The [`QualityMetric::MinAngle`] tuple `(minimum dihedral, -maximum
-/// radius-edge ratio)`: the relocation search evaluates little else, so the
-/// volume, the angles and the circumradius of a tet share their cross
-/// products, and the roots and the `acos` are taken once, of the extremes.
+/// radius-edge ratio)`.
 fn worst_angle_and_ratio(tets: impl Iterator<Item = [[f64; 3]; 4]>) -> Option<(f64, f64)> {
-    let mut max_cos = f64::NEG_INFINITY;
-    let mut max_ratio2 = f64::NEG_INFINITY;
+    let mut worst = Extremes::NONE;
     for [a, b, c, d] in tets {
-        let (ab, ac, ad) = (sub(b, a), sub(c, a), sub(d, a));
-        let (bc, bd, cd) = (sub(c, b), sub(d, b), sub(d, c));
-        // the face normals, all outward or all inward
-        let n = [cross(ab, ac), cross(ac, ad), cross(ad, ab), cross(bd, bc)];
-        let det = dot(ab, n[1]); // minus six times the signed volume
-        if -det / 6.0 <= VOL_EPS {
+        worst.add(&Base::new([a, b, c]), d)?;
+    }
+    Some(worst.quality())
+}
+
+/// Three corners of a tetrahedron, with all that does not depend on the
+/// fourth: the relocation search tries many positions of one corner.
+struct Base {
+    corners: [[f64; 3]; 3],
+    /// The unit normal, towards the fourth corner.
+    normal: [f64; 3],
+    /// The square of the shortest side.
+    shortest2: f64,
+}
+
+impl Base {
+    /// The tetrahedron with these corners and the fourth has a positive volume.
+    fn new([a, b, c]: [[f64; 3]; 3]) -> Self {
+        let (ab, ac, bc) = (sub(b, a), sub(c, a), sub(c, b));
+        let n = cross(ac, ab);
+        let scale = 1.0 / norm(n);
+        Self {
+            corners: [a, b, c],
+            normal: [n[0] * scale, n[1] * scale, n[2] * scale],
+            shortest2: smaller(smaller(dot(ab, ab), dot(ac, ac)), dot(bc, bc)),
+        }
+    }
+}
+
+/// `f64::max` without its care for NaN, which costs time.
+#[inline]
+fn larger(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// Like [`larger`].
+#[inline]
+fn smaller(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+/// The largest cosine of a dihedral angle and the largest squared
+/// radius-edge ratio of some tetrahedra. The `acos` and the root are taken once,
+/// at the end.
+struct Extremes {
+    cos: f64,
+    ratio2: f64,
+}
+
+impl Extremes {
+    const NONE: Self = Self {
+        cos: f64::NEG_INFINITY,
+        ratio2: f64::NEG_INFINITY,
+    };
+
+    /// Add the tetrahedron of `base` and `d`; `None` when it has no volume.
+    #[inline]
+    fn add(&mut self, base: &Base, d: [f64; 3]) -> Option<()> {
+        let [a, b, c] = base.corners;
+        let (a, b, c) = (sub(a, d), sub(b, d), sub(c, d));
+        // the other normals, inward too
+        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        let volume6 = dot(a, bc);
+        if volume6 / 6.0 <= VOL_EPS {
             return None;
         }
-        let len = n.map(norm);
-        for i in 0..4 {
-            for j in (i + 1)..4 {
-                let area2 = len[i] * len[j];
-                let cos = if area2 > 0.0 {
-                    -dot(n[i], n[j]) / area2
-                } else {
-                    1.0
-                };
-                max_cos = max_cos.max(cos);
-            }
+        let (a2, b2, c2) = (dot(a, a), dot(b, b), dot(c, c));
+        // (a tetrahedron with a volume has no flat face)
+        let (p, q, r) = (1.0 / norm(bc), 1.0 / norm(ca), 1.0 / norm(ab));
+        let n = base.normal;
+        let cosines = [
+            dot(n, bc) * p,
+            dot(n, ca) * q,
+            dot(n, ab) * r,
+            dot(bc, ca) * p * q,
+            dot(ca, ab) * q * r,
+            dot(ab, bc) * r * p,
+        ];
+        for cos in cosines {
+            self.cos = larger(self.cos, -cos);
         }
-        // the circumcentre relative to `a`, times `2 det`
-        let (ab2, ac2, ad2) = (dot(ab, ab), dot(ac, ac), dot(ad, ad));
-        let r = [0, 1, 2].map(|k| ab2 * n[1][k] + ac2 * n[2][k] + ad2 * n[0][k]);
-        let shortest2 = [ac2, ad2, dot(bc, bc), dot(bd, bd), dot(cd, cd)]
-            .into_iter()
-            .fold(ab2, f64::min);
-        max_ratio2 = max_ratio2.max(dot(r, r) / (4.0 * det * det * shortest2));
+        // the circumcentre relative to `d`, times `2 volume6`
+        let center = [0, 1, 2].map(|k| a2 * bc[k] + b2 * ca[k] + c2 * ab[k]);
+        let shortest2 = smaller(smaller(base.shortest2, a2), smaller(b2, c2));
+        let ratio2 = dot(center, center) / (4.0 * volume6 * volume6 * shortest2);
+        self.ratio2 = larger(self.ratio2, ratio2);
+        Some(())
     }
-    if max_cos == f64::NEG_INFINITY {
-        return Some((f64::MAX, f64::MAX)); // no tets
+
+    /// `(minimum dihedral, -maximum radius-edge ratio)`.
+    fn quality(&self) -> (f64, f64) {
+        if self.cos == f64::NEG_INFINITY {
+            return (f64::MAX, f64::MAX); // no tets
+        }
+        (
+            self.cos.clamp(-1.0, 1.0).acos().to_degrees(),
+            -self.ratio2.sqrt(),
+        )
     }
-    Some((
-        max_cos.clamp(-1.0, 1.0).acos().to_degrees(),
-        -max_ratio2.sqrt(),
-    ))
 }
 
 /// Strict lexicographic improvement of a quality tuple (both components are
@@ -1464,7 +1525,24 @@ pub(crate) fn relocate_candidate_for_node(
             Some((nodes.map(|n| tm.nodes[n as usize]), k))
         })
         .collect();
+    let bases: Vec<Base> = if metric == QualityMetric::MinAngle {
+        let base = |&([a, b, c, d], k): &([[f64; 3]; 4], usize)| {
+            Base::new([[b, d, c], [c, d, a], [d, b, a], [a, b, c]][k])
+        };
+        corners.iter().map(base).collect()
+    } else {
+        Vec::new()
+    };
     let quality_at = |p: [f64; 3]| -> (f64, f64) {
+        if !bases.is_empty() {
+            let mut worst = Extremes::NONE;
+            let sound = bases.iter().all(|base| worst.add(base, p).is_some());
+            return if sound {
+                worst.quality()
+            } else {
+                (f64::MIN, f64::MIN)
+            };
+        }
         let moved = corners.iter().map(|&(mut pts, k)| {
             pts[k] = p;
             pts

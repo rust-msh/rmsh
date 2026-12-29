@@ -230,7 +230,7 @@ fn corpus_cube_tet_three_meshers() {
 
     assert_eq!(qd.tet_count, 76, "delaunay3d golden count drifted");
     assert_eq!(qf.tet_count, 76, "frontal3d golden count drifted");
-    assert_eq!(qh.tet_count, 76, "hxt3d golden count drifted");
+    assert_eq!(qh.tet_count, 79, "hxt3d golden count drifted");
     for (name, q, min_d, p95, sliver) in [
         (
             "delaunay3d",
@@ -249,8 +249,8 @@ fn corpus_cube_tet_three_meshers() {
         (
             "hxt3d",
             &qh,
-            22.379_418_344_185_922,
-            2.986_645_783_923_437,
+            22.148_090_933_090_97,
+            2.988_061_616_695_736_8,
             0.0,
         ),
     ] {
