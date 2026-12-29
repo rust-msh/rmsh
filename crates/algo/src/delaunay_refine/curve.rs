@@ -1,12 +1,15 @@
 //! The Hilbert curve: positions along it put points in an order in which
 //! neighbours are close in space.
 
+use std::sync::LazyLock;
+
 const BITS: u32 = 13;
 
 /// A Hilbert curve through a cube around a point set.
 pub(super) struct Curve {
     lo: [f64; 3],
     scale: f64,
+    steps: &'static [[Step; 8]],
 }
 
 impl Curve {
@@ -23,43 +26,65 @@ impl Curve {
         Self {
             lo: [0, 1, 2].map(|k| lo[k] - shift[k] * side),
             scale: f64::from((1u32 << BITS) - 1) / (2.0 * side),
+            steps: &STEPS,
         }
     }
 
-    /// The position of `p` on the curve (J. Skilling, "Programming the Hilbert
-    /// curve", AIP Conf. Proc. 707, 2004).
+    /// The position of `p` on the curve.
     pub(super) fn position(&self, p: [f64; 3]) -> u64 {
-        let mut x = [0, 1, 2].map(|k| ((p[k] - self.lo[k]) * self.scale) as u32);
-        let mut q = 1 << (BITS - 1);
-        while q > 1 {
-            let low = q - 1;
-            for i in 0..3 {
-                if x[i] & q != 0 {
-                    x[0] ^= low;
-                } else {
-                    let t = (x[0] ^ x[i]) & low;
-                    x[0] ^= t;
-                    x[i] ^= t;
-                }
-            }
-            q >>= 1;
-        }
-        x[1] ^= x[0];
-        x[2] ^= x[1];
-        let mut t = 0;
-        q = 1 << (BITS - 1);
-        while q > 1 {
-            if x[2] & q != 0 {
-                t ^= q - 1;
-            }
-            q >>= 1;
-        }
-        let x = x.map(|x| x ^ t);
+        let [x, y, z] = [0, 1, 2].map(|k| ((p[k] - self.lo[k]) * self.scale) as u32);
+        let mut state = 0;
         (0..BITS).rev().fold(0, |code, b| {
-            (0..3).fold(code, |code, i| code << 1 | u64::from(x[i] >> b & 1))
+            let octant = (x >> b & 1) << 2 | (y >> b & 1) << 1 | (z >> b & 1);
+            let step = self.steps[state][octant as usize];
+            state = usize::from(step.next);
+            code << 3 | u64::from(step.place)
         })
     }
 }
+
+/// What an octant of a cube means for the curve: its place among the eight, and
+/// the state of the curve inside it.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    place: u8,
+    next: u8,
+}
+
+/// The steps from every state of the curve, which begins in the first. They
+/// follow from the bitwise algorithm of J. Skilling, "Programming the Hilbert
+/// curve", AIP Conf. Proc. 707, 2004.
+static STEPS: LazyLock<Vec<[Step; 8]>> = LazyLock::new(|| {
+    // A state is the axis and the reflection of each coordinate, and
+    // whether the place is complemented.
+    let mut states = vec![([(0, 0), (1, 0), (2, 0)], 0)];
+    let mut steps = Vec::new();
+    while let Some(&(axes, complement)) = states.get(steps.len()) {
+        steps.push([0, 1, 2, 3, 4, 5, 6, 7].map(|octant: u8| {
+            let bits = axes.map(|(axis, flip)| (octant >> (2 - axis) & 1) ^ flip);
+            let mut inner = axes;
+            for i in 0..3 {
+                if bits[i] == 1 {
+                    inner[0].1 ^= 1;
+                } else {
+                    inner.swap(0, i);
+                }
+            }
+            let gray = [bits[0], bits[0] ^ bits[1], bits[0] ^ bits[1] ^ bits[2]];
+            let place = gray.iter().fold(0, |p, bit| p << 1 | (bit ^ complement));
+            let state = (inner, complement ^ gray[2]);
+            let next = states.iter().position(|s| *s == state).unwrap_or_else(|| {
+                states.push(state);
+                states.len() - 1
+            });
+            Step {
+                place,
+                next: next as u8,
+            }
+        }));
+    }
+    steps
+});
 
 #[cfg(test)]
 mod tests {
@@ -76,6 +101,7 @@ mod tests {
         let curve = Curve {
             lo: [0.0; 3],
             scale: 1.0,
+            steps: &STEPS,
         };
         cells.sort_by_key(|&p| curve.position(p));
         for (i, step) in cells.windows(2).enumerate() {

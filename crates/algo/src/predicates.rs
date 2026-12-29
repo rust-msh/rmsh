@@ -633,14 +633,16 @@ pub(crate) fn insphere(
     if x == 0.0 {
         return Some(0);
     }
-    let det3f = |p: [f64; 3], q: [f64; 3], r: [f64; 3]| {
-        p[0] * (q[1] * r[2] - q[2] * r[1]) - p[1] * (q[0] * r[2] - q[2] * r[0])
-            + p[2] * (q[0] * r[1] - q[1] * r[0])
-    };
+    // the four determinants of three rows share their minors
+    let minor = |p: [f64; 3], q: [f64; 3]| p[0] * q[1] - q[0] * p[1];
+    let (ab, bc, cd) = (minor(da, db), minor(db, dc), minor(dc, dd));
+    let (ac, ad, bd) = (minor(da, dc), minor(da, dd), minor(db, dd));
+    let abc = da[2] * bc - db[2] * ac + dc[2] * ab;
+    let abd = da[2] * bd - db[2] * ad + dd[2] * ab;
+    let acd = da[2] * cd - dc[2] * ad + dd[2] * ac;
+    let bcd = db[2] * cd - dc[2] * bd + dd[2] * bc;
     let lift = |p: [f64; 3]| p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
-    let det = -lift(da) * det3f(db, dc, dd) + lift(db) * det3f(da, dc, dd)
-        - lift(dc) * det3f(da, db, dd)
-        + lift(dd) * det3f(da, db, dc);
+    let det = (lift(db) * acd - lift(da) * bcd) + (lift(dd) * abc - lift(dc) * abd);
     // Cofactor expansion along the lifted column: a degree-5 form in the 12
     // differences. Input roundings (each difference carries a relative eps)
     // and evaluation roundings stay below 1300 eps x^5.

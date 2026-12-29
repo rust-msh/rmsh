@@ -37,8 +37,7 @@ pub(crate) fn edge_removal_pass(
     let plan = |tm: &TetMesh, incidence: &Incidence, [u, v]: [u32; 2]| {
         let ring = incidence.tets_with(tm, &[u, v]);
         let link = closed_link(tm, &ring, u, v)?;
-        let old: Vec<[u32; 4]> = ring.iter().map(|&t| tm.tets[t as usize].nodes).collect();
-        let quality = affected_quality(tm, &old, metric)?;
+        let quality = incidence.quality_of(&ring)?;
         best_replacement(tm, &link, u, v, metric, quality)
     };
     let (removals, tets_added) = replace_sweeps(tm, incidence, Pass::Removal, tet_edges, plan);
@@ -115,14 +114,14 @@ fn best_replacement(
                     continue;
                 };
                 // (`None` for a pair that is not positive)
-                let Some(q) = affected_quality(tm, &pair(link[i], link[k], link[j], u, v), metric)
-                else {
+                let [below, above] = pair(link[i], link[k], link[j], u, v);
+                // a triangle worse than the ring rules its triangulation out
+                let quality =
+                    |tet| affected_quality(tm, &[tet], metric).filter(|q| q.0 >= old.0 - 1e-6);
+                let Some((a, b)) = quality(below).and_then(|a| Some((a, quality(above)?))) else {
                     continue;
                 };
-                // a triangle worse than the ring rules its triangulation out
-                if q.0 < old.0 - 1e-6 {
-                    continue;
-                }
+                let q = (a.0.min(b.0), a.1.min(b.1));
                 let worst = (q.0.min(left.0).min(right.0), q.1.min(left.1).min(right.1));
                 if best[i][j].is_none_or(|(b, _)| quality_tuple_better(worst, b)) {
                     best[i][j] = Some((worst, k));

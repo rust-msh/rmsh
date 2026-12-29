@@ -101,9 +101,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are inserted along a space-filling curve in blocks that do not touch each
   other, the vertices of the boundary go through the same code, the optimizer
   remembers the quality of each tetrahedron and where the mesh changed since each
-  pass last looked, and planar faces are matched in parallel. A cube with 76 thousand surface triangles is filled with 1.8 million
-  tetrahedra in 1.7 s on 8 threads and 6.7 s on one, against 4.6 s and 15.4 s
-  before. Meshes differ, with the same quality on average over 54 meshes; the
+  pass last looked, and planar faces are matched in parallel. A cube with
+  76 thousand surface triangles is filled with 1.8 million tetrahedra in 1.6 s
+  on 8 threads and 6.1 s on one, against 4.6 s and 15.4 s before. Meshes differ, with the same quality on average over 54 meshes; the
   smallest angle of the `sphere` benchmark, which varies between 9 and 16
   degrees with the order of the points, is now 11 degrees.
 - `volume_mesh_from_surface` optimizes a poor mesh once more before it tries

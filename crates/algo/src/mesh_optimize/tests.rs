@@ -770,6 +770,43 @@ fn the_fused_quality_kernel_matches_the_single_measures() {
     assert!(sound > 500 && inverted > 500, "{sound} / {inverted}");
 }
 
+/// Few changes are looked up from their nodes, many in the whole mesh.
+#[test]
+fn a_sweep_lists_the_parts_of_all_changed_tets() {
+    // a row of separate tetrahedra
+    let count = 40u64;
+    let corners = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let nodes: Vec<(u64, [f64; 3])> = (0..count)
+        .flat_map(|t| (0..4).map(move |k| (t, k)))
+        .map(|(t, k)| {
+            let [x, y, z] = corners[k as usize];
+            (4 * t + k + 1, [x + 2.0 * t as f64, y, z])
+        })
+        .collect();
+    let tets: Vec<(u64, [u64; 4])> = (0..count)
+        .map(|t| (t + 1, [1, 2, 3, 4].map(|k| 4 * t + k)))
+        .collect();
+    let tm = build_tm(&nodes, &tets);
+    let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
+    let list = |incidence: &Incidence, since| {
+        incidence.parts_since(&tm, since, |t| {
+            let nodes = tm.tets[t as usize].nodes.into_iter();
+            nodes.filter(move |&n| incidence.changed[n as usize] >= since)
+        })
+    };
+    for changed in [3usize, 30] {
+        incidence.begin_sweep(Pass::Swap);
+        let mut expected = Vec::new();
+        for tet in &tm.tets[..changed] {
+            incidence.touch(tet.nodes);
+            expected.extend(tet.nodes);
+        }
+        expected.sort_unstable();
+        assert_eq!(list(incidence, incidence.clock), expected);
+    }
+    assert_eq!(list(incidence, 0).len(), tm.nodes.len());
+}
+
 #[test]
 fn relocation_sweeps_settle() {
     let mut tm = star_tm([0.06, 0.05, 0.04]);

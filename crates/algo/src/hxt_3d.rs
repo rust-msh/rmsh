@@ -28,8 +28,8 @@ use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, qua
 use crate::delaunay_refine;
 use crate::mesh_optimize::{
     Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
-    check_tet_mesh, optimize_rounds, relocate_candidate_for_node, relocate_until_stable, shape_of,
-    tet_shape, write_back,
+    affected_quality, check_tet_mesh, optimize_rounds, relocate_candidate_for_node,
+    relocate_until_stable, tet_shape, write_back,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -182,7 +182,8 @@ impl Mesher3D for Hxt3D {
             let size = params.element_size.min(params.max_size);
             let is_good = |tets: &TetMesh| {
                 let shapes = (tets.tets.par_iter())
-                    .map(|t| shape_of(tets.points(t.nodes)))
+                    .map(|t| affected_quality(tets, &[t.nodes], QualityMetric::MinAngle))
+                    .map(|quality| quality.map(|(angle, ratio)| (angle, -ratio)))
                     .collect::<Vec<_>>();
                 let stats = TetMeshQualityStats::from_shapes(shapes.into_iter().flatten());
                 good.violations(&stats).is_empty()

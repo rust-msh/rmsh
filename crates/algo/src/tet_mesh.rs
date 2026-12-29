@@ -80,7 +80,9 @@ impl TetMesh {
 
     /// The positions of `nodes`.
     #[inline]
-    pub(crate) fn points(&self, nodes: [u32; 4]) -> [[f64; 3]; 4] {
-        nodes.map(|n| self.nodes[n as usize])
+    pub(crate) fn points(&self, [a, b, c, d]: [u32; 4]) -> [[f64; 3]; 4] {
+        // (`map` is not always inlined)
+        let at = |n: u32| self.nodes[n as usize];
+        [at(a), at(b), at(c), at(d)]
     }
 }

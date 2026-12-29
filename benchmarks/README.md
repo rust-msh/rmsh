@@ -252,26 +252,26 @@ code rather than a snapshot. Reports land in `bench-out/`.
 ## Against Gmsh 5 on larger meshes
 
 Unit cube, uniform target size `h`, volume meshing only, 24 logical cores,
-one run each. rmsh is `volume_mesh_from_surface`; Gmsh 5.0.0 is `pdel3d`.
+one or two runs each. rmsh is `volume_mesh_from_surface`; Gmsh 5.0.0 is `pdel3d`.
 Each mesher fills its own surface mesh, and rmsh makes smaller elements for the
 same `h`, so the element counts differ: compare the rates.
 
 | h | mesher | threads | tets | s | tets/s | min dihedral |
 |---:|---|---:|---:|---:|---:|---:|
-| 0.05 | rmsh | 1 | 50437 | 0.20 | 252 k | 28.9° |
+| 0.05 | rmsh | 1 | 50437 | 0.18 | 280 k | 28.9° |
 | 0.05 | rmsh | 8 | 50437 | 0.12 | 420 k | 28.9° |
 | 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
-| 0.03 | rmsh | 1 | 226835 | 0.67 | 339 k | 26.0° |
-| 0.03 | rmsh | 8 | 226835 | 0.31 | 732 k | 26.0° |
+| 0.03 | rmsh | 1 | 226835 | 0.58 | 391 k | 26.0° |
+| 0.03 | rmsh | 8 | 226835 | 0.30 | 756 k | 26.0° |
 | 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
-| 0.015 | rmsh | 1 | 1800831 | 6.7 | 269 k | 27.3° |
-| 0.015 | rmsh | 8 | 1800831 | 1.7 | 1059 k | 27.3° |
-| 0.015 | rmsh | 24 | 1800831 | 1.45 | 1242 k | 27.3° |
-| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.20 | 971 k | – |
-| 0.015 | gmsh-pdel3d | 8 | 1166617 | 0.53 | 2196 k | – |
+| 0.015 | rmsh | 1 | 1800831 | 6.1 | 295 k | 27.3° |
+| 0.015 | rmsh | 8 | 1800831 | 1.58 | 1140 k | 27.3° |
+| 0.015 | rmsh | 24 | 1800831 | 1.50 | 1201 k | 27.3° |
+| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.29 | 903 k | – |
+| 0.015 | gmsh-pdel3d | 8 | 1165838 | 0.58 | 2000 k | – |
 
 rmsh reaches a better worst angle, gives the same mesh for every number of
-threads, and is about 2.1 times slower on 8 threads and 3.6 times on one. It
+threads, and is about 1.8 times slower on 8 threads and 3.1 times on one. It
 gains little beyond 8: the vertices of the boundary are inserted on one thread.
 
 ## What the numbers say (release, 2026-12-27, reps 3)

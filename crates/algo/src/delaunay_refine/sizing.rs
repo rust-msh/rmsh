@@ -76,7 +76,13 @@ impl Tet {
 
     #[inline]
     fn vertices(&self) -> [u32; 4] {
-        [0, 1, 2, 3].map(|k: usize| self.v[k].load(Relaxed))
+        let [a, b, c, d] = &self.v;
+        [
+            a.load(Relaxed),
+            b.load(Relaxed),
+            c.load(Relaxed),
+            d.load(Relaxed),
+        ]
     }
 
     #[inline]
@@ -435,8 +441,10 @@ impl SizedMesh {
     }
 
     #[inline]
-    fn corners(&self, v: [u32; 4]) -> [[f64; 3]; 4] {
-        v.map(|x| self.points[x as usize])
+    fn corners(&self, [a, b, c, d]: [u32; 4]) -> [[f64; 3]; 4] {
+        // (`map` is not always inlined)
+        let at = |x: u32| self.points[x as usize];
+        [at(a), at(b), at(c), at(d)]
     }
 
     /// Fill the interior with the points of a lattice for the size `h`, where
@@ -455,7 +463,7 @@ impl SizedMesh {
             [0, 1, 2].map(|k| lo[k].min(p[k]))
         });
         for step in super::lattice::interior_points(&triangles, lo, h) {
-            self.insert_blocks(&step, h);
+            self.insert_blocks(step, h);
         }
     }
 
@@ -470,9 +478,12 @@ impl SizedMesh {
     /// as threads, which take new slots from a common store; here the points
     /// determine the blocks, and each has its own slots, so that the mesh does
     /// not depend on the threads.
-    fn insert_blocks(&mut self, points: &[[f64; 3]], h: f64) {
+    fn insert_blocks(&mut self, mut points: Vec<[f64; 3]>, h: f64) {
+        // close points are used together: keep them together in memory
+        let curve = Curve::new(&self.points, [0.0; 3]);
+        points.par_sort_by_cached_key(|p| curve.position(*p));
         let first = self.points.len();
-        self.points.extend(points);
+        self.points.extend(&points);
         let unknown = || AtomicU64::new(f64::INFINITY.to_bits());
         self.sizes.resize_with(self.points.len(), unknown);
         let mut open = vec![true; points.len()];
@@ -703,7 +714,8 @@ impl SizedMesh {
                 if across != NONE && across / 4 == from {
                     continue;
                 }
-                let [a, b, c] = face(v, i).map(|x| self.points[x as usize]);
+                let [a, b, c] = face(v, i);
+                let [a, b, c, _] = self.corners([a, b, c, a]);
                 if orient3d(a, b, c, p).ok_or(Refusal::Dropped)? <= 0 {
                     continue;
                 }
@@ -858,7 +870,8 @@ impl SizedMesh {
                         continue;
                     }
                     let f = face(v, i);
-                    let corners = f.map(|x| self.points[x as usize]);
+                    let [a, b, c, _] = self.corners([f[0], f[1], f[2], f[0]]);
+                    let corners = [a, b, c];
                     if orient3d(corners[0], corners[1], corners[2], p).ok_or(Refusal::Dropped)? >= 0
                     {
                         hidden.push(t);
@@ -981,13 +994,13 @@ fn fill(
     let edges = EdgeTable::new(faces);
     for (k, &([a, b, c], across)) in faces.iter().enumerate() {
         // the edge opposite each corner, found reversed in the next face
-        let [to_a, to_b, to_c] = [(k, 0), (k, 1), (k, 2)].map(|(k, corner)| {
+        let to = |corner: usize| {
             let (next, corner) = edges.reversed(k, corner);
             // corners b and c trade places in the new tetrahedron
             4 * slot(next) + [0, 2, 1][corner]
-        });
+        };
         let t = slot(k);
-        tets[t as usize].set([a, c, b, p], [to_a, to_c, to_b, across]);
+        tets[t as usize].set([a, c, b, p], [to(0), to(2), to(1), across]);
         if across != NONE {
             tets[(across / 4) as usize].adjacent[(across % 4) as usize].store(4 * t + 3, Relaxed);
         }
@@ -1048,10 +1061,10 @@ impl<'a> EdgeTable<'a> {
             numbers[i]
         };
         for (k, (f, _)) in surface.iter().enumerate() {
-            let f = f.map(&mut number);
+            let f = [number(f[0]), number(f[1]), number(f[2])];
             out.faces[k] = f;
-            for (corner, &(i, j)) in EDGES.iter().enumerate() {
-                out.at[f[i] as usize][f[j] as usize] = (4 * k + corner) as u8;
+            for (corner, (i, j)) in EDGES.into_iter().enumerate() {
+                out.at[f[i] as usize % 32][f[j] as usize % 32] = (4 * k + corner) as u8;
             }
         }
         out
@@ -1061,13 +1074,13 @@ impl<'a> EdgeTable<'a> {
     /// the corner opposite the edge there.
     #[inline]
     fn reversed(&self, k: usize, corner: usize) -> (usize, usize) {
-        let (from, to) = ((corner + 1) % 3, (corner + 2) % 3);
+        let (from, to) = [(1, 2), (2, 0), (0, 1)][corner];
         if self.surface.len() > MAX_FACES {
             let f = self.surface[k].0;
             return self.large[&[f[to], f[from]]];
         }
         let f = self.faces[k];
-        let edge = self.at[f[to] as usize][f[from] as usize];
+        let edge = self.at[f[to] as usize % 32][f[from] as usize % 32];
         (usize::from(edge / 4), usize::from(edge % 4))
     }
 }
@@ -1177,7 +1190,7 @@ mod tests {
             pool.build().unwrap().install(|| {
                 let all = points(N);
                 let mut m = SizedMesh::delaunay(all[..500].to_vec());
-                m.insert_blocks(&all[500..], 0.0);
+                m.insert_blocks(all[500..].to_vec(), 0.0);
                 m
             })
         };
