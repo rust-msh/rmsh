@@ -580,6 +580,10 @@ pub(crate) fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Op
 #[cold]
 #[inline(never)]
 fn orient3d_exact(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], x: f64) -> Option<i32> {
+    // points of a plane across an axis, as on the sides of a box
+    if (0..3).any(|k| a[k] == d[k] && b[k] == d[k] && c[k] == d[k]) {
+        return Some(0);
+    }
     let pairs = [
         two_sum(a[0], -d[0]),
         two_sum(a[1], -d[1]),

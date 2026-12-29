@@ -260,20 +260,20 @@ same `h`, so the element counts differ: compare the rates.
 
 | h | mesher | threads | tets | s | tets/s | min dihedral |
 |---:|---|---:|---:|---:|---:|---:|
-| 0.05 | rmsh | 1 | 50467 | 0.13 | 388 k | 28.9° |
-| 0.05 | rmsh | 8 | 50467 | 0.09 | 561 k | 28.9° |
+| 0.05 | rmsh | 1 | 50467 | 0.09 | 561 k | 28.9° |
+| 0.05 | rmsh | 8 | 50467 | 0.07 | 721 k | 28.9° |
 | 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
-| 0.03 | rmsh | 1 | 226897 | 0.36 | 630 k | 26.0° |
-| 0.03 | rmsh | 8 | 226897 | 0.23 | 987 k | 26.0° |
+| 0.03 | rmsh | 1 | 226897 | 0.28 | 810 k | 26.0° |
+| 0.03 | rmsh | 8 | 226897 | 0.18 | 1261 k | 26.0° |
 | 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
-| 0.015 | rmsh | 1 | 1801231 | 2.68 | 672 k | 27.3° |
-| 0.015 | rmsh | 8 | 1801231 | 1.06 | 1699 k | 27.3° |
-| 0.015 | rmsh | 24 | 1801231 | 1.05 | 1715 k | 27.3° |
-| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.29 | 905 k | – |
-| 0.015 | gmsh-pdel3d | 8 | 1165902 | 0.57 | 2045 k | – |
+| 0.015 | rmsh | 1 | 1801231 | 2.08 | 866 k | 27.3° |
+| 0.015 | rmsh | 8 | 1801231 | 0.86 | 2094 k | 27.3° |
+| 0.015 | rmsh | 24 | 1801231 | 0.87 | 2070 k | 27.3° |
+| 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.22 | 957 k | – |
+| 0.015 | gmsh-pdel3d | 8 | 1165481 | 0.54 | 2158 k | – |
 
 rmsh reaches a better worst angle, gives the same mesh for every number of
-threads, and is about 1.2 times slower on 8 threads and 1.3 times on one. It
+threads, and is about 1.03 times slower on 8 threads and 1.1 times on one. It
 gains little beyond 8.
 
 ## What the numbers say (release, 2026-12-27, reps 3)

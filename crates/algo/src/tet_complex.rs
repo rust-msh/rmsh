@@ -81,7 +81,7 @@ pub(crate) struct Vertex {
     pub kind: VertexKind,
 }
 
-/// Per-tetrahedron quality cache (recomputed on creation and relocation).
+/// The size and shape of a tetrahedron.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TetQuality {
     pub circumradius: f64,
@@ -109,7 +109,6 @@ pub(crate) struct TetRec {
     /// Bit `i`: face `i` is constrained. Both tetrahedra of a face agree.
     constrained: u8,
     pub alive: bool,
-    pub q: TetQuality,
 }
 
 /// A kernel failure. Every variant leaves the complex untouched.
@@ -264,7 +263,7 @@ pub(crate) fn circumcenter(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -
     ])
 }
 
-/// The quality cache of one tetrahedron.
+/// The [`TetQuality`] of a tetrahedron.
 pub(crate) fn tet_quality(p: [[f64; 3]; 4]) -> TetQuality {
     let mut lmin = f64::MAX;
     for i in 0..4 {
@@ -407,7 +406,6 @@ impl TetComplex {
                 adjacent: adjacent.map(|t| t.unwrap_or(NO_TET)),
                 constrained: 0,
                 alive: true,
-                q: tet_quality(v.map(|x| out.pos(x))),
             });
             for (i, x) in v.into_iter().enumerate() {
                 out.stars[x as usize].push(id);
@@ -492,7 +490,7 @@ impl TetComplex {
 
     #[inline]
     pub(crate) fn quality(&self, t: TetId) -> TetQuality {
-        self.tets[t as usize].q
+        tet_quality(self.points(t))
     }
 
     /// The smallest and the largest dihedral angle in degrees (the largest
@@ -543,7 +541,7 @@ impl TetComplex {
     }
 
     /// A live tetrahedron with the face, and the face's index in it.
-    fn find_face(&self, key: [u32; 3]) -> Option<(TetId, usize)> {
+    pub(crate) fn find_face(&self, key: [u32; 3]) -> Option<(TetId, usize)> {
         let v = key
             .into_iter()
             .min_by_key(|&v| self.stars[v as usize].len())?;
@@ -588,11 +586,16 @@ impl TetComplex {
     /// it, flips do not remove it.
     pub(crate) fn constrain_face(&mut self, key: [u32; 3]) {
         if let Some((t, i)) = self.find_face(key) {
-            self.tets[t as usize].constrained |= 1 << i;
-            if let Some(nb) = self.face_neighbor(t, i) {
-                let j = self.index_of(nb, t);
-                self.tets[nb as usize].constrained |= 1 << j;
-            }
+            self.constrain_face_of(t, i);
+        }
+    }
+
+    /// [`Self::constrain_face`] for face `i` of `t`.
+    pub(crate) fn constrain_face_of(&mut self, t: TetId, i: usize) {
+        self.tets[t as usize].constrained |= 1 << i;
+        if let Some(nb) = self.face_neighbor(t, i) {
+            let j = self.index_of(nb, t);
+            self.tets[nb as usize].constrained |= 1 << j;
         }
     }
 
@@ -786,7 +789,6 @@ impl TetComplex {
             adjacent: [NO_TET; 4],
             constrained: 0,
             alive: true,
-            q: tet_quality(p),
         });
         self.marks.push(0);
         self.alive += 1;
@@ -1766,10 +1768,6 @@ impl TetComplex {
         self.verts[v as usize].p = p;
         self.positions
             .insert([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()], v);
-        for t in star {
-            let q = tet_quality(self.points(t));
-            self.tets[t as usize].q = q;
-        }
         Ok(())
     }
 
@@ -1940,8 +1938,6 @@ impl TetComplex {
                     *x = b;
                 }
             }
-            let q = tet_quality(self.points(t));
-            self.tets[t as usize].q = q;
         }
         for &t in &star {
             self.link(t);

@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use rmsh_model::Mesh;
 
 use crate::predicates::orient3d;
-use crate::tet_complex::{FastMap, FastSet};
+use crate::tet_complex::FastMap;
 use crate::vec3::{cross, dot, sub};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,7 +37,14 @@ pub(crate) struct Boundary {
 
 impl Boundary {
     pub(crate) fn from_mesh(mesh: &Mesh) -> Result<Self, String> {
-        let polys = boundary_polygons(mesh);
+        let faces = volume_faces(mesh);
+        let polys: Vec<&[u64]> = match &faces {
+            Some(faces) => faces.iter().map(Vec::as_slice).collect(),
+            None => (mesh.elements.iter())
+                .filter(|e| e.dimension() == 2 && e.node_ids.len() >= 3)
+                .map(|e| e.node_ids.as_slice())
+                .collect(),
+        };
         if polys.is_empty() {
             return Err("no boundary polygons".to_string());
         }
@@ -64,7 +71,7 @@ impl Boundary {
             index.insert(nid, i);
             Ok(i)
         };
-        for poly in &polys {
+        for poly in polys {
             if poly.len() < 3 {
                 continue;
             }
@@ -89,7 +96,7 @@ impl Boundary {
                 return Err(format!("two boundary nodes share the position {p:?}"));
             }
         }
-        let users = edge_users(&tris);
+        let users = edge_users(&tris, points.len());
         orient_consistently(&mut tris, points.len(), &users)?;
         let mut b = Boundary {
             points,
@@ -109,15 +116,10 @@ impl Boundary {
     /// so each surface encloses its interior on the positive side.
     fn orient_outward(&mut self) {
         let n = self.points.len();
-        let mut incident: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for (k, t) in self.tris.iter().enumerate() {
-            for &v in t {
-                incident[v as usize].push(k);
-            }
-        }
+        let incident = Corners::new(&self.tris, n);
         let mut done = vec![false; n];
         for s in 0..n {
-            if done[s] || incident[s].is_empty() {
+            if done[s] || incident.of(s).is_empty() {
                 continue;
             }
             let mut volume6 = 0.0;
@@ -126,7 +128,7 @@ impl Boundary {
             done[s] = true;
             let mut tris: Vec<usize> = Vec::new();
             while let Some(v) = queue.pop_front() {
-                for &k in &incident[v as usize] {
+                for &(k, _) in incident.of(v as usize) {
                     tris.push(k);
                     let t = self.tris[k];
                     let p = [
@@ -152,10 +154,42 @@ impl Boundary {
     }
 }
 
-/// The boundary polygons of the mesh (the legacy `collect_boundary_polygons`
-/// rules): with volume elements, the element faces used by one element;
-/// otherwise the 2-D elements.
-fn boundary_polygons(mesh: &Mesh) -> Vec<Vec<u64>> {
+/// The corners of the triangles, grouped by vertex.
+struct Corners {
+    /// Where the corners at each vertex begin; and the end.
+    first: Vec<usize>,
+    /// The triangle and the place of the corner in it; ascending at a vertex.
+    corners: Vec<(usize, usize)>,
+}
+
+impl Corners {
+    fn new(tris: &[[u32; 3]], nverts: usize) -> Self {
+        let mut first = vec![0; nverts + 1];
+        for &v in tris.iter().flatten() {
+            first[v as usize + 1] += 1;
+        }
+        for v in 0..nverts {
+            first[v + 1] += first[v];
+        }
+        let mut next = first.clone();
+        let mut corners = vec![(0, 0); 3 * tris.len()];
+        for (k, t) in tris.iter().enumerate() {
+            for (i, &v) in t.iter().enumerate() {
+                corners[next[v as usize]] = (k, i);
+                next[v as usize] += 1;
+            }
+        }
+        Self { first, corners }
+    }
+
+    fn of(&self, v: usize) -> &[(usize, usize)] {
+        &self.corners[self.first[v]..self.first[v + 1]]
+    }
+}
+
+/// The faces used by one volume element only; `None` without such elements (the
+/// legacy `collect_boundary_polygons` rules).
+fn volume_faces(mesh: &Mesh) -> Option<Vec<Vec<u64>>> {
     let mut counts: BTreeMap<Vec<u64>, (usize, Vec<u64>)> = BTreeMap::new();
     let mut has_volume = false;
     for elem in &mesh.elements {
@@ -176,28 +210,23 @@ fn boundary_polygons(mesh: &Mesh) -> Vec<Vec<u64>> {
             counts.entry(key).or_insert((0, nodes)).0 += 1;
         }
     }
-    if has_volume {
-        return counts
-            .into_values()
-            .filter_map(|(c, nodes)| (c == 1).then_some(nodes))
-            .collect();
-    }
-    mesh.elements
-        .iter()
-        .filter(|e| e.dimension() == 2 && e.node_ids.len() >= 3)
-        .map(|e| e.node_ids.clone())
-        .collect()
+    let once = |(count, nodes)| (count == 1).then_some(nodes);
+    has_volume.then(|| counts.into_values().filter_map(once).collect())
 }
 
 /// The three edges of every triangle, as sorted keys with the triangle, in
 /// ascending order.
-fn edge_users(tris: &[[u32; 3]]) -> Vec<([u32; 2], usize)> {
-    let mut users: Vec<([u32; 2], usize)> = (tris.iter().enumerate())
-        .flat_map(|(k, &[a, b, c])| {
-            [[a, b], [b, c], [c, a]].map(|[p, q]| ([p.min(q), p.max(q)], k))
-        })
-        .collect();
-    users.par_sort_unstable();
+fn edge_users(tris: &[[u32; 3]], nverts: usize) -> Vec<([u32; 2], usize)> {
+    let corners = Corners::new(tris, nverts);
+    let mut users = Vec::with_capacity(3 * tris.len());
+    for v in 0..nverts {
+        let from = users.len();
+        for &(k, i) in corners.of(v) {
+            let ends = [tris[k][(i + 1) % 3], tris[k][(i + 2) % 3]];
+            users.extend((ends.into_iter().filter(|&w| w > v as u32)).map(|w| ([v as u32, w], k)));
+        }
+        users[from..].sort_unstable();
+    }
     users
 }
 
@@ -311,38 +340,30 @@ fn orient_consistently(
         }
     }
     // One fan around every vertex (no "bow-tie" vertices).
-    let mut successor: Vec<Vec<(u32, u32)>> = vec![Vec::new(); nverts];
-    for t in tris.iter() {
-        successor[t[0] as usize].push((t[1], t[2]));
-        successor[t[1] as usize].push((t[2], t[0]));
-        successor[t[2] as usize].push((t[0], t[1]));
-    }
-    for (v, fan) in successor.iter().enumerate() {
-        if fan.is_empty() {
+    let corners = Corners::new(tris, nverts);
+    // the steps around the vertex, in ascending order
+    let mut fan: Vec<(u32, u32)> = Vec::new();
+    for v in 0..nverts {
+        let step = |&(k, i): &(usize, usize)| (tris[k][(i + 1) % 3], tris[k][(i + 2) % 3]);
+        fan.clear();
+        fan.extend(corners.of(v).iter().map(step));
+        fan.sort_unstable();
+        let Some(&(start, _)) = fan.first() else {
             return Err(format!("boundary vertex {v} has no triangle"));
+        };
+        if fan.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(format!("boundary vertex {v} has a non-manifold link"));
         }
-        let mut next: FastMap<u32, u32> = FastMap::default();
-        for &(a, b) in fan {
-            if next.insert(a, b).is_some() {
-                return Err(format!("boundary vertex {v} has a non-manifold link"));
-            }
-        }
-        let (start, _) = fan[0];
         let mut cur = start;
         for _ in 0..fan.len() {
-            cur = match next.get(&cur) {
-                Some(&w) => w,
-                None => return Err(format!("boundary vertex {v} has two fans")),
+            cur = match fan.binary_search_by_key(&cur, |step| step.0) {
+                Ok(at) => fan[at].1,
+                Err(_) => return Err(format!("boundary vertex {v} has two fans")),
             };
         }
         if cur != start {
             return Err(format!("boundary vertex {v} has a broken fan"));
         }
-    }
-    // every vertex is used (indices are dense)
-    let used: FastSet<u32> = tris.iter().flat_map(|t| t.iter().copied()).collect();
-    if used.len() != nverts {
-        return Err("a boundary vertex is not used by any triangle".to_string());
     }
     Ok(())
 }

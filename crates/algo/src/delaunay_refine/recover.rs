@@ -76,22 +76,34 @@ pub(crate) fn recover_boundary(m: &mut Mesher) -> Result<(), String> {
 
 /// Flip rounds with TetGen's automatic link level: the level rises while
 /// the number of missing features stalls and is unbounded after three
-/// stalled rounds. Returns how many are still missing.
-fn flip_rounds(
-    m: &mut Mesher,
-    seed: &mut u64,
-    missing: fn(&Mesher) -> usize,
-    round: fn(&mut Mesher, &mut u64),
-) -> usize {
+/// stalled rounds. Returns whether all are there.
+fn flip_rounds<T: Feature>(m: &mut Mesher, seed: &mut u64) -> bool {
     let mut level = 1usize;
     let mut stall = 0usize;
     let mut best = usize::MAX;
+    let mut missing = T::all_missing(m);
     for _ in 0..MAX_ROUNDS {
         m.link_level = level;
-        round(m, seed);
-        let after = missing(m);
+        let mut order = missing.clone();
+        shuffle(&mut order, seed);
+        let count = T::all(m).len();
+        T::round(m, &order);
+        // Flips keep what is there. A split feature is replaced by several.
+        if T::all(m).len() == count {
+            missing.retain(|f| f.is_missing(m));
+        } else {
+            missing = T::all_missing(m);
+        }
+        let mut after = missing.iter().filter(|f| f.is_wanted(m)).count();
         if after == 0 {
-            return 0;
+            if order.is_empty() {
+                return true;
+            }
+            missing = T::all_missing(m);
+            after = missing.iter().filter(|f| f.is_wanted(m)).count();
+            if after == 0 {
+                return true;
+            }
         }
         if after < best {
             best = after;
@@ -109,7 +121,27 @@ fn flip_rounds(
             level += 1;
         }
     }
-    missing(m)
+    false
+}
+
+/// What the recovery is for: a segment or a facet.
+trait Feature: Copy + Send + Sync {
+    /// All that the mesh should have.
+    fn all(m: &Mesher) -> &[Self];
+
+    /// Whether the mesh does not have it.
+    fn is_missing(&self, m: &Mesher) -> bool;
+
+    /// Whether the mesh has to have it.
+    fn is_wanted(&self, m: &Mesher) -> bool;
+
+    /// Try to recover the `missing` ones, one by one.
+    fn round(m: &mut Mesher, missing: &[Self]);
+
+    fn all_missing(m: &Mesher) -> Vec<Self> {
+        let all = Self::all(m).par_iter().copied();
+        all.filter(|f| f.is_missing(m)).collect()
+    }
 }
 
 fn shuffle<T>(items: &mut [T], seed: &mut u64) {
@@ -194,22 +226,26 @@ fn first_crossing(m: &Mesher, a: u32, b: u32, pa: [f64; 3], pb: [f64; 3]) -> Opt
 
 // ─── segments ─────────────────────────────────────────────────────────────────
 
-fn missing_segments(m: &Mesher) -> usize {
-    m.segments
-        .iter()
-        .filter(|[a, b]| !m.cx.has_edge(*a, *b))
-        .count()
+impl Feature for [u32; 2] {
+    fn all(m: &Mesher) -> &[Self] {
+        &m.segments
+    }
+
+    fn is_missing(&self, m: &Mesher) -> bool {
+        !m.cx.has_edge(self[0], self[1])
+    }
+
+    fn is_wanted(&self, _: &Mesher) -> bool {
+        true
+    }
+
+    fn round(m: &mut Mesher, missing: &[Self]) {
+        segment_round(m, missing);
+    }
 }
 
-fn segment_round(m: &mut Mesher, seed: &mut u64) {
-    let mut missing: Vec<[u32; 2]> = m
-        .segments
-        .iter()
-        .copied()
-        .filter(|[a, b]| !m.cx.has_edge(*a, *b))
-        .collect();
-    shuffle(&mut missing, seed);
-    for &[a, b] in &missing {
+fn segment_round(m: &mut Mesher, missing: &[[u32; 2]]) {
+    for &[a, b] in missing {
         if m.cx.has_edge(a, b) {
             continue;
         }
@@ -230,15 +266,10 @@ fn recover_segments(m: &mut Mesher) -> Result<(), String> {
     let mut seed = 0x0de1_a0b5u64;
     let mut budget = 4 * m.segments.len() + 64;
     loop {
-        if flip_rounds(m, &mut seed, missing_segments, segment_round) == 0 {
+        if flip_rounds::<[u32; 2]>(m, &mut seed) {
             return Ok(());
         }
-        let mut missing: Vec<[u32; 2]> = m
-            .segments
-            .iter()
-            .copied()
-            .filter(|[a, b]| !m.cx.has_edge(*a, *b))
-            .collect();
+        let mut missing = <[u32; 2]>::all_missing(m);
         // TetGen's second phase: `fullsearch` — flip away any face or edge
         // the stuck segment crosses, not only the first one.
         m.link_level = MAX_LINK_LEVEL;
@@ -335,8 +366,23 @@ fn describe_segments(m: &Mesher, missing: &[[u32; 2]]) -> String {
 /// tetrahedralization alone is not locally Delaunay, and the flip chains of
 /// the recovery only terminate in a locally Delaunay one.
 pub(crate) fn lawson(m: &mut Mesher) {
-    let all = m.cx.alive_tets().collect();
-    lawson_from(m, all);
+    // A face looks the same from both sides. The later tetrahedron comes first
+    // off the stack.
+    let has_bad_face = |&t: &TetId| {
+        let [a, b, c, d] = m.cx.points(t);
+        (0..4).any(|i| {
+            let across = m.cx.face_neighbor(t, i).filter(|&nb| nb < t);
+            across.is_some_and(|nb| {
+                let face = m.cx.face(t, i);
+                let apex = (m.cx.vertices_of(nb).into_iter()).find(|x| !face.contains(x));
+                !m.cx.face_constrained(t, i)
+                    && apex.is_some_and(|e| insphere(a, b, c, d, m.cx.pos(e)) == Some(1))
+            })
+        })
+    };
+    let all: Vec<TetId> = m.cx.alive_tets().collect();
+    let bad = all.into_par_iter().filter(has_bad_face).collect();
+    lawson_from(m, bad);
 }
 
 /// [`lawson`] restricted to what a local change can have broken: the faces of
@@ -1518,11 +1564,38 @@ fn replace_segment(m: &mut Mesher, a: u32, b: u32, v: u32) {
 
 // ─── facets ───────────────────────────────────────────────────────────────────
 
-fn missing_facets(m: &Mesher) -> usize {
-    m.singles
-        .iter()
-        .filter(|f| !m.skipped_facets.contains(*f) && !m.face_exists(**f))
-        .count()
+impl Feature for [u32; 3] {
+    fn all(m: &Mesher) -> &[Self] {
+        &m.singles
+    }
+
+    fn is_missing(&self, m: &Mesher) -> bool {
+        !m.face_exists(*self)
+    }
+
+    fn is_wanted(&self, m: &Mesher) -> bool {
+        !m.skipped_facets.contains(self)
+    }
+
+    fn round(m: &mut Mesher, missing: &[Self]) {
+        facet_round(m, missing);
+    }
+}
+
+/// Protect the facets that are there: they are surfaces from now on. Returns
+/// how many are missing.
+fn constrain_facets(m: &mut Mesher) -> usize {
+    let faces: Vec<_> = (m.singles.par_iter())
+        .map(|&f| m.cx.find_face(face_key(f)).ok_or(f))
+        .collect();
+    let mut missing = 0;
+    for face in faces {
+        match face {
+            Ok((t, i)) => m.cx.constrain_face_of(t, i),
+            Err(f) => missing += usize::from(f.is_wanted(m)),
+        }
+    }
+    missing
 }
 
 /// Facets whose area is (numerically) zero: they are part of the surface's
@@ -1533,11 +1606,7 @@ fn skip_degenerate_facets(m: &mut Mesher) {
     if !matches!(scale2.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater)) {
         return;
     }
-    let singles = m.singles.clone();
-    for f in singles {
-        if m.face_exists(f) || m.skipped_facets.contains(&f) {
-            continue;
-        }
+    for f in <[u32; 3]>::all_missing(m) {
         let p = m.cx.face_points(f);
         let area = tri_area(&p);
         if area <= 1.0e-12 * scale2 {
@@ -1588,15 +1657,8 @@ fn ensure_facet_edges(m: &mut Mesher, f: [u32; 3]) -> bool {
     true
 }
 
-fn facet_round(m: &mut Mesher, seed: &mut u64) {
-    let mut missing: Vec<[u32; 3]> = m
-        .singles
-        .iter()
-        .copied()
-        .filter(|f| !m.face_exists(*f))
-        .collect();
-    shuffle(&mut missing, seed);
-    for &f in &missing {
+fn facet_round(m: &mut Mesher, missing: &[[u32; 3]]) {
+    for &f in missing {
         // a flip for another facet may have created this one: protect it
         // too, or the carving leaks through it
         if m.face_exists(f) {
@@ -1638,12 +1700,7 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
             m.segments.len()
         );
     }
-    // facets that exist already are surfaces from now on
-    for i in 0..m.singles.len() {
-        if m.face_exists(m.singles[i]) {
-            m.constrain(m.singles[i]);
-        }
-    }
+    constrain_facets(m);
     let mut seed = 0xfa_ce7e_u64;
     // how often each facet has been attacked with Steiner points (a facet
     // that cannot be recovered must not be split forever)
@@ -1651,15 +1708,10 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
     loop {
         // splits of facets and segments bring new segments: recover them first
         recover_segments(m)?;
-        if flip_rounds(m, &mut seed, missing_facets, facet_round) == 0 {
+        if flip_rounds::<[u32; 3]>(m, &mut seed) {
             break;
         }
-        let missing: Vec<[u32; 3]> = m
-            .singles
-            .iter()
-            .copied()
-            .filter(|f| !m.skipped_facets.contains(f) && !m.face_exists(*f))
-            .collect();
+        let missing = <[u32; 3]>::all_missing(m);
         let mut split = 0usize;
         for &f in &missing {
             if m.skipped_facets.contains(&f) || m.face_exists(f) {
@@ -1683,10 +1735,7 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
         }
     }
     // every recovered facet separates the domain from its exterior
-    for i in 0..m.singles.len() {
-        m.constrain(m.singles[i]);
-    }
-    let missing = missing_facets(m);
+    let missing = constrain_facets(m);
     if missing > 0 {
         return Err(format!(
             "{} of {} boundary facets could not be recovered",
@@ -1700,8 +1749,8 @@ fn recover_facets(m: &mut Mesher) -> Result<(), String> {
         .map(|patch| patch_cover(m, patch))
         .collect();
     for cover in covers {
-        for key in cover? {
-            m.constrain(key);
+        for (t, i) in cover? {
+            m.cx.constrain_face_of(t, i);
         }
     }
     Ok(())
@@ -1791,11 +1840,12 @@ impl PlanarRegion {
 }
 
 /// Every face of the complex that lies in the patch's plane with its interior
-/// in the patch's region; fails unless they cover the region.
+/// in the patch's region, as a tetrahedron and the index of the face; fails
+/// unless they cover the region.
 ///
 /// The faces are found from the patch's own vertices outward: whatever covers
 /// the region is connected to them.
-fn patch_cover(m: &Mesher, patch: &[usize]) -> Result<Vec<[u32; 3]>, String> {
+fn patch_cover(m: &Mesher, patch: &[usize]) -> Result<Vec<(TetId, usize)>, String> {
     let region = PlanarRegion::new(
         patch
             .iter()
@@ -1810,16 +1860,37 @@ fn patch_cover(m: &Mesher, patch: &[usize]) -> Result<Vec<[u32; 3]>, String> {
     let mut front: Vec<u32> = patch.iter().flat_map(|&i| m.facets[i]).collect();
     let mut reached: FastSet<u32> = front.iter().copied().collect();
     let mut seen: FastSet<[u32; 3]> = FastSet::default();
-    let mut covered: Vec<[u32; 3]> = Vec::new();
+    let mut covered: Vec<(TetId, usize)> = Vec::new();
     let mut area = 0.0;
     front.sort_unstable();
     front.dedup();
+    // the vertices faces of the cover may have
+    let mut possible: FastMap<u32, bool> = front.iter().map(|&v| (v, true)).collect();
     while let Some(v) = front.pop() {
         for t in m.cx.star(v) {
-            for i in 0..4 {
+            // most tetrahedra have two vertices elsewhere, and no such face
+            let mut elsewhere = None;
+            let mut count = 0;
+            for (i, x) in m.cx.vertices_of(t).into_iter().enumerate() {
+                if x != v && !*(possible.entry(x)).or_insert_with(|| in_plane(x)) {
+                    elsewhere = Some(i);
+                    count += 1;
+                    if count > 1 {
+                        break;
+                    }
+                }
+            }
+            if count > 1 {
+                continue;
+            }
+            for i in elsewhere.map_or(0..4, |i| i..i + 1) {
+                // (the tetrahedron on the other side has the face too)
+                if m.cx.face_neighbor(t, i).is_some_and(|nb| nb < t) {
+                    continue;
+                }
                 let face = m.cx.face(t, i);
                 let key = face_key(face);
-                if !face.contains(&v) || !seen.insert(key) || m.cx.face_constrained(t, i) {
+                if !face.contains(&v) || m.cx.face_constrained(t, i) || !seen.insert(key) {
                     continue;
                 }
                 let fp = m.cx.face_points(face);
@@ -1828,7 +1899,7 @@ fn patch_cover(m: &Mesher, patch: &[usize]) -> Result<Vec<[u32; 3]>, String> {
                 {
                     continue;
                 }
-                covered.push(key);
+                covered.push((t, i));
                 area += tri_area(&fp);
                 front.extend(face.into_iter().filter(|&x| reached.insert(x)));
             }
@@ -2022,7 +2093,7 @@ pub(crate) fn carve(m: &mut Mesher) -> Result<(), String> {
             m.facets.len(),
             m.singles.len(),
             m.segments.len(),
-            missing_segments(m)
+            <[u32; 2]>::all_missing(m).len()
         )
     });
     const UNSEEN: u32 = u32::MAX;
