@@ -449,15 +449,12 @@ pub struct TetMeshQualityStats {
 
 impl TetMeshQualityStats {
     /// From the minimum dihedral angle and radius-edge ratio of every tet.
-    pub(crate) fn from_shapes(shapes: impl IntoIterator<Item = (f64, f64)>) -> Self {
-        let mut min_dihedral = f64::INFINITY;
-        let mut ratios = Vec::new();
-        let mut slivers = 0usize;
-        for (dihedral, ratio) in shapes {
-            min_dihedral = min_dihedral.min(dihedral);
-            ratios.push(ratio);
-            slivers += usize::from(is_sliver_tet(dihedral, ratio));
-        }
+    pub(crate) fn from_shapes(shapes: impl ParallelIterator<Item = (f64, f64)>) -> Self {
+        let shapes: Vec<(f64, f64)> = shapes.collect();
+        let angles = shapes.par_iter().map(|s| s.0);
+        let min_dihedral = angles.reduce(|| f64::INFINITY, f64::min);
+        let slivers = (shapes.par_iter().filter(|s| is_sliver_tet(s.0, s.1))).count();
+        let ratios: Vec<f64> = shapes.par_iter().map(|s| s.1).collect();
         let tet_count = ratios.len();
         if tet_count == 0 {
             return Self {
@@ -502,7 +499,7 @@ fn shape_of([a, b, c, d]: [[f64; 3]; 4]) -> Option<(f64, f64)> {
 
 /// Compute [`TetMeshQualityStats`] over the tetrahedra of `mesh` with volume.
 pub fn mesh_quality_stats(mesh: &Mesh) -> TetMeshQualityStats {
-    TetMeshQualityStats::from_shapes(mesh.elements.iter().filter_map(|e| tet_shape(mesh, e)))
+    TetMeshQualityStats::from_shapes(mesh.elements.par_iter().filter_map(|e| tet_shape(mesh, e)))
 }
 
 // ─── Metric / config ──────────────────────────────────────────────────────────
@@ -782,12 +779,9 @@ impl MeshOptimizer for MeshQualityOptimizer {
 ///
 /// Returns the number of tets whose node order was flipped.
 pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgoError> {
-    let mut flipped = 0usize;
-    for tet in &mut tm.tets {
-        let a = tm.nodes[tet.nodes[0] as usize];
-        let b = tm.nodes[tet.nodes[1] as usize];
-        let c = tm.nodes[tet.nodes[2] as usize];
-        let d = tm.nodes[tet.nodes[3] as usize];
+    let nodes = &tm.nodes;
+    let flip = |tet: &mut Tet| {
+        let [a, b, c, d] = tet.nodes.map(|n| nodes[n as usize]);
         let v = signed_volume_tet(a, b, c, d);
         let longest = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
             .iter()
@@ -796,15 +790,17 @@ pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgo
         let eps = VOL_EPS * longest.powi(3).min(1.0);
         if v < -eps {
             tet.nodes.swap(2, 3);
-            flipped += 1;
+            Ok(1)
         } else if v <= eps {
-            return Err(MeshAlgoError::Generation(format!(
+            Err(MeshAlgoError::Generation(format!(
                 "degenerate (zero-volume) tetrahedron with nodes {:?}",
                 tet.nodes
-            )));
+            )))
+        } else {
+            Ok(0)
         }
-    }
-    Ok(flipped)
+    };
+    (tm.tets.par_iter_mut().map(flip)).try_reduce(|| 0, |a, b| Ok(a + b))
 }
 
 /// Fails unless `mesh` consists of tetrahedra.
@@ -862,9 +858,10 @@ enum Pass {
 /// returns what should replace the tetrahedra that hold all nodes of its
 /// argument, and may depend on nothing but these.
 ///
-/// The plans of a sweep are made in parallel. They are carried out one after
-/// the other, and made again where an earlier one changed the tetrahedra, so
-/// that the result does not depend on the threads.
+/// The plans of a sweep are made in parallel and carried out one after the
+/// other. Where an earlier one changed the tetrahedra, the plan is made again
+/// with the others of its kind, so that the result does not depend on the
+/// threads.
 ///
 /// Returns the number of replacements and the tetrahedra gained.
 fn replace_sweeps<const K: usize, const N: usize>(
@@ -880,34 +877,36 @@ fn replace_sweeps<const K: usize, const N: usize>(
     for _ in 0..MAX_SWEEPS {
         // The tetrahedra of a part changed only if they did at all its nodes.
         let since = incidence.begin_sweep(pass);
-        let now = incidence.clock;
         let is_touched = |n: &u32| incidence.changed[*n as usize] >= since;
-        let keys = incidence.parts_since(tm, since, |ti| {
+        let mut keys = incidence.parts_since(tm, since, |ti| {
             let nodes = tm.tets[ti as usize].nodes;
             let worth = incidence.is_poor(ti as usize)
                 && nodes.iter().filter(|n| is_touched(n)).count() >= K;
             (worth.then(|| parts(nodes)).into_iter().flatten())
                 .filter(|key| key.iter().all(is_touched))
         });
-        let plans: Vec<Option<Vec<[u32; 4]>>> = keys
-            .par_iter()
-            .map(|&key| plan(tm, incidence, key))
-            .collect();
-
         let done = count;
-        for (key, mut planned) in keys.into_iter().zip(plans) {
-            if key.iter().all(|&n| incidence.changed[n as usize] == now) {
-                planned = plan(tm, incidence, key);
+        while !keys.is_empty() {
+            let plans: Vec<Option<Vec<[u32; 4]>>> = keys
+                .par_iter()
+                .map(|&key| plan(tm, incidence, key))
+                .collect();
+            incidence.clock += 1;
+            let mut overtaken = Vec::new();
+            for (key, planned) in keys.into_iter().zip(plans) {
+                let changed = |&n: &u32| incidence.changed[n as usize] == incidence.clock;
+                if key.iter().all(changed) {
+                    overtaken.push(key);
+                } else if let Some(new) = planned {
+                    let old = incidence.tets_with(tm, &key);
+                    incidence.remove(tm, &old);
+                    for tet in new {
+                        incidence.push(tm, tet);
+                    }
+                    count += 1;
+                }
             }
-            let Some(new) = planned else {
-                continue;
-            };
-            let old = incidence.tets_with(tm, &key);
-            incidence.remove(tm, &old);
-            for tet in new {
-                incidence.push(tm, tet);
-            }
-            count += 1;
+            keys = overtaken;
         }
         if count == done {
             break;
@@ -970,16 +969,29 @@ pub(crate) struct Incidence {
 
 impl Incidence {
     pub(crate) fn new(tm: &TetMesh, metric: QualityMetric) -> Self {
-        let mut valence = vec![0usize; tm.nodes.len()];
-        for n in tm.tets.iter().flat_map(|t| t.nodes) {
-            valence[n as usize] += 1;
-        }
-        let mut of_node: Vec<Vec<u32>> = valence.into_iter().map(Vec::with_capacity).collect();
-        for (ti, tet) in tm.tets.iter().enumerate() {
-            for &n in &tet.nodes {
-                of_node[n as usize].push(ti as u32);
+        // Each thread reads all tets and fills the lists of its own nodes.
+        let share = (tm.nodes.len().div_ceil(rayon::current_num_threads())).max(1);
+        let mut of_node: Vec<Vec<u32>> = vec![Vec::new(); tm.nodes.len()];
+        (of_node.par_chunks_mut(share).enumerate()).for_each(|(chunk, lists)| {
+            let first = chunk * share;
+            let own = |n: u32| (n as usize).wrapping_sub(first);
+            let mut valence = vec![0u32; lists.len()];
+            for n in tm.tets.iter().flat_map(|t| t.nodes) {
+                if let Some(count) = valence.get_mut(own(n)) {
+                    *count += 1;
+                }
             }
-        }
+            for (list, count) in lists.iter_mut().zip(valence) {
+                list.reserve_exact(count as usize);
+            }
+            for (ti, tet) in tm.tets.iter().enumerate() {
+                for n in tet.nodes {
+                    if let Some(list) = lists.get_mut(own(n)) {
+                        list.push(ti as u32);
+                    }
+                }
+            }
+        });
         // every face is looked at from its lowest node
         let open: Vec<[u32; 3]> = (of_node.par_iter().enumerate())
             .map_init(Vec::<u64>::new, |faces, (n, star)| {

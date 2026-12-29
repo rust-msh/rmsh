@@ -267,14 +267,14 @@ impl Mesher {
         for (id, v) in (m.next_node_id..).zip(order) {
             m.node_ids[v] = id;
         }
-        let mut tets: Vec<[u32; 4]> = sized.tets().collect();
-        tets.par_sort_by_cached_key(|t| {
-            let corners = t.map(|v| points[v as usize]);
-            curve_position(
-                [0, 1, 2].map(|k| corners.iter().map(|p| p[k]).sum::<f64>() / 4.0),
-                h,
-            )
-        });
+        let place = |t: [u32; 4]| {
+            let [a, b, c, d] = t.map(|v| points[v as usize]);
+            let center = [0, 1, 2].map(|k| (a[k] + b[k] + c[k] + d[k]) / 4.0);
+            (curve_position(center, h), t)
+        };
+        let mut tets: Vec<(u64, [u32; 4])> = sized.tets().map(place).collect();
+        tets.par_sort_unstable();
+        let tets: Vec<[u32; 4]> = tets.into_par_iter().map(|t| t.1).collect();
         tet_mesh(&sized.points, &m.node_ids, &tets)
     }
 
@@ -524,16 +524,22 @@ pub(crate) fn key2(a: u32, b: u32) -> [u32; 2] {
 /// of O(n log n), and along a space-filling curve within a round, so that a
 /// point is close to the previous one.
 fn insertion_order(points: &[[f64; 3]]) -> Vec<usize> {
-    const FIRST: usize = 512;
     let mut order = shuffle(points.len(), 0x0de1a0);
     let curve = curve::Curve::new(points, [0.0; 3]);
-    let (mut begin, mut end) = (0, FIRST);
-    while begin < order.len() {
-        end = end.min(order.len());
-        order[begin..end].sort_by_cached_key(|&i| curve.position(points[i]));
-        (begin, end) = (end, 8 * end);
+    for pass in passes(points.len()) {
+        order[pass].par_sort_by_cached_key(|&i| curve.position(points[i]));
     }
     order
+}
+
+/// The rounds of [`insertion_order`] for `n` points.
+fn passes(n: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    const FIRST: usize = 512;
+    let ends = std::iter::successors(Some(FIRST), |end| Some(8 * end));
+    let begins = std::iter::once(0).chain(ends.clone());
+    (begins.zip(ends))
+        .take_while(move |(begin, _)| *begin < n)
+        .map(move |(begin, end)| begin..end.min(n))
 }
 
 /// Deterministic Fisher–Yates shuffle of `0..n`.

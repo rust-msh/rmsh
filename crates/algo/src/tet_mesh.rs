@@ -56,6 +56,7 @@ impl TetMesh {
             used[n as usize] = true;
         }
         let mut mesh = Mesh::new();
+        mesh.nodes.reserve(self.nodes.len());
         for ((&id, p), _) in (self.node_ids.iter().zip(&self.nodes))
             .zip(used)
             .filter(|(_, used)| *used)

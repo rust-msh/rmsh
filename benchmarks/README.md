@@ -251,7 +251,7 @@ code rather than a snapshot. Reports land in `bench-out/`.
 
 ## Against Gmsh 5 on larger meshes
 
-Unit cube, uniform target size `h`, volume meshing only, middle of three runs
+Unit cube, uniform target size `h`, volume meshing only, middle of three or more runs
 on an i7-13700. That processor has fast and slow cores, and Windows often puts
 a single thread on a slow one, which costs up to 1.6 times: runs on 1 and 8
 threads are bound to fast cores. rmsh is `volume_mesh_from_surface`; Gmsh 5.0.0 is `pdel3d`.
@@ -260,21 +260,21 @@ same `h`, so the element counts differ: compare the rates.
 
 | h | mesher | threads | tets | s | tets/s | min dihedral |
 |---:|---|---:|---:|---:|---:|---:|
-| 0.05 | rmsh | 1 | 50437 | 0.16 | 315 k | 28.9° |
-| 0.05 | rmsh | 8 | 50437 | 0.10 | 504 k | 28.9° |
+| 0.05 | rmsh | 1 | 50434 | 0.16 | 315 k | 28.9° |
+| 0.05 | rmsh | 8 | 50434 | 0.10 | 504 k | 28.9° |
 | 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
-| 0.03 | rmsh | 1 | 226835 | 0.50 | 454 k | 26.0° |
-| 0.03 | rmsh | 8 | 226835 | 0.26 | 872 k | 26.0° |
+| 0.03 | rmsh | 1 | 226834 | 0.50 | 454 k | 26.0° |
+| 0.03 | rmsh | 8 | 226834 | 0.27 | 840 k | 26.0° |
 | 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
-| 0.015 | rmsh | 1 | 1800831 | 3.90 | 462 k | 27.3° |
-| 0.015 | rmsh | 8 | 1800831 | 1.47 | 1225 k | 27.3° |
-| 0.015 | rmsh | 24 | 1800831 | 1.32 | 1364 k | 27.3° |
+| 0.015 | rmsh | 1 | 1800867 | 3.98 | 452 k | 27.3° |
+| 0.015 | rmsh | 8 | 1800867 | 1.29 | 1396 k | 27.3° |
+| 0.015 | rmsh | 24 | 1800867 | 1.22 | 1476 k | 27.3° |
 | 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.25 | 934 k | – |
 | 0.015 | gmsh-pdel3d | 8 | 1166178 | 0.59 | 1977 k | – |
 
 rmsh reaches a better worst angle, gives the same mesh for every number of
-threads, and is about 1.6 times slower on 8 threads and 2.0 times on one. It
-gains little beyond 8: the vertices of the boundary are inserted on one thread.
+threads, and is about 1.4 times slower on 8 threads and 2.1 times on one. It
+gains little beyond 8.
 
 ## What the numbers say (release, 2026-12-27, reps 3)
 

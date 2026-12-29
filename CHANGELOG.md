@@ -102,10 +102,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other, the vertices of the boundary go through the same code, the optimizer
   remembers the quality of each tetrahedron and where the mesh changed since each
   pass last looked, and planar faces are matched in parallel. A cube with
-  76 thousand surface triangles is filled with 1.8 million tetrahedra in 1.5 s
-  on 8 threads, against 4.6 s before. Meshes differ, with the same quality on average over 54 meshes; the
-  smallest angle of the `sphere` benchmark, which varies between 9 and 16
-  degrees with the order of the points, is now 11 degrees.
+  76 thousand surface triangles is filled with 1.8 million tetrahedra in 1.3 s
+  on 8 threads, against 4.6 s before. Meshes differ, with the same quality on
+  average over 54 meshes. On the small `bracket` and `sphere` benchmarks the
+  smallest angle varies by several degrees with the order of the points; over
+  120 orders its average is up to 0.4 degrees lower since overtaken flips are
+  planned again in parallel.
 - `volume_mesh_from_surface` optimizes a poor mesh once more before it tries
   the former mesher.
 - `HxtParallelOptimizeStats::colors_used` is the most colours that a relocation

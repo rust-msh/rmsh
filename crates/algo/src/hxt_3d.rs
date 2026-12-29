@@ -29,7 +29,7 @@ use crate::delaunay_refine;
 use crate::mesh_optimize::{
     Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
     affected_quality, check_tet_mesh, optimize_rounds, relocate_candidate_for_node,
-    relocate_until_stable, tet_shape, write_back,
+    relocate_until_stable, write_back,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -182,10 +182,9 @@ impl Mesher3D for Hxt3D {
             let size = params.element_size.min(params.max_size);
             let is_good = |tets: &TetMesh| {
                 let shapes = (tets.tets.par_iter())
-                    .map(|t| affected_quality(tets, &[t.nodes], QualityMetric::MinAngle))
-                    .map(|quality| quality.map(|(angle, ratio)| (angle, -ratio)))
-                    .collect::<Vec<_>>();
-                let stats = TetMeshQualityStats::from_shapes(shapes.into_iter().flatten());
+                    .filter_map(|t| affected_quality(tets, &[t.nodes], QualityMetric::MinAngle))
+                    .map(|(angle, ratio)| (angle, -ratio));
+                let stats = TetMeshQualityStats::from_shapes(shapes);
                 good.violations(&stats).is_empty()
             };
             let fill = || {
@@ -322,15 +321,10 @@ fn relocate_by_color(
     moved
 }
 
-/// [`crate::mesh_optimize::mesh_quality_stats`] with the tetrahedra measured
-/// in parallel; the result is identical.
+/// The same as [`crate::mesh_optimize::mesh_quality_stats`], which is parallel
+/// too.
 pub fn parallel_mesh_quality_stats(mesh: &Mesh) -> TetMeshQualityStats {
-    let shapes: Vec<Option<(f64, f64)>> = mesh
-        .elements
-        .par_iter()
-        .map(|e| tet_shape(mesh, e))
-        .collect();
-    TetMeshQualityStats::from_shapes(shapes.into_iter().flatten())
+    crate::mesh_optimize::mesh_quality_stats(mesh)
 }
 
 #[cfg(test)]

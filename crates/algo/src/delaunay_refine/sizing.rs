@@ -46,6 +46,10 @@ const CHUNK: usize = 128;
 const BLOCK: usize = 4096;
 /// Rounds of blocks before the rest is inserted on one thread.
 const MAX_ROUNDS: u32 = 5;
+/// The block of a vertex that belongs to all.
+const EVERY: u32 = u32::MAX;
+/// Corners of the tetrahedron that [`SizedMesh::delaunay`] starts with.
+const OUTER: usize = 4;
 /// Slots reserved for each point; it adds six to seven tetrahedra.
 const SLOTS: usize = 8;
 
@@ -367,8 +371,8 @@ impl SizedMesh {
     }
 
     /// The Delaunay tetrahedralization of `points`, whose first four are the
-    /// corners of a tetrahedron around the others. They are inserted in their
-    /// order: successive ones should be close to each other.
+    /// corners of a tetrahedron around the others. They are inserted pass by
+    /// pass, see [`super::passes`].
     pub(crate) fn delaunay(points: Vec<[f64; 3]>) -> Self {
         let sizes = points.iter().map(|_| AtomicU64::new(0)).collect();
         let mut out = Self {
@@ -377,19 +381,9 @@ impl SizedMesh {
             tets: vec![Tet::new([0, 1, 2, 3], [NONE; 4])],
             claims: vec![AtomicU32::new(NONE)],
         };
-        let mut open: Vec<u32> = (4..out.points.len() as u32).collect();
-        while !open.is_empty() {
-            let begin = out.tets.len();
-            out.grow(begin + SLOTS * open.len() + BLOCK);
-            let slots = begin as u32..out.tets.len() as u32;
+        for pass in super::passes(out.points.len() - OUTER) {
             // (the size 0 asks for no distance between the points)
-            let host = out.first_tets(&[], 1)[0];
-            let settled = out.insert_block(&open, 0, slots, host, 0.0, None);
-            if settled.is_empty() {
-                break;
-            }
-            let settled: FastSet<u32> = settled.into_iter().collect();
-            open.retain(|i| !settled.contains(i));
+            out.insert_vertices(OUTER + pass.start..OUTER + pass.end, 0.0, OUTER);
         }
         out
     }
@@ -416,18 +410,23 @@ impl SizedMesh {
     }
 
     /// The tetrahedra, as indices into [`Self::points`].
-    pub(crate) fn tets(&self) -> impl Iterator<Item = [u32; 4]> + '_ {
-        self.tets.iter().map(Tet::vertices).filter(|v| v[0] != NONE)
+    pub(crate) fn tets(&self) -> impl ParallelIterator<Item = [u32; 4]> + '_ {
+        (self.tets.par_iter().map(Tet::vertices)).filter(|v| v[0] != NONE)
     }
 
     /// The volume of the domain.
     pub(crate) fn volume(&self) -> f64 {
-        self.tets()
-            .map(|v| {
+        let volume = |tet: &Tet| match tet.vertices() {
+            [NONE, ..] => 0.0,
+            v => {
                 let [a, b, c, d] = self.corners(v);
                 signed_volume_tet(a, b, c, d).abs()
-            })
-            .sum()
+            }
+        };
+        // fixed parts, for a sum that does not depend on the threads
+        let parts = self.tets.par_chunks(1 << 14);
+        let sums: Vec<f64> = parts.map(|part| part.iter().map(volume).sum()).collect();
+        sums.into_iter().sum()
     }
 
     /// Whether the slot is in use.
@@ -462,13 +461,28 @@ impl SizedMesh {
         let lo = corners.fold([f64::INFINITY; 3], |lo, p| {
             [0, 1, 2].map(|k| lo[k].min(p[k]))
         });
-        for step in super::lattice::interior_points(&triangles, lo, h) {
+        let steps = super::lattice::interior_points(&triangles, lo, h);
+        let count: usize = steps.iter().map(Vec::len).sum();
+        self.tets.reserve(2 * SLOTS * count);
+        self.claims.reserve(2 * SLOTS * count);
+        for step in steps {
             self.insert_blocks(step, h);
         }
     }
 
-    /// Insert points in blocks of neighbours, each on one thread; a point too
-    /// close to a vertex or the boundary is dropped.
+    /// Insert points; one too close to a vertex or the boundary is dropped.
+    fn insert_blocks(&mut self, mut points: Vec<[f64; 3]>, h: f64) {
+        // close points are used together: keep them together in memory
+        let curve = Curve::new(&self.points, [0.0; 3]);
+        points.par_sort_by_cached_key(|p| curve.position(*p));
+        let first = self.points.len();
+        self.points.extend(&points);
+        let unknown = || AtomicU64::new(f64::INFINITY.to_bits());
+        self.sizes.resize_with(self.points.len(), unknown);
+        self.insert_vertices(first..self.points.len(), h, 0);
+    }
+
+    /// Insert `vertices` in blocks of neighbours, each on one thread.
     ///
     /// This is the scheme of HXT and Gmsh 5: a block is a piece of a
     /// space-filling curve, and may change only tetrahedra whose vertices all
@@ -478,28 +492,32 @@ impl SizedMesh {
     /// as threads, which take new slots from a common store; here the points
     /// determine the blocks, and each has its own slots, so that the mesh does
     /// not depend on the threads.
-    fn insert_blocks(&mut self, mut points: Vec<[f64; 3]>, h: f64) {
-        // close points are used together: keep them together in memory
-        let curve = Curve::new(&self.points, [0.0; 3]);
-        points.par_sort_by_cached_key(|p| curve.position(*p));
-        let first = self.points.len();
-        self.points.extend(&points);
-        let unknown = || AtomicU64::new(f64::INFINITY.to_bits());
-        self.sizes.resize_with(self.points.len(), unknown);
-        let mut open = vec![true; points.len()];
-        let mut left = points.len();
+    ///
+    /// The first `outer` vertices, the corners of a tetrahedron around the
+    /// others, belong to every block: they are far away, but the hull is full of
+    /// tetrahedra that have them. A face between two tetrahedra has another
+    /// vertex, so these still do not belong to different blocks.
+    fn insert_vertices(&mut self, vertices: std::ops::Range<usize>, h: f64, outer: usize) {
+        let first = vertices.start;
+        let mut open = vec![true; vertices.len()];
+        let mut left = open.len();
         for round in 0.. {
             if left == 0 {
                 break;
             }
-            let blocks = match points.len() / BLOCK {
+            let blocks = match open.len() / BLOCK {
                 n if left > BLOCK && round < MAX_ROUNDS => n.max(1),
                 _ => 1,
             };
-            let shift = [0.0, 0.37, 0.71].map(|s| (s + 0.29 * f64::from(round)).fract());
-            let curve = Curve::new(&self.points, shift);
+            let shift = [0.0, 0.37, 0.71].map(|s| {
+                // the vertices of [`Self::delaunay`] come in the order of this curve
+                let s = if outer > 0 { 0.0 } else { s };
+                (s + 0.29 * f64::from(round)).fract()
+            });
+            let curve = Curve::new(&self.points[outer..], shift);
             let place = |p: &[f64; 3]| curve.position(*p);
-            let mut order: Vec<(u64, u32)> = (points.par_iter().enumerate())
+            let points = &self.points[..vertices.end];
+            let mut order: Vec<(u64, u32)> = (points[first..].par_iter().enumerate())
                 .map(|(i, p)| (place(p), i as u32))
                 .collect();
             order.par_sort_unstable();
@@ -508,8 +526,11 @@ impl SizedMesh {
             let block_of: Vec<u32> = if blocks == 1 {
                 Vec::new()
             } else {
-                (self.points.par_iter())
-                    .map(|p| {
+                (points.par_iter().enumerate())
+                    .map(|(v, p)| {
+                        if v < outer {
+                            return EVERY;
+                        }
                         let place = place(p);
                         begins.partition_point(|&b| b <= place) as u32
                     })
@@ -538,11 +559,12 @@ impl SizedMesh {
                     this.insert_block(&part, first as u32, slots, host, h, block)
                 })
                 .collect();
+            let before = left;
             for i in settled.into_iter().flatten() {
                 open[i as usize] = false;
                 left -= 1;
             }
-            if blocks == 1 {
+            if blocks == 1 && left == before {
                 break;
             }
         }
@@ -550,9 +572,11 @@ impl SizedMesh {
 
     /// Make room for tetrahedra up to `end`.
     fn grow(&mut self, end: usize) {
-        self.tets
-            .resize_with(end, || Tet::new([NONE; 4], [NONE; 4]));
-        self.claims.resize_with(end, || AtomicU32::new(NONE));
+        let new = (0..end.saturating_sub(self.tets.len())).into_par_iter();
+        let claims = new.clone().map(|_| AtomicU32::new(NONE));
+        self.claims.par_extend(claims);
+        let tets = new.map(|_| Tet::new([NONE; 4], [NONE; 4]));
+        self.tets.par_extend(tets);
     }
 
     /// The first tetrahedron inside each block, or [`NONE`].
@@ -565,11 +589,13 @@ impl SizedMesh {
         self.tets.par_iter().enumerate().for_each(|(t, tet)| {
             let v = tet.vertices();
             if v[0] != NONE {
-                let b = v.map(|x| block_of[x as usize]);
-                if b[1..].iter().all(|&x| x == b[0])
-                    && first[b[0] as usize].load(Relaxed) > t as u32
+                // ([`EVERY`] is the largest)
+                let of = v.map(|x| block_of[x as usize]);
+                let b = of.into_iter().fold(EVERY, u32::min);
+                if of.iter().all(|&x| x == b || x == EVERY)
+                    && first[b as usize].load(Relaxed) > t as u32
                 {
-                    first[b[0] as usize].fetch_min(t as u32, Relaxed);
+                    first[b as usize].fetch_min(t as u32, Relaxed);
                 }
             }
         });
@@ -589,7 +615,8 @@ impl SizedMesh {
         h: f64,
         block: Option<(&[u32], u32)>,
     ) -> Vec<u32> {
-        let inside = |v: u32| block.is_none_or(|(of, b)| of[v as usize] == b);
+        let inside =
+            |v: u32| block.is_none_or(|(of, b)| of[v as usize] == b || of[v as usize] == EVERY);
         let mut settled = Vec::with_capacity(part.len());
         if host == NONE {
             return settled;
@@ -1206,6 +1233,25 @@ mod tests {
         assert!((0..504).all(|v| cx.star(v).next().is_some()));
     }
 
+    /// The blocks share the corners of the outer tetrahedron.
+    #[test]
+    fn many_points_get_the_same_delaunay_mesh_on_any_number_of_threads() {
+        const N: usize = 6 * BLOCK;
+        let mesh = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            (pool.build().unwrap()).install(|| SizedMesh::delaunay(points(N)))
+        };
+        let one = mesh(1);
+        check(&one);
+        let mut used = vec![false; N + OUTER];
+        for v in one.tets().collect::<Vec<_>>().into_iter().flatten() {
+            used[v as usize] = true;
+        }
+        assert!(used.into_iter().all(|u| u));
+        let tets = |m: SizedMesh| m.tets().collect::<Vec<_>>();
+        assert!(tets(one) == tets(mesh(4)), "the threads change the mesh");
+    }
+
     /// Enough points for several blocks.
     #[test]
     fn blocks_insert_every_point_on_any_number_of_threads() {
@@ -1222,10 +1268,11 @@ mod tests {
         let one = mesh(1);
         check(&one);
         let mut used = vec![false; one.points.len()];
-        for v in one.tets().flatten() {
+        for v in one.tets().collect::<Vec<_>>().into_iter().flatten() {
             used[v as usize] = true;
         }
         assert!(used.into_iter().all(|u| u));
-        assert!(one.tets().eq(mesh(4).tets()), "the threads change the mesh");
+        let tets = |m: SizedMesh| m.tets().collect::<Vec<_>>();
+        assert!(tets(one) == tets(mesh(4)), "the threads change the mesh");
     }
 }
