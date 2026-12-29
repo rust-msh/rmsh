@@ -27,9 +27,8 @@ use crate::corpus::QualityGate;
 use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, quality_score};
 use crate::delaunay_refine;
 use crate::mesh_optimize::{
-    Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
-    TetQuality, check_tet_mesh, optimize_rounds, relocate_candidate_for_node,
-    relocate_until_stable, write_back,
+    Incidence, OptimizeConfig, OptimizeStats, Relocation, TetMeshQualityStats, TetQuality,
+    check_tet_mesh, optimize_rounds, relocate_until_stable, write_back,
 };
 use crate::tet_mesh::TetMesh;
 use crate::tetrahedralize3d::CentroidStarMesher3D;
@@ -138,9 +137,9 @@ impl Hxt3D {
                 min_size,
                 |tm, incidence, free| {
                     relocate_until_stable(tm, incidence, |tm, state| {
-                        let groups = color_groups(tm, incidence, free, state);
+                        let groups = color_groups(tm, free, state);
                         *colors = groups.len().max(*colors);
-                        relocate_by_color(tm, &groups, config.metric, state)
+                        groups.iter().map(|nodes| state.relocate(tm, nodes)).sum()
                     })
                 },
             )?;
@@ -254,9 +253,8 @@ impl Hxt3D {
 /// relocation evaluations are independent. The others get `u32::MAX`.
 ///
 /// Greedy first-fit in the given order.
-fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence, nodes: &[u32]) -> Vec<u32> {
+fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence, nodes: &[u32], colors: &mut [u32]) {
     const NONE: u32 = u32::MAX;
-    let mut colors = vec![NONE; tm.nodes.len()];
     // the last node with a neighbour of the colour
     let mut seen_by: Vec<u32> = Vec::new();
     for &v in nodes {
@@ -273,52 +271,23 @@ fn color_node_adjacency(tm: &TetMesh, incidence: &Incidence, nodes: &[u32]) -> V
             seen_by.len() - 1
         }) as u32;
     }
-    colors
 }
 
 /// The active ones of the `free` nodes (ascending) by colour.
-fn color_groups(
-    tm: &TetMesh,
-    incidence: &Incidence,
-    free: &[u32],
-    state: &Relocation,
-) -> Vec<Vec<u32>> {
-    let active: Vec<u32> = (free.iter().copied())
-        .filter(|&v| state.is_active(v))
-        .collect();
-    let colors = color_node_adjacency(tm, incidence, &active);
+fn color_groups(tm: &TetMesh, free: &[u32], state: &mut Relocation) -> Vec<Vec<u32>> {
+    let mut active = state.take_active();
+    active.retain(|v| free.binary_search(v).is_ok());
+    let colors = &mut state.colors;
+    color_node_adjacency(tm, state.incidence, &active, colors);
     let mut groups = Vec::new();
     for v in active {
-        let color = colors[v as usize] as usize;
+        let color = std::mem::replace(&mut colors[v as usize], u32::MAX) as usize;
         if color >= groups.len() {
             groups.resize(color + 1, Vec::new());
         }
         groups[color].push(v);
     }
     groups
-}
-
-/// One relocation sweep, colour by colour. Returns the number of moves.
-fn relocate_by_color(
-    tm: &mut TetMesh,
-    groups: &[Vec<u32>],
-    metric: QualityMetric,
-    state: &mut Relocation,
-) -> usize {
-    /// Evaluating this many nodes is worth a task (some 10 µs each).
-    const CHUNK: usize = 8;
-    let mut moved = 0usize;
-    for group in groups {
-        let candidates: Vec<Option<[f64; 3]>> = group
-            .par_iter()
-            .with_min_len(CHUNK)
-            .map(|&v| relocate_candidate_for_node(tm, state.incidence.tets_of(v), v, metric))
-            .collect();
-        for (&v, candidate) in group.iter().zip(candidates) {
-            moved += usize::from(state.commit(tm, v, candidate));
-        }
-    }
-    moved
 }
 
 /// The same as [`crate::mesh_optimize::mesh_quality_stats`], which is parallel
@@ -331,7 +300,9 @@ pub fn parallel_mesh_quality_stats(mesh: &Mesh) -> TetMeshQualityStats {
 mod tests {
     use super::*;
     use crate::delaunay_3d::Delaunay3D;
-    use crate::mesh_optimize::{MeshQualityOptimizer, mesh_quality_stats, signed_volume_tet};
+    use crate::mesh_optimize::{
+        MeshQualityOptimizer, QualityMetric, mesh_quality_stats, signed_volume_tet,
+    };
     use crate::traits::Mesher3D;
     use rmsh_model::{Element, ElementType, Mesh, Node};
 
@@ -457,7 +428,12 @@ mod tests {
         let tm = TetMesh::from_mesh(&volume);
         let incidence = Incidence::new(&tm, QualityMetric::MinAngle);
         let nodes: Vec<u32> = (0..tm.nodes.len() as u32).collect();
-        let colors = color_node_adjacency(&tm, &incidence, &nodes);
+        let color = || {
+            let mut colors = vec![u32::MAX; nodes.len()];
+            color_node_adjacency(&tm, &incidence, &nodes, &mut colors);
+            colors
+        };
+        let colors = color();
         assert_eq!(colors.len(), tm.nodes.len());
         // Validity: endpoints of every tet edge carry different colors, so a
         // color class is an independent set — relocations inside one class
@@ -474,7 +450,7 @@ mod tests {
             }
         }
         // Determinism of the coloring itself.
-        assert_eq!(colors, color_node_adjacency(&tm, &incidence, &nodes));
+        assert_eq!(colors, color());
         let used = colors.iter().copied().max().unwrap_or(0) + 1;
         eprintln!("box fixture node-adjacency colors: {used}");
         assert_eq!(used, 7, "measured box-fixture color count drifted");

@@ -111,6 +111,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The volume optimizer flips around tetrahedra with angles between 30 and 40
   degrees only next to worse ones, or when there are none; its time drops by a
   fifth, with about the same quality over 174 meshes.
+- The volume optimizer measures tetrahedra eight at a time and keeps their
+  quality up to date while it moves nodes, instead of computing it again. The
+  meshes are the same.
 - `volume_mesh_from_surface` optimizes a poor mesh once more before it tries
   the former mesher.
 - `HxtParallelOptimizeStats::colors_used` is the most colours that a relocation

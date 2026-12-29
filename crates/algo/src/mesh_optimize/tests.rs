@@ -350,9 +350,9 @@ fn relocation_improves_bad_interior_node() {
     let pos_before = tm.nodes[4];
     let free = vec![4u32]; // compact index of node id 5
     let moved = {
-        let incidence = Incidence::new(&tm, QualityMetric::MinAngle);
-        let mut state = Relocation::new(&tm, &incidence);
-        relocate_pass(&mut tm, &free, QualityMetric::MinAngle, &mut state)
+        let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
+        let mut state = Relocation::new(&tm, incidence);
+        relocate_pass(&mut tm, &free, &mut state)
     };
     let after = tm_min_dihedral(&tm);
     let pos_after = tm.nodes[4];
@@ -374,9 +374,9 @@ fn relocation_never_moves_boundary_nodes() {
     assert_eq!(free, vec![4u32], "only the interior node is free");
     let corners_before: Vec<[f64; 3]> = (0..4).map(|i| tm.nodes[i]).collect();
     let _ = {
-        let incidence = Incidence::new(&tm, QualityMetric::MinAngle);
-        let mut state = Relocation::new(&tm, &incidence);
-        relocate_pass(&mut tm, &free, QualityMetric::MinAngle, &mut state)
+        let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
+        let mut state = Relocation::new(&tm, incidence);
+        relocate_pass(&mut tm, &free, &mut state)
     };
     for (i, p) in corners_before.iter().enumerate() {
         assert_eq!(tm.nodes[i], *p, "boundary corner {i} moved");
@@ -814,13 +814,13 @@ fn a_sweep_lists_the_parts_of_all_changed_tets() {
 #[test]
 fn relocation_sweeps_settle() {
     let mut tm = star_tm([0.06, 0.05, 0.04]);
-    let incidence = Incidence::new(&tm, QualityMetric::MinAngle);
-    let mut state = Relocation::new(&tm, &incidence);
+    let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
+    let mut state = Relocation::new(&tm, incidence);
     let sweeps = (0..100)
-        .take_while(|_| relocate_pass(&mut tm, &[4], QualityMetric::MinAngle, &mut state) > 0)
+        .take_while(|_| relocate_pass(&mut tm, &[4], &mut state) > 0)
         .count();
     assert!((1..100).contains(&sweeps), "{sweeps} sweeps moved the node");
-    assert!(!state.is_active(4), "a settled node is not evaluated again");
+    assert!(!state.active[4], "a settled node is not evaluated again");
 }
 #[test]
 fn solve_3x3_identity_system() {

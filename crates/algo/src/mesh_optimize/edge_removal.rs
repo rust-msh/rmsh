@@ -9,6 +9,7 @@
 //! Meshes", 2002). Rings beyond seven are left alone: they hardly ever admit
 //! an improvement, and their cost grows with the cube of the length.
 
+use super::shape::{cos_limit, quality_above};
 use super::{
     Incidence, Pass, QualityMetric, TetMesh, affected_quality, quality_tuple_better,
     replace_sweeps, signed_volume_tet, tet_edges,
@@ -96,6 +97,7 @@ fn best_replacement(
     old: (f64, f64),
 ) -> Option<Vec<[u32; 4]>> {
     let n = link.len();
+    let limit = cos_limit(old.0 - 1e-6);
     // the best triangulation of the sub-polygon i..=j: its worst quality and
     // the apex of the triangle on the side [i, j]
     let mut best = [[None::<((f64, f64), usize)>; MAX_RING]; MAX_RING];
@@ -116,8 +118,13 @@ fn best_replacement(
                 // (`None` for a pair that is not positive)
                 let [below, above] = pair(link[i], link[k], link[j], u, v);
                 // a triangle worse than the ring rules its triangulation out
-                let quality =
-                    |tet| affected_quality(tm, &[tet], metric).filter(|q| q.0 >= old.0 - 1e-6);
+                let quality = |tet| {
+                    let quality = match metric {
+                        QualityMetric::MinAngle => quality_above(tm.points(tet), limit),
+                        _ => affected_quality(tm, &[tet], metric),
+                    };
+                    quality.filter(|q| q.0 >= old.0 - 1e-6)
+                };
                 let Some((a, b)) = quality(below).and_then(|a| Some((a, quality(above)?))) else {
                     continue;
                 };

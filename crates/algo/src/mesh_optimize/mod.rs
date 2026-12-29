@@ -54,6 +54,7 @@
 //! C. Geuzaine, J.-F. Remacle, "Gmsh", *Int. J. Numer. Methods Eng.* 79, 2009.
 
 mod edge_removal;
+mod shape;
 
 pub(crate) use edge_removal::edge_removal_pass;
 
@@ -65,6 +66,7 @@ use rmsh_model::{Element, ElementType, Mesh};
 use crate::tet_mesh::{Tet, TetMesh};
 use crate::traits::{MeshAlgoError, MeshOptimizer, MeshParams, OptimizeParams};
 use crate::vec3::{cross, dist, dot, norm, sub};
+use shape::{Base, Extremes, WIDTH, qualities};
 
 // ─── Quality measures ─────────────────────────────────────────────────────────
 
@@ -267,6 +269,23 @@ pub(crate) fn affected_quality(
 /// The [`affected_quality`] of one tet.
 pub(crate) type TetQuality = Option<(f64, f64)>;
 
+/// The [`TetQuality`] of each of `tets`.
+fn write_qualities(
+    nodes: &[[f64; 3]],
+    tets: &[Tet],
+    metric: QualityMetric,
+    out: &mut [TetQuality],
+) {
+    let points = |tet: &Tet| tet.nodes.map(|n| nodes[n as usize]);
+    if metric == QualityMetric::MinAngle {
+        qualities(tets.len(), |t| points(&tets[t]), out);
+    } else {
+        for (tet, out) in tets.iter().zip(out) {
+            *out = worst_quality([points(tet)].into_iter(), metric);
+        }
+    }
+}
+
 /// [`affected_quality`] over the corner positions.
 fn worst_quality(
     tets: impl Iterator<Item = [[f64; 3]; 4]>,
@@ -293,107 +312,11 @@ fn worst_quality(
 /// The [`QualityMetric::MinAngle`] tuple `(minimum dihedral, -maximum
 /// radius-edge ratio)`.
 fn worst_angle_and_ratio(tets: impl Iterator<Item = [[f64; 3]; 4]>) -> Option<(f64, f64)> {
-    let mut worst = Extremes::NONE;
-    for [a, b, c, d] in tets {
-        worst.add(&Base::new([a, b, c]), d)?;
-    }
-    Some(worst.quality())
-}
-
-/// Three corners of a tetrahedron, with all that does not depend on the
-/// fourth: the relocation search tries many positions of one corner.
-struct Base {
-    corners: [[f64; 3]; 3],
-    /// The unit normal, towards the fourth corner.
-    normal: [f64; 3],
-    /// The square of the shortest side.
-    shortest2: f64,
-}
-
-impl Base {
-    /// The tetrahedron with these corners and the fourth has a positive volume.
-    fn new([a, b, c]: [[f64; 3]; 3]) -> Self {
-        let (ab, ac, bc) = (sub(b, a), sub(c, a), sub(c, b));
-        let n = cross(ac, ab);
-        let scale = 1.0 / norm(n);
-        Self {
-            corners: [a, b, c],
-            normal: [n[0] * scale, n[1] * scale, n[2] * scale],
-            shortest2: smaller(smaller(dot(ab, ab), dot(ac, ac)), dot(bc, bc)),
-        }
-    }
-}
-
-/// `f64::max` without its care for NaN, which costs time.
-#[inline]
-fn larger(a: f64, b: f64) -> f64 {
-    if a > b { a } else { b }
-}
-
-/// Like [`larger`].
-#[inline]
-fn smaller(a: f64, b: f64) -> f64 {
-    if a < b { a } else { b }
-}
-
-/// The largest cosine of a dihedral angle and the largest squared
-/// radius-edge ratio of some tetrahedra. The `acos` and the root are taken once,
-/// at the end.
-struct Extremes {
-    cos: f64,
-    ratio2: f64,
-}
-
-impl Extremes {
-    const NONE: Self = Self {
-        cos: f64::NEG_INFINITY,
-        ratio2: f64::NEG_INFINITY,
-    };
-
-    /// Add the tetrahedron of `base` and `d`; `None` when it has no volume.
-    #[inline]
-    fn add(&mut self, base: &Base, d: [f64; 3]) -> Option<()> {
-        let [a, b, c] = base.corners;
-        let (a, b, c) = (sub(a, d), sub(b, d), sub(c, d));
-        // the other normals, inward too
-        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
-        let volume6 = dot(a, bc);
-        if volume6 / 6.0 <= VOL_EPS {
-            return None;
-        }
-        let (a2, b2, c2) = (dot(a, a), dot(b, b), dot(c, c));
-        // (a tetrahedron with a volume has no flat face)
-        let (p, q, r) = (1.0 / norm(bc), 1.0 / norm(ca), 1.0 / norm(ab));
-        let n = base.normal;
-        let cosines = [
-            dot(n, bc) * p,
-            dot(n, ca) * q,
-            dot(n, ab) * r,
-            dot(bc, ca) * p * q,
-            dot(ca, ab) * q * r,
-            dot(ab, bc) * r * p,
-        ];
-        for cos in cosines {
-            self.cos = larger(self.cos, -cos);
-        }
-        // the circumcentre relative to `d`, times `2 volume6`
-        let center = [0, 1, 2].map(|k| a2 * bc[k] + b2 * ca[k] + c2 * ab[k]);
-        let shortest2 = smaller(smaller(base.shortest2, a2), smaller(b2, c2));
-        let ratio2 = dot(center, center) / (4.0 * volume6 * volume6 * shortest2);
-        self.ratio2 = larger(self.ratio2, ratio2);
-        Some(())
-    }
-
-    /// `(minimum dihedral, -maximum radius-edge ratio)`.
-    fn quality(&self) -> (f64, f64) {
-        if self.cos == f64::NEG_INFINITY {
-            return (f64::MAX, f64::MAX); // no tets
-        }
-        (
-            self.cos.clamp(-1.0, 1.0).acos().to_degrees(),
-            -self.ratio2.sqrt(),
-        )
-    }
+    let mut tets = tets.map(shape::quality);
+    tets.try_fold((f64::MAX, f64::MAX), |worst, quality| {
+        let (angle, ratio) = quality?;
+        Some((worst.0.min(angle), worst.1.min(ratio)))
+    })
 }
 
 /// Strict lexicographic improvement of a quality tuple (both components are
@@ -659,7 +582,6 @@ impl MeshQualityOptimizer {
             return Ok(OptimizeStats::default());
         }
         check_tet_mesh(mesh)?;
-        let metric = self.config.metric;
         let mut tets = TetMesh::from_mesh(mesh);
         let (stats, _) = optimize_rounds(
             &mut tets,
@@ -668,15 +590,16 @@ impl MeshQualityOptimizer {
             rounds,
             min_size,
             |tm, incidence, free| {
-                relocate_until_stable(tm, incidence, |tm, state| {
-                    relocate_pass(tm, free, metric, state)
-                })
+                relocate_until_stable(tm, incidence, |tm, state| relocate_pass(tm, free, state))
             },
         )?;
         write_back(&tets, mesh);
         Ok(stats)
     }
 }
+
+/// The tets whose quality is computed in one go.
+const TETS_PER_TASK: usize = 1 << 10;
 
 /// The rounds of [`MeshQualityOptimizer`], shared with the parallel
 /// optimization layer of `hxt_3d`, which supplies its own `relocate` (called
@@ -688,11 +611,22 @@ pub(crate) fn optimize_rounds(
     params: &OptimizeParams,
     rounds: u32,
     min_size: f64,
-    mut relocate: impl FnMut(&mut TetMesh, &Incidence, &[u32]) -> usize,
+    mut relocate: impl FnMut(&mut TetMesh, &mut Incidence, &[u32]) -> usize,
 ) -> Result<(OptimizeStats, Vec<TetQuality>), MeshAlgoError> {
     let mut stats = OptimizeStats::default();
-    normalize_orientations(tm)?;
-    let mut state = Incidence::new(tm, config.metric);
+    let mut quality = vec![None; tm.tets.len()];
+    let nodes = &tm.nodes;
+    let chunks = tm.tets.par_chunks_mut(TETS_PER_TASK);
+    chunks
+        .zip(quality.par_chunks_mut(TETS_PER_TASK))
+        .try_for_each(|(tets, quality)| {
+            for tet in &mut *tets {
+                orient(nodes, tet)?;
+            }
+            write_qualities(nodes, tets, config.metric, quality);
+            Ok::<_, MeshAlgoError>(())
+        })?;
+    let mut state = Incidence::with_quality(tm, config.metric, quality);
     let incidence = &mut state;
 
     let metric = config.metric;
@@ -730,9 +664,7 @@ pub(crate) fn optimize_rounds(
         }
         if config.laplacian_smooth {
             let free = free_nodes(incidence, params.move_boundary_nodes);
-            let before = tm.nodes.clone();
             stats.relocations_accepted += relocate(tm, incidence, &free);
-            incidence.nodes_moved(tm, &before);
         }
 
         let now = incidence.worst_quality();
@@ -750,7 +682,7 @@ pub(crate) fn optimize_rounds(
 /// Returns the number of moves.
 pub(crate) fn relocate_until_stable(
     tm: &mut TetMesh,
-    incidence: &Incidence,
+    incidence: &mut Incidence,
     mut sweep: impl FnMut(&mut TetMesh, &mut Relocation) -> usize,
 ) -> usize {
     let mut state = Relocation::new(tm, incidence);
@@ -780,36 +712,40 @@ impl MeshOptimizer for MeshQualityOptimizer {
 // ─── TetMesh plumbing ─────────────────────────────────────────────────────────
 
 /// Re-orient every tet to positive signed volume; error on zero-volume tets.
-/// Zero is relative to the tet's own size where that is small: a sound tet
-/// with edges of `1e-5` has a volume of about [`VOL_EPS`].
 ///
 /// Returns the number of tets whose node order was flipped.
 pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgoError> {
     let nodes = &tm.nodes;
-    let flip = |tet: &mut Tet| {
-        let [a, b, c, d] = tet.nodes.map(|n| nodes[n as usize]);
-        let v = signed_volume_tet(a, b, c, d);
-        if v > VOL_EPS {
-            return Ok(0);
-        }
-        let longest = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
-            .iter()
-            .map(|&(p, q)| dist(p, q))
-            .fold(0.0, f64::max);
-        let eps = VOL_EPS * longest.powi(3).min(1.0);
-        if v < -eps {
-            tet.nodes.swap(2, 3);
-            Ok(1)
-        } else if v <= eps {
-            Err(MeshAlgoError::Generation(format!(
-                "degenerate (zero-volume) tetrahedron with nodes {:?}",
-                tet.nodes
-            )))
-        } else {
-            Ok(0)
-        }
-    };
-    (tm.tets.par_iter_mut().map(flip)).try_reduce(|| 0, |a, b| Ok(a + b))
+    (tm.tets.par_iter_mut())
+        .map(|tet| orient(nodes, tet).map(usize::from))
+        .try_reduce(|| 0, |a, b| Ok(a + b))
+}
+
+/// Give `tet` a positive volume; an error when it has none. Zero is relative to
+/// its own size where that is small: a sound tet with edges of `1e-5` has a
+/// volume of about [`VOL_EPS`]. Returns whether the node order was flipped.
+fn orient(nodes: &[[f64; 3]], tet: &mut Tet) -> Result<bool, MeshAlgoError> {
+    let [a, b, c, d] = tet.nodes.map(|n| nodes[n as usize]);
+    let v = signed_volume_tet(a, b, c, d);
+    if v > VOL_EPS {
+        return Ok(false);
+    }
+    let longest = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
+        .iter()
+        .map(|&(p, q)| dist(p, q))
+        .fold(0.0, f64::max);
+    let eps = VOL_EPS * longest.powi(3).min(1.0);
+    if v < -eps {
+        tet.nodes.swap(2, 3);
+        Ok(true)
+    } else if v <= eps {
+        Err(MeshAlgoError::Generation(format!(
+            "degenerate (zero-volume) tetrahedron with nodes {:?}",
+            tet.nodes
+        )))
+    } else {
+        Ok(false)
+    }
 }
 
 /// Fails unless `mesh` consists of tetrahedra.
@@ -842,6 +778,7 @@ pub(crate) fn write_back(tm: &TetMesh, mesh: &mut Mesh) {
 /// unless `move_boundary` allows moving boundary nodes.
 pub(crate) fn free_nodes(incidence: &Incidence, move_boundary: bool) -> Vec<u32> {
     (0..incidence.of_node.len() as u32)
+        .into_par_iter()
         .filter(|&n| !incidence.tets_of(n).is_empty())
         .filter(|&n| move_boundary || !incidence.on_boundary(n))
         .collect()
@@ -992,10 +929,25 @@ pub(crate) struct Incidence {
 
 impl Incidence {
     pub(crate) fn new(tm: &TetMesh, metric: QualityMetric) -> Self {
+        let mut quality = vec![None; tm.tets.len()];
+        (tm.tets.par_chunks(TETS_PER_TASK))
+            .zip(quality.par_chunks_mut(TETS_PER_TASK))
+            .for_each(|(tets, quality)| write_qualities(&tm.nodes, tets, metric, quality));
+        Self::with_quality(tm, metric, quality)
+    }
+
+    /// `quality` holds the [`affected_quality`] of each tet.
+    fn with_quality(tm: &TetMesh, metric: QualityMetric, quality: Vec<TetQuality>) -> Self {
         // Each thread reads all tets and fills the lists of its own nodes.
         let share = (tm.nodes.len().div_ceil(rayon::current_num_threads())).max(1);
         let mut of_node: Vec<Vec<u32>> = vec![Vec::new(); tm.nodes.len()];
-        (of_node.par_chunks_mut(share).enumerate()).for_each(|(chunk, lists)| {
+        // The two sides of an inner face cancel out: the random numbers of the
+        // faces at a node leave nothing when all of them have two.
+        let mut faces = vec![0u64; tm.nodes.len()];
+        let chunks = of_node
+            .par_chunks_mut(share)
+            .zip(faces.par_chunks_mut(share));
+        chunks.enumerate().for_each(|(chunk, (lists, faces))| {
             let first = chunk * share;
             let own = |n: u32| (n as usize).wrapping_sub(first);
             let mut valence = vec![0u32; lists.len()];
@@ -1008,30 +960,22 @@ impl Incidence {
                 list.reserve_exact(count as usize);
             }
             for (ti, tet) in tm.tets.iter().enumerate() {
-                for n in tet.nodes {
+                if tet.nodes.iter().all(|&n| own(n) >= lists.len()) {
+                    continue;
+                }
+                let [a, b, c, d] = tet.nodes.map(scramble);
+                let [ab, ac, ad] = [b, c, d].map(|x| a.wrapping_mul(x));
+                let (bc, bd, cd) = (b.wrapping_mul(c), b.wrapping_mul(d), c.wrapping_mul(d));
+                let around = [bc ^ bd ^ cd, ac ^ ad ^ cd, ab ^ ad ^ bd, ab ^ ac ^ bc];
+                for (n, around) in tet.nodes.into_iter().zip(around) {
                     if let Some(list) = lists.get_mut(own(n)) {
                         list.push(ti as u32);
+                        faces[own(n)] ^= around;
                     }
                 }
             }
         });
-        // The two sides of an inner face cancel out: the random numbers of the
-        // faces at a node leave nothing when all of them have two.
-        let boundary = (of_node.par_iter().enumerate())
-            .map(|(n, star)| {
-                let mut odd = 0;
-                for &t in star {
-                    let nodes = tm.tets[t as usize].nodes;
-                    let i = nodes.iter().position(|&x| x as usize == n).unwrap_or(0);
-                    let [x, y, z] = [1, 2, 3].map(|k| scramble(nodes[(i + k) % 4]));
-                    odd ^= x.wrapping_mul(y) ^ y.wrapping_mul(z) ^ z.wrapping_mul(x);
-                }
-                odd != 0
-            })
-            .collect();
-        let quality = (tm.tets.par_iter())
-            .map(|t| affected_quality(tm, &[t.nodes], metric))
-            .collect();
+        let boundary = faces.into_iter().map(|odd| odd != 0).collect();
         Self {
             near_bad: Vec::new(),
             changed: vec![0; of_node.len()],
@@ -1044,23 +988,14 @@ impl Incidence {
         }
     }
 
-    /// Update the quality of the tets of nodes that are no longer where they
-    /// were in `before`.
-    fn nodes_moved(&mut self, tm: &TetMesh, before: &[[f64; 3]]) {
-        let metric = self.metric;
-        let mut tets: Vec<u32> = (tm.nodes.par_iter().zip(before).enumerate())
-            .filter(|(_, (now, before))| now != before)
-            .flat_map_iter(|(n, _)| self.tets_of(n as u32).iter().copied())
+    /// The quality of the tets of `v`, computed anew.
+    fn star_quality(&self, tm: &TetMesh, v: u32) -> Vec<TetQuality> {
+        let tets: Vec<Tet> = (self.tets_of(v).iter())
+            .map(|&t| tm.tets[t as usize])
             .collect();
-        tets.par_sort_unstable();
-        tets.dedup();
-        let updates: Vec<_> = (tets.par_iter())
-            .map(|&t| affected_quality(tm, &[tm.tets[t as usize].nodes], metric))
-            .collect();
-        for (t, quality) in tets.into_iter().zip(updates) {
-            self.quality[t as usize] = quality;
-            self.touch(tm.tets[t as usize].nodes);
-        }
+        let mut quality = vec![None; tets.len()];
+        write_qualities(&tm.nodes, &tets, self.metric, &mut quality);
+        quality
     }
 
     /// Begin a sweep of `pass`. Returns when its last one began.
@@ -1515,26 +1450,29 @@ pub(crate) fn edge_removal_pass_3_2(
 /// assumption; ratio 0.618 — the `optimizeMeshGRegion` search scheme). Ten
 /// iterations place the node within 1% of the bracket; the following sweeps
 /// search again from there, so a finer line search only costs time.
-fn golden_max<F: Fn(f64) -> f64>(f: F, lo: f64, hi: f64) -> f64 {
+///
+/// The second argument of `f` is the value to beat: where it is out of reach, `f`
+/// may return any smaller number, because the lesser of two values is dropped.
+fn golden_max(mut f: impl FnMut(f64, f64) -> f64, lo: f64, hi: f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_894_9;
     let (mut a, mut b) = (lo, hi);
     let mut c = b - PHI * (b - a);
     let mut d = a + PHI * (b - a);
-    let mut fc = f(c);
-    let mut fd = f(d);
+    let mut fc = f(c, f64::NEG_INFINITY);
+    let mut fd = f(d, fc);
     for _ in 0..10 {
         if fc > fd {
             b = d;
             d = c;
             fd = fc;
             c = b - PHI * (b - a);
-            fc = f(c);
+            fc = f(c, fd);
         } else {
             a = c;
             c = d;
             fc = fd;
             d = a + PHI * (b - a);
-            fd = f(d);
+            fd = f(d, fc);
         }
     }
     (a + b) * 0.5
@@ -1553,22 +1491,18 @@ const FLIP_RATIO: f64 = 2.0;
 
 /// The position a free node should move to: a golden-section search along each
 /// axis over the quality of its star (as in Gmsh `optimizeMeshGRegion`). `None`
-/// when there is nothing to gain or a tet would invert. Reads only `star`, the
-/// tets of `v`.
-pub(crate) fn relocate_candidate_for_node(
-    tm: &TetMesh,
-    star: &[u32],
-    v: u32,
-    metric: QualityMetric,
-) -> Option<[f64; 3]> {
-    // in ascending order, whatever the edits did to the list
-    let mut tets = star.to_vec();
-    tets.sort_unstable();
-    let star_nodes: Vec<[u32; 4]> = tets.iter().map(|&ti| tm.tets[ti as usize].nodes).collect();
-    let base_q = affected_quality(tm, &star_nodes, metric)?;
+/// when there is nothing to gain or a tet would invert. Reads only the tets of
+/// `v`.
+fn relocate_candidate_for_node(tm: &TetMesh, incidence: &Incidence, v: u32) -> Option<[f64; 3]> {
+    let metric = incidence.metric;
+    let base_q = incidence.quality_of(incidence.tets_of(v))?;
     if metric == QualityMetric::MinAngle && base_q.0 >= GOOD_ANGLE_DEG {
         return None;
     }
+    // in ascending order, whatever the edits did to the list
+    let mut tets = incidence.tets_of(v).to_vec();
+    tets.sort_unstable();
+    let star_nodes: Vec<[u32; 4]> = tets.iter().map(|&ti| tm.tets[ti as usize].nodes).collect();
 
     // Local search bracket: half the mean star edge length (the star's
     // own scale, so the search cannot jump across neighbouring nodes).
@@ -1600,23 +1534,29 @@ pub(crate) fn relocate_candidate_for_node(
             Some((nodes.map(|n| tm.nodes[n as usize]), k))
         })
         .collect();
-    let bases: Vec<Base> = if metric == QualityMetric::MinAngle {
+    let mut bases: Vec<Base<WIDTH>> = if metric == QualityMetric::MinAngle {
         let base = |&([a, b, c, d], k): &([[f64; 3]; 4], usize)| {
-            Base::new([[b, d, c], [c, d, a], [d, b, a], [a, b, c]][k])
+            [[b, d, c], [c, d, a], [d, b, a], [a, b, c]][k]
         };
-        corners.iter().map(base).collect()
+        // (the last tets fill the last block up)
+        (corners.chunks(WIDTH))
+            .map(|tets| Base::new(std::array::from_fn(|i| base(&tets[i.min(tets.len() - 1)]))))
+            .collect()
     } else {
         Vec::new()
     };
-    let quality_at = |p: [f64; 3]| -> (f64, f64) {
+    // Below the angle `least` the exact quality does not matter. The block that
+    // tells moves to the front, as it is likely to tell the next time too.
+    let mut quality_at = |p: [f64; 3], least: f64| -> (f64, f64) {
         if !bases.is_empty() {
+            let limit = shape::cos_limit(least);
             let mut worst = Extremes::NONE;
-            let sound = bases.iter().all(|base| worst.add(base, p).is_some());
-            return if sound {
-                worst.quality()
-            } else {
-                (f64::MIN, f64::MIN)
-            };
+            let fails = |base| worst.add(base, p).is_none() || worst.cos > limit;
+            if let Some(i) = bases.iter().position(fails) {
+                bases.swap(0, i);
+                return (f64::MIN, f64::MIN);
+            }
+            return worst.quality();
         }
         let moved = corners.iter().map(|&(mut pts, k)| {
             pts[k] = p;
@@ -1632,27 +1572,28 @@ pub(crate) fn relocate_candidate_for_node(
     // is flat, while the primary always dominates (both squashes map to
     // (-1, 1); the weight gap cannot be bridged by the secondary leg).
     let squash = |x: f64| x / (1.0 + x.abs());
-    let objective = |p: [f64; 3]| -> f64 {
-        let (q0, q1) = quality_at(p);
-        squash(q0) + 1.0e-3 * squash(q1)
-    };
+    let objective = |(q0, q1): (f64, f64)| squash(q0) + 1.0e-3 * squash(q1);
     let mut best = pv;
-    let mut best_q = quality_at(best);
+    let mut best_q = quality_at(best, 0.0);
     for axis in 0..3 {
-        let lo = best[axis] - h;
-        let hi = best[axis] + h;
-        let t = golden_max(
-            |x| {
-                let mut p = best;
-                p[axis] = x;
-                objective(p)
-            },
-            lo,
-            hi,
-        );
-        let mut p = best;
-        p[axis] = t;
-        let q = quality_at(p);
+        let at = |x: f64| {
+            let mut p = best;
+            p[axis] = x;
+            p
+        };
+        let search = |x: f64, beat: f64| {
+            // No radius-edge ratio is below 0.612, that of the regular
+            // tetrahedron, so the secondary lowers the objective by this much.
+            let primary = beat + 1.0e-3 * 0.379;
+            let least = if primary > 0.0 && metric == QualityMetric::MinAngle {
+                primary / (1.0 - primary)
+            } else {
+                0.0
+            };
+            objective(quality_at(at(x), least))
+        };
+        let p = at(golden_max(search, best[axis] - h, best[axis] + h));
+        let q = quality_at(p, best_q.0 - 1e-6);
         if q.0 > best_q.0 || ((q.0 - best_q.0).abs() <= 1e-6 && q.1 > best_q.1) {
             best = p;
             best_q = q;
@@ -1670,13 +1611,18 @@ pub(crate) fn relocate_candidate_for_node(
 /// evaluating. The candidate of a node depends on its star only, so a node that
 /// stayed is skipped until a neighbour moves.
 pub(crate) struct Relocation<'a> {
-    pub(crate) incidence: &'a Incidence,
+    pub(crate) incidence: &'a mut Incidence,
     active: Vec<bool>,
+    /// The nodes that became active since [`Self::take_active`], and perhaps
+    /// some that no longer are.
+    queue: Vec<u32>,
+    /// Scratch space for the colouring, `u32::MAX` at every node.
+    pub(crate) colors: Vec<u32>,
 }
 
 impl<'a> Relocation<'a> {
     /// Start with the nodes that [`relocate_candidate_for_node`] does not skip.
-    pub(crate) fn new(tm: &TetMesh, incidence: &'a Incidence) -> Self {
+    pub(crate) fn new(tm: &TetMesh, incidence: &'a mut Incidence) -> Self {
         let movable: Vec<u32> = (tm.tets.par_iter().zip(&incidence.quality))
             .filter(|(_, quality)| {
                 incidence.metric != QualityMetric::MinAngle
@@ -1684,51 +1630,74 @@ impl<'a> Relocation<'a> {
             })
             .flat_map_iter(|(t, _)| t.nodes)
             .collect();
-        let mut active = vec![false; tm.nodes.len()];
-        for n in movable {
-            active[n as usize] = true;
-        }
-        Self { incidence, active }
-    }
-
-    pub(crate) fn is_active(&self, v: u32) -> bool {
-        self.active[v as usize]
-    }
-
-    /// Record the evaluation of `v`, moving it when there is a candidate.
-    /// Returns whether it moved.
-    pub(crate) fn commit(&mut self, tm: &mut TetMesh, v: u32, candidate: Option<[f64; 3]>) -> bool {
-        let Some(p) = candidate else {
-            self.active[v as usize] = false;
-            return false;
+        let mut state = Self {
+            incidence,
+            active: vec![false; tm.nodes.len()],
+            queue: Vec::new(),
+            colors: vec![u32::MAX; tm.nodes.len()],
         };
-        tm.nodes[v as usize] = p;
-        for &t in self.incidence.tets_of(v) {
-            for n in tm.tets[t as usize].nodes {
-                self.active[n as usize] = true;
+        for n in movable {
+            state.activate(n);
+        }
+        state
+    }
+
+    fn activate(&mut self, v: u32) {
+        if !std::mem::replace(&mut self.active[v as usize], true) {
+            self.queue.push(v);
+        }
+    }
+
+    /// The active nodes in ascending order, none of which stays active.
+    pub(crate) fn take_active(&mut self) -> Vec<u32> {
+        let mut nodes = std::mem::take(&mut self.queue);
+        nodes.sort_unstable();
+        nodes.retain(|&v| std::mem::take(&mut self.active[v as usize]));
+        nodes
+    }
+
+    /// Evaluate `nodes`, no two of which share a tet, and move those with
+    /// something to gain. Returns their number.
+    pub(crate) fn relocate(&mut self, tm: &mut TetMesh, nodes: &[u32]) -> usize {
+        /// Evaluating this many nodes is worth a task (up to 10 µs each).
+        const CHUNK: usize = 8;
+        let evaluate = |incidence: &Incidence, v: u32| {
+            let p = relocate_candidate_for_node(tm, incidence, v);
+            p.map(|p| (v, p))
+        };
+        let moves: Vec<(u32, [f64; 3])> = (nodes.par_iter().with_min_len(CHUNK))
+            .filter_map(|&v| evaluate(self.incidence, v))
+            .collect();
+        for &v in nodes {
+            self.active[v as usize] = false;
+        }
+        for &(v, p) in &moves {
+            tm.nodes[v as usize] = p;
+        }
+        let stars: Vec<Vec<TetQuality>> = (moves.par_iter().with_min_len(CHUNK))
+            .map(|&(v, _)| self.incidence.star_quality(tm, v))
+            .collect();
+        for (&(v, _), star) in moves.iter().zip(stars) {
+            for (i, quality) in star.into_iter().enumerate() {
+                let t = self.incidence.tets_of(v)[i] as usize;
+                self.incidence.quality[t] = quality;
+                self.incidence.touch(tm.tets[t].nodes);
+                for n in tm.tets[t].nodes {
+                    self.activate(n);
+                }
             }
         }
-        true
+        moves.len()
     }
 }
 
-/// Relocation pass: every active free node evaluated through
-/// `relocate_candidate_for_node`; accepted moves committed immediately in
-/// ascending node order. Returns the number of nodes whose position changed.
-fn relocate_pass(
-    tm: &mut TetMesh,
-    free: &[u32],
-    metric: QualityMetric,
-    state: &mut Relocation,
-) -> usize {
-    let mut moved = 0usize;
-    for &v in free {
-        if state.is_active(v) {
-            let candidate = relocate_candidate_for_node(tm, state.incidence.tets_of(v), v, metric);
-            moved += usize::from(state.commit(tm, v, candidate));
-        }
-    }
-    moved
+/// Relocation pass: every active one of the `free` nodes evaluated in turn;
+/// moves are carried out immediately, in ascending node order. Returns the number
+/// of nodes whose position changed.
+fn relocate_pass(tm: &mut TetMesh, free: &[u32], state: &mut Relocation) -> usize {
+    (free.iter())
+        .filter(|&&v| state.active[v as usize] && state.relocate(tm, &[v]) > 0)
+        .count()
 }
 
 #[cfg(test)]
