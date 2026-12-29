@@ -28,7 +28,7 @@ use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, qua
 use crate::delaunay_refine;
 use crate::mesh_optimize::{
     Incidence, OptimizeConfig, OptimizeStats, QualityMetric, Relocation, TetMeshQualityStats,
-    affected_quality, check_tet_mesh, optimize_rounds, relocate_candidate_for_node,
+    TetQuality, check_tet_mesh, optimize_rounds, relocate_candidate_for_node,
     relocate_until_stable, write_back,
 };
 use crate::tet_mesh::TetMesh;
@@ -114,7 +114,7 @@ impl Hxt3D {
         }
         check_tet_mesh(mesh)?;
         let mut tets = TetMesh::from_mesh(mesh);
-        let stats = self.optimize_tets(&mut tets, config, params, mesh_params)?;
+        let (stats, _) = self.optimize_tets(&mut tets, config, params, mesh_params)?;
         write_back(&tets, mesh);
         Ok(stats)
     }
@@ -125,12 +125,12 @@ impl Hxt3D {
         config: &OptimizeConfig,
         params: &OptimizeParams,
         mesh_params: &MeshParams,
-    ) -> Result<HxtParallelOptimizeStats, MeshAlgoError> {
+    ) -> Result<(HxtParallelOptimizeStats, Vec<TetQuality>), MeshAlgoError> {
         let (rounds, min_size) = (mesh_params.optimize_passes, mesh_params.min_size);
         self.on_threads(|| {
             let mut stats = HxtParallelOptimizeStats::new();
             let colors = &mut stats.colors_used;
-            stats.ops = optimize_rounds(
+            let (ops, quality) = optimize_rounds(
                 tets,
                 config,
                 params,
@@ -144,7 +144,8 @@ impl Hxt3D {
                     })
                 },
             )?;
-            Ok(stats)
+            stats.ops = ops;
+            Ok((stats, quality))
         })
     }
 
@@ -180,10 +181,9 @@ impl Mesher3D for Hxt3D {
             };
             check_mesh_params(params)?;
             let size = params.element_size.min(params.max_size);
-            let is_good = |tets: &TetMesh| {
-                let shapes = (tets.tets.par_iter())
-                    .filter_map(|t| affected_quality(tets, &[t.nodes], QualityMetric::MinAngle))
-                    .map(|(angle, ratio)| (angle, -ratio));
+            let is_good = |quality: Vec<TetQuality>| {
+                let shapes =
+                    (quality.into_par_iter().flatten_iter()).map(|(angle, ratio)| (angle, -ratio));
                 let stats = TetMeshQualityStats::from_shapes(shapes);
                 good.violations(&stats).is_empty()
             };
@@ -191,12 +191,12 @@ impl Mesher3D for Hxt3D {
                 let mut tets = delaunay_refine::Mesher::fill(surface, size)
                     .map_err(MeshAlgoError::Generation)?;
                 let (config, optimize) = Default::default();
-                self.optimize_tets(&mut tets, &config, &optimize, params)?;
-                let mut ok = is_good(&tets);
+                let (_, quality) = self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                let mut ok = is_good(quality);
                 if !ok {
                     // more rounds cost less than another mesh
-                    self.optimize_tets(&mut tets, &config, &optimize, params)?;
-                    ok = is_good(&tets);
+                    let (_, quality) = self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                    ok = is_good(quality);
                 }
                 Ok::<_, MeshAlgoError>((tets.to_mesh(), ok))
             };

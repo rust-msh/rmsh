@@ -264,18 +264,13 @@ impl Mesher {
         let mut order: Vec<usize> = (first..points.len()).collect();
         order.par_sort_by_cached_key(|&v| curve_position(points[v], h));
         m.node_ids.resize(points.len(), u64::MAX);
-        for (id, v) in (m.next_node_id..).zip(order) {
+        let mut place = vec![0; points.len()];
+        for ((id, v), k) in (m.next_node_id..).zip(order).zip(1..) {
             m.node_ids[v] = id;
+            place[v] = k;
         }
-        let place = |t: [u32; 4]| {
-            let [a, b, c, d] = t.map(|v| points[v as usize]);
-            let center = [0, 1, 2].map(|k| (a[k] + b[k] + c[k] + d[k]) / 4.0);
-            (curve_position(center, h), t)
-        };
-        let mut tets: Vec<(u64, [u32; 4])> = sized.tets().map(place).collect();
-        tets.par_sort_unstable();
-        let tets: Vec<[u32; 4]> = tets.into_par_iter().map(|t| t.1).collect();
-        tet_mesh(&sized.points, &m.node_ids, &tets)
+        let tets: Vec<[u32; 4]> = sized.tets().collect();
+        tet_mesh(&sized.points, &m.node_ids, &by_last_vertex(&tets, &place))
     }
 
     fn new(b: boundary::Boundary) -> Result<Self, String> {
@@ -474,6 +469,30 @@ impl Mesher {
             .collect();
         Ok(tet_mesh(&points, &self.node_ids, &tets)?.to_mesh())
     }
+}
+
+/// `tets` ordered by the largest `place` of their vertices (a counting sort).
+fn by_last_vertex(tets: &[[u32; 4]], place: &[u32]) -> Vec<[u32; 4]> {
+    let last = |t: &[u32; 4]| {
+        let [a, b, c, d] = t.map(|v| place[v as usize]);
+        a.max(b).max(c).max(d) as usize
+    };
+    let mut ends = vec![0u32; place.len() + 1];
+    for t in tets {
+        ends[last(t)] += 1;
+    }
+    let mut end = 0;
+    for e in &mut ends {
+        end += *e;
+        *e = end;
+    }
+    let mut out = vec![[0; 4]; tets.len()];
+    for t in tets.iter().rev() {
+        let e = &mut ends[last(t)];
+        *e -= 1;
+        out[*e as usize] = *t;
+    }
+    out
 }
 
 /// The position of the cell of side `h` that holds `p` on the Morton curve,

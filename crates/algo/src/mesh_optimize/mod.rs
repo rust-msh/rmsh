@@ -264,6 +264,9 @@ pub(crate) fn affected_quality(
     worst_quality(tets.iter().map(|&t| tm.points(t)), metric)
 }
 
+/// The [`affected_quality`] of one tet.
+pub(crate) type TetQuality = Option<(f64, f64)>;
+
 /// [`affected_quality`] over the corner positions.
 fn worst_quality(
     tets: impl Iterator<Item = [[f64; 3]; 4]>,
@@ -658,7 +661,7 @@ impl MeshQualityOptimizer {
         check_tet_mesh(mesh)?;
         let metric = self.config.metric;
         let mut tets = TetMesh::from_mesh(mesh);
-        let stats = optimize_rounds(
+        let (stats, _) = optimize_rounds(
             &mut tets,
             &self.config,
             params,
@@ -677,7 +680,8 @@ impl MeshQualityOptimizer {
 
 /// The rounds of [`MeshQualityOptimizer`], shared with the parallel
 /// optimization layer of `hxt_3d`, which supplies its own `relocate` (called
-/// once per round with the free nodes; returns the number of moves).
+/// once per round with the free nodes; returns the number of moves). Also returns
+/// the quality of every tet, as from [`affected_quality`].
 pub(crate) fn optimize_rounds(
     tm: &mut TetMesh,
     config: &OptimizeConfig,
@@ -685,10 +689,11 @@ pub(crate) fn optimize_rounds(
     rounds: u32,
     min_size: f64,
     mut relocate: impl FnMut(&mut TetMesh, &Incidence, &[u32]) -> usize,
-) -> Result<OptimizeStats, MeshAlgoError> {
+) -> Result<(OptimizeStats, Vec<TetQuality>), MeshAlgoError> {
     let mut stats = OptimizeStats::default();
     normalize_orientations(tm)?;
-    let incidence = &mut Incidence::new(tm, config.metric);
+    let mut state = Incidence::new(tm, config.metric);
+    let incidence = &mut state;
 
     let metric = config.metric;
     let floor_deg = (config.threshold * 0.1).clamp(0.5, 5.0);
@@ -737,7 +742,7 @@ pub(crate) fn optimize_rounds(
             break;
         }
     }
-    Ok(stats)
+    Ok((stats, state.quality))
 }
 
 /// Repeat the relocation `sweep` until no node moves (at most eight times).
@@ -783,6 +788,9 @@ pub(crate) fn normalize_orientations(tm: &mut TetMesh) -> Result<usize, MeshAlgo
     let flip = |tet: &mut Tet| {
         let [a, b, c, d] = tet.nodes.map(|n| nodes[n as usize]);
         let v = signed_volume_tet(a, b, c, d);
+        if v > VOL_EPS {
+            return Ok(0);
+        }
         let longest = [(a, b), (a, c), (a, d), (b, c), (b, d), (c, d)]
             .iter()
             .map(|&(p, q)| dist(p, q))
@@ -878,12 +886,14 @@ fn replace_sweeps<const K: usize, const N: usize>(
         // The tetrahedra of a part changed only if they did at all its nodes.
         let since = incidence.begin_sweep(pass);
         let is_touched = |n: &u32| incidence.changed[*n as usize] >= since;
-        let mut keys = incidence.parts_since(tm, since, |ti| {
-            let nodes = tm.tets[ti as usize].nodes;
-            let worth = incidence.is_poor(ti as usize)
-                && nodes.iter().filter(|n| is_touched(n)).count() >= K;
-            (worth.then(|| parts(nodes)).into_iter().flatten())
-                .filter(|key| key.iter().all(is_touched))
+        let mut keys = incidence.parts_since(tm, since, |ti, keys| {
+            if incidence.is_poor(ti as usize) {
+                for key in parts(tm.tets[ti as usize].nodes) {
+                    if key.iter().all(is_touched) {
+                        keys.push(key);
+                    }
+                }
+            }
         });
         let done = count;
         while !keys.is_empty() {
@@ -945,6 +955,15 @@ fn mean_edge_length(tm: &TetMesh, incidence: &Incidence) -> f64 {
     lengths.iter().sum::<f64>() / lengths.len().max(1) as f64
 }
 
+/// A pseudo-random odd number for every node (the finalizer of SplitMix64).
+#[inline]
+fn scramble(n: u32) -> u64 {
+    let x = (u64::from(n) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) | 1
+}
+
 /// Node → incident tets, kept current through the topology edits of all passes
 /// so that every candidate costs its star instead of a scan of the whole mesh.
 ///
@@ -964,7 +983,7 @@ pub(crate) struct Incidence {
     last_sweep: [u32; 4],
     /// The quality of each tet, as from [`worst_quality`]: most tets never
     /// change, and every pass asks for the poor ones.
-    quality: Vec<Option<(f64, f64)>>,
+    quality: Vec<TetQuality>,
 }
 
 impl Incidence {
@@ -992,31 +1011,20 @@ impl Incidence {
                 }
             }
         });
-        // every face is looked at from its lowest node
-        let open: Vec<[u32; 3]> = (of_node.par_iter().enumerate())
-            .map_init(Vec::<u64>::new, |faces, (n, star)| {
-                let n = n as u32;
-                faces.clear();
+        // The two sides of an inner face cancel out: the random numbers of the
+        // faces at a node leave nothing when all of them have two.
+        let boundary = (of_node.par_iter().enumerate())
+            .map(|(n, star)| {
+                let mut odd = 0;
                 for &t in star {
-                    let [a, b, c, d] = tm.tets[t as usize].nodes;
-                    for [x, y] in [[a, b], [a, c], [a, d], [b, c], [b, d], [c, d]] {
-                        if x > n && y > n {
-                            faces.push(u64::from(x.min(y)) << 32 | u64::from(x.max(y)));
-                        }
-                    }
+                    let nodes = tm.tets[t as usize].nodes;
+                    let i = nodes.iter().position(|&x| x as usize == n).unwrap_or(0);
+                    let [x, y, z] = [1, 2, 3].map(|k| scramble(nodes[(i + k) % 4]));
+                    odd ^= x.wrapping_mul(y) ^ y.wrapping_mul(z) ^ z.wrapping_mul(x);
                 }
-                faces.sort_unstable();
-                let single = faces.chunk_by(|a, b| a == b).filter(|same| same.len() != 2);
-                single
-                    .map(|same| [n, (same[0] >> 32) as u32, same[0] as u32])
-                    .collect::<Vec<_>>()
+                odd != 0
             })
-            .flatten_iter()
             .collect();
-        let mut boundary = vec![false; of_node.len()];
-        for n in open.into_iter().flatten() {
-            boundary[n as usize] = true;
-        }
         let quality = (tm.tets.par_iter())
             .map(|t| affected_quality(tm, &[t.nodes], metric))
             .collect();
@@ -1052,30 +1060,48 @@ impl Incidence {
         std::mem::replace(&mut self.last_sweep[pass as usize], self.clock)
     }
 
-    /// What `parts` lists for the tets that changed since the sweep `since`, in
-    /// ascending order without repetition. It may list tets that did not change.
-    fn parts_since<T: Ord + Send, I: Iterator<Item = T>>(
+    /// What `list` adds for the tets that changed since the sweep `since`, in
+    /// ascending order without repetition. It is also called for tets that did
+    /// not change.
+    fn parts_since<const K: usize>(
         &self,
         tm: &TetMesh,
         since: u32,
-        parts: impl Fn(u32) -> I + Sync,
-    ) -> Vec<T> {
+        list: impl Fn(u32, &mut Vec<[u32; K]>) + Sync,
+    ) -> Vec<[u32; K]> {
+        /// Nodes or tets per unit of parallel work.
+        const CHUNK: usize = 1 << 13;
         let nodes = 0..self.changed.len() as u32;
         let touched: Vec<u32> = nodes
             .into_par_iter()
             .filter(|&n| self.changed[n as usize] >= since)
             .collect();
         // a tet comes up once for each of its touched nodes
-        let mut found: Vec<T> = if touched.len() < self.changed.len() / 8 {
-            (touched.par_iter())
-                .flat_map_iter(|&n| self.tets_of(n))
-                .flat_map_iter(|&t| parts(t))
+        let lists: Vec<Vec<[u32; K]>> = if touched.len() < self.changed.len() / 8 {
+            (touched.par_chunks(CHUNK))
+                .map(|nodes| {
+                    let mut found = Vec::new();
+                    for &t in nodes.iter().flat_map(|&n| self.tets_of(n)) {
+                        list(t, &mut found);
+                    }
+                    found
+                })
                 .collect()
         } else {
-            let all = 0..tm.tets.len() as u32;
-            all.into_par_iter().flat_map_iter(&parts).collect()
+            (tm.tets.par_chunks(CHUNK).enumerate())
+                .map(|(chunk, tets)| {
+                    let mut found = Vec::new();
+                    for i in 0..tets.len() {
+                        list((chunk * CHUNK + i) as u32, &mut found);
+                    }
+                    found
+                })
+                .collect()
         };
-        found.par_sort_unstable();
+        let mut found = lists.concat();
+        // (one number is faster to compare than an array)
+        let key = |part: &[u32; K]| part.iter().fold(0u128, |key, &n| key << 32 | u128::from(n));
+        found.par_sort_unstable_by_key(key);
         found.dedup();
         found
     }
@@ -1235,9 +1261,12 @@ pub(crate) fn edge_collapse_pass(
     for _sweep in 0..16 {
         // An edge that was kept is kept again unless a tet at one end changed.
         let since = incidence.begin_sweep(Pass::Collapse);
-        let short = incidence.parts_since(tm, since, |t| {
-            let edges = tet_edges(tm.tets[t as usize].nodes).into_iter();
-            edges.filter(|&[u, v]| is_short(tm.nodes[u as usize], tm.nodes[v as usize]))
+        let short = incidence.parts_since(tm, since, |t, short| {
+            for [u, v] in tet_edges(tm.tets[t as usize].nodes) {
+                if is_short(tm.nodes[u as usize], tm.nodes[v as usize]) {
+                    short.push([u, v]);
+                }
+            }
         });
         let mut accepted = 0usize;
 

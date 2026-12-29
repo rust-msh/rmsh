@@ -263,17 +263,17 @@ same `h`, so the element counts differ: compare the rates.
 | 0.05 | rmsh | 1 | 50434 | 0.16 | 315 k | 28.9° |
 | 0.05 | rmsh | 8 | 50434 | 0.10 | 504 k | 28.9° |
 | 0.05 | gmsh-pdel3d | 1 | 33407 | 0.04 | 872 k | 13.4° |
-| 0.03 | rmsh | 1 | 226834 | 0.50 | 454 k | 26.0° |
+| 0.03 | rmsh | 1 | 226834 | 0.44 | 516 k | 26.0° |
 | 0.03 | rmsh | 8 | 226834 | 0.27 | 840 k | 26.0° |
 | 0.03 | gmsh-pdel3d | 1 | 150734 | 0.16 | 955 k | 11.4° |
-| 0.015 | rmsh | 1 | 1800867 | 3.98 | 452 k | 27.3° |
-| 0.015 | rmsh | 8 | 1800867 | 1.29 | 1396 k | 27.3° |
-| 0.015 | rmsh | 24 | 1800867 | 1.22 | 1476 k | 27.3° |
+| 0.015 | rmsh | 1 | 1800866 | 3.59 | 502 k | 27.3° |
+| 0.015 | rmsh | 8 | 1800866 | 1.24 | 1452 k | 27.3° |
+| 0.015 | rmsh | 24 | 1800866 | 1.22 | 1476 k | 27.3° |
 | 0.015 | gmsh-pdel3d | 1 | 1167260 | 1.25 | 934 k | – |
 | 0.015 | gmsh-pdel3d | 8 | 1166178 | 0.59 | 1977 k | – |
 
 rmsh reaches a better worst angle, gives the same mesh for every number of
-threads, and is about 1.4 times slower on 8 threads and 2.1 times on one. It
+threads, and is about 1.4 times slower on 8 threads and 1.9 times on one. It
 gains little beyond 8.
 
 ## What the numbers say (release, 2026-12-27, reps 3)

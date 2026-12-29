@@ -791,10 +791,12 @@ fn a_sweep_lists_the_parts_of_all_changed_tets() {
     let tm = build_tm(&nodes, &tets);
     let incidence = &mut Incidence::new(&tm, QualityMetric::MinAngle);
     let list = |incidence: &Incidence, since| {
-        incidence.parts_since(&tm, since, |t| {
+        let parts = incidence.parts_since(&tm, since, |t, parts| {
             let nodes = tm.tets[t as usize].nodes.into_iter();
-            nodes.filter(move |&n| incidence.changed[n as usize] >= since)
-        })
+            let changed = nodes.filter(|&n| incidence.changed[n as usize] >= since);
+            parts.extend(changed.map(|n| [n]));
+        });
+        parts.concat()
     };
     for changed in [3usize, 30] {
         incidence.begin_sweep(Pass::Swap);
