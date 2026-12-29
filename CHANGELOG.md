@@ -114,6 +114,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The volume optimizer measures tetrahedra eight at a time and keeps their
   quality up to date while it moves nodes, instead of computing it again. The
   meshes are the same.
+- `Hxt3D::with_quality_gate`, and with it `volume_mesh_from_surface`, inserts a
+  node where a dihedral angle below 25 degrees is left after the optimization, at
+  most one for 200 tetrahedra. On 60 meshes of a torus the smallest angle rises
+  from 5.9 to 23.0 degrees. Such meshes no longer need a second attempt.
 - Volume meshing takes about half the time to read the surface and to recover
   it in the tetrahedra. The meshes are the same.
 - `volume_mesh_from_surface` optimizes a poor mesh once more before it tries

@@ -113,7 +113,7 @@ impl Hxt3D {
         }
         check_tet_mesh(mesh)?;
         let mut tets = TetMesh::from_mesh(mesh);
-        let (stats, _) = self.optimize_tets(&mut tets, config, params, mesh_params)?;
+        let (stats, _) = self.optimize_tets(&mut tets, config, params, mesh_params, 0.0)?;
         write_back(&tets, mesh);
         Ok(stats)
     }
@@ -124,6 +124,7 @@ impl Hxt3D {
         config: &OptimizeConfig,
         params: &OptimizeParams,
         mesh_params: &MeshParams,
+        insert_below: f64,
     ) -> Result<(HxtParallelOptimizeStats, Vec<TetQuality>), MeshAlgoError> {
         let (rounds, min_size) = (mesh_params.optimize_passes, mesh_params.min_size);
         self.on_threads(|| {
@@ -135,6 +136,7 @@ impl Hxt3D {
                 params,
                 rounds,
                 min_size,
+                insert_below,
                 |tm, incidence, free| {
                     relocate_until_stable(tm, incidence, |tm, state| {
                         let groups = color_groups(tm, free, state);
@@ -174,6 +176,8 @@ impl Mesher3D for Hxt3D {
         if self.quality_gate && self.enable_refinement && params.optimize_passes > 0 {
             /// Smallest dihedral angle at which no other mesh is tried.
             const GOOD_ANGLE_DEG: f64 = 15.0;
+            /// Angles below this one are worth new nodes.
+            const INSERT_BELOW_DEG: f64 = 25.0;
             let good = QualityGate {
                 min_dihedral_deg: GOOD_ANGLE_DEG,
                 ..QualityGate::roadmap_hard_gate()
@@ -190,11 +194,18 @@ impl Mesher3D for Hxt3D {
                 let mut tets = delaunay_refine::Mesher::fill(surface, size)
                     .map_err(MeshAlgoError::Generation)?;
                 let (config, optimize) = Default::default();
-                let (_, quality) = self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                let (_, quality) =
+                    self.optimize_tets(&mut tets, &config, &optimize, params, INSERT_BELOW_DEG)?;
                 let mut ok = is_good(quality);
                 if !ok {
                     // more rounds cost less than another mesh
-                    let (_, quality) = self.optimize_tets(&mut tets, &config, &optimize, params)?;
+                    let (_, quality) = self.optimize_tets(
+                        &mut tets,
+                        &config,
+                        &optimize,
+                        params,
+                        INSERT_BELOW_DEG,
+                    )?;
                     ok = is_good(quality);
                 }
                 Ok::<_, MeshAlgoError>((tets.to_mesh(), ok))

@@ -217,6 +217,21 @@ fn volume_meshes_are_optimized_by_default() {
 }
 
 #[test]
+fn no_flat_tetrahedra_are_left_along_a_curved_surface() {
+    let torus = primitives::torus([0.0; 3], [0.0, 0.0, 1.0], 1.0, 0.3).unwrap();
+    // 5.9 and 7.8 degrees without node insertion
+    for h in [0.1306, 0.1399] {
+        let (surface, _) = surface_remesh(&torus, &RemeshOptions::with_size(h)).unwrap();
+        let mesh =
+            rmsh_algo::volume_mesh_from_surface(&surface, &MeshParams::with_size(h)).unwrap();
+        let report = rmsh_algo::inspect_volume_mesh(&mesh);
+        assert!(report.min_dihedral_deg > 20.0, "{h}: {report:?}");
+        assert!((report.volume - surface_volume(&surface)).abs() < 1e-9);
+        assert!(surface.nodes.keys().all(|id| mesh.nodes.contains_key(id)));
+    }
+}
+
+#[test]
 fn the_default_sizing_does_not_depend_on_the_units() {
     let count = |k: f64| {
         let torus = primitives::torus([0.0; 3], [0.0, 0.0, 1.0], k, 0.35 * k).unwrap();

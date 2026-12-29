@@ -30,8 +30,11 @@
 //! * **Node relocation** (`relocate_candidate_for_node`): a line search
 //!   along each axis for free nodes whose star has a poor angle.
 //!
-//! There is no node insertion: splitting a poor tetrahedron makes its parts
-//! worse. Input boundary edges are frozen, so the long face diagonals of a
+//! * **Node insertion** (`node_insertion_pass`): only in `Hxt3D` with the
+//!   quality gate, for the few poor tetrahedra the other passes leave. A new
+//!   node replaces the tetrahedra around an interior edge.
+//!
+//! Input boundary edges are frozen, so the long face diagonals of a
 //! coarsely triangulated box keep the p95 radius-edge ratio high whatever the
 //! passes do.
 //!
@@ -54,6 +57,7 @@
 //! C. Geuzaine, J.-F. Remacle, "Gmsh", *Int. J. Numer. Methods Eng.* 79, 2009.
 
 mod edge_removal;
+mod node_insertion;
 mod shape;
 
 pub(crate) use edge_removal::edge_removal_pass;
@@ -66,6 +70,7 @@ use rmsh_model::{Element, ElementType, Mesh};
 use crate::tet_mesh::{Tet, TetMesh};
 use crate::traits::{MeshAlgoError, MeshOptimizer, MeshParams, OptimizeParams};
 use crate::vec3::{cross, dist, dot, norm, sub};
+use node_insertion::node_insertion_pass;
 use shape::{Base, Extremes, WIDTH, qualities};
 
 // ─── Quality measures ─────────────────────────────────────────────────────────
@@ -589,6 +594,7 @@ impl MeshQualityOptimizer {
             params,
             rounds,
             min_size,
+            0.0,
             |tm, incidence, free| {
                 relocate_until_stable(tm, incidence, |tm, state| relocate_pass(tm, free, state))
             },
@@ -598,6 +604,14 @@ impl MeshQualityOptimizer {
     }
 }
 
+/// How often [`optimize_rounds`] inserts nodes.
+const MAX_INSERTIONS: usize = 3;
+
+/// It inserts at most one node for this many tets. About ten tets surround a new
+/// node; where needles of the surface cause many bad angles, more nodes would
+/// raise the p95 radius-edge ratio.
+const TETS_PER_INSERTED_NODE: usize = 200;
+
 /// The tets whose quality is computed in one go.
 const TETS_PER_TASK: usize = 1 << 10;
 
@@ -605,12 +619,16 @@ const TETS_PER_TASK: usize = 1 << 10;
 /// optimization layer of `hxt_3d`, which supplies its own `relocate` (called
 /// once per round with the free nodes; returns the number of moves). Also returns
 /// the quality of every tet, as from [`affected_quality`].
+///
+/// Where angles below `insert_below` degrees are left in the end, it inserts
+/// nodes and goes on; never with 0. The statistics do not count these nodes.
 pub(crate) fn optimize_rounds(
     tm: &mut TetMesh,
     config: &OptimizeConfig,
     params: &OptimizeParams,
     rounds: u32,
     min_size: f64,
+    insert_below: f64,
     mut relocate: impl FnMut(&mut TetMesh, &mut Incidence, &[u32]) -> usize,
 ) -> Result<(OptimizeStats, Vec<TetQuality>), MeshAlgoError> {
     let mut stats = OptimizeStats::default();
@@ -640,8 +658,29 @@ pub(crate) fn optimize_rounds(
     };
 
     let mut worst = incidence.worst_quality();
-    for round in 1..=rounds as usize {
-        stats.rounds = round;
+    let mut rounds_left = rounds;
+    let mut insertions_left = if insert_below > 0.0 {
+        MAX_INSERTIONS
+    } else {
+        0
+    };
+    let mut nodes_left = tm.tets.len().div_ceil(TETS_PER_INSERTED_NODE);
+    loop {
+        if rounds_left == 0 {
+            if insertions_left == 0 {
+                break;
+            }
+            let count = node_insertion_pass(tm, incidence, insert_below, min_size, nodes_left);
+            if count == 0 {
+                break;
+            }
+            nodes_left -= count;
+            insertions_left -= 1;
+            rounds_left = 1;
+            worst = incidence.worst_quality();
+        }
+        rounds_left -= 1;
+        stats.rounds += 1;
         let before = stats;
         if config.edge_collapse {
             let out = edge_collapse_pass(
@@ -672,7 +711,7 @@ pub(crate) fn optimize_rounds(
             now.0 - worst.0 < params.tolerance && now.1 - worst.1 < params.tolerance * 1e-3;
         worst = now;
         if stats == before || stalled {
-            break;
+            rounds_left = 0;
         }
     }
     Ok((stats, state.quality))
@@ -1048,6 +1087,16 @@ impl Incidence {
         found.par_sort_unstable_by_key(key);
         found.dedup();
         found
+    }
+
+    /// Make room for a node inside the domain, with the next free index.
+    fn add_node(&mut self) {
+        self.of_node.push(Vec::new());
+        self.boundary.push(false);
+        self.changed.push(self.clock);
+        if !self.near_bad.is_empty() {
+            self.near_bad.push(false);
+        }
     }
 
     fn touch(&mut self, nodes: [u32; 4]) {
@@ -1502,23 +1551,36 @@ fn relocate_candidate_for_node(tm: &TetMesh, incidence: &Incidence, v: u32) -> O
     // in ascending order, whatever the edits did to the list
     let mut tets = incidence.tets_of(v).to_vec();
     tets.sort_unstable();
-    let star_nodes: Vec<[u32; 4]> = tets.iter().map(|&ti| tm.tets[ti as usize].nodes).collect();
+    let star: Vec<([[f64; 3]; 4], usize)> = (tets.iter())
+        .filter_map(|&t| {
+            let nodes = tm.tets[t as usize].nodes;
+            Some((tm.points(nodes), nodes.iter().position(|&n| n == v)?))
+        })
+        .collect();
+    let (best, best_q) = best_position(&star, metric)?;
+    (best != tm.nodes[v as usize] && quality_tuple_gains(best_q, base_q)).then_some(best)
+}
 
+/// The best position the search finds for the node that the tets of `star` share,
+/// and their quality then. Each tet comes with the place of the node in it.
+/// `None` when the node has no room to move.
+fn best_position(
+    star: &[([[f64; 3]; 4], usize)],
+    metric: QualityMetric,
+) -> Option<([f64; 3], (f64, f64))> {
     // Local search bracket: half the mean star edge length (the star's
     // own scale, so the search cannot jump across neighbouring nodes).
-    let pv = tm.nodes[v as usize];
+    let &(first, k) = star.first()?;
+    let pv = first[k];
     let mut h = 0.0f64;
     let mut hcount = 0usize;
-    for &nodes in &star_nodes {
-        for &n in nodes.iter() {
-            if n != v {
-                h += norm(sub(tm.nodes[n as usize], pv));
+    for (points, k) in star {
+        for (i, &p) in points.iter().enumerate() {
+            if i != *k {
+                h += norm(sub(p, pv));
                 hcount += 1;
             }
         }
-    }
-    if hcount == 0 {
-        return None;
     }
     h *= 0.5 / hcount as f64;
     if h <= 0.0 {
@@ -1527,19 +1589,12 @@ fn relocate_candidate_for_node(tm: &TetMesh, incidence: &Incidence, v: u32) -> O
 
     // Star quality at a trial position: `None` when any star tet would
     // invert (signalled as the worst possible objective).
-    let corners: Vec<([[f64; 3]; 4], usize)> = star_nodes
-        .iter()
-        .filter_map(|nodes| {
-            let k = nodes.iter().position(|&n| n == v)?;
-            Some((nodes.map(|n| tm.nodes[n as usize]), k))
-        })
-        .collect();
     let mut bases: Vec<Base<WIDTH>> = if metric == QualityMetric::MinAngle {
         let base = |&([a, b, c, d], k): &([[f64; 3]; 4], usize)| {
             [[b, d, c], [c, d, a], [d, b, a], [a, b, c]][k]
         };
         // (the last tets fill the last block up)
-        (corners.chunks(WIDTH))
+        (star.chunks(WIDTH))
             .map(|tets| Base::new(std::array::from_fn(|i| base(&tets[i.min(tets.len() - 1)]))))
             .collect()
     } else {
@@ -1558,7 +1613,7 @@ fn relocate_candidate_for_node(tm: &TetMesh, incidence: &Incidence, v: u32) -> O
             }
             return worst.quality();
         }
-        let moved = corners.iter().map(|&(mut pts, k)| {
+        let moved = star.iter().map(|&(mut pts, k)| {
             pts[k] = p;
             pts
         });
@@ -1599,12 +1654,7 @@ fn relocate_candidate_for_node(tm: &TetMesh, incidence: &Incidence, v: u32) -> O
             best_q = q;
         }
     }
-
-    if best != pv && quality_tuple_gains(best_q, base_q) {
-        Some(best)
-    } else {
-        None
-    }
+    Some((best, best_q))
 }
 
 /// The state the relocation sweeps of one round share: the nodes worth
