@@ -13,7 +13,7 @@ use rmsh_model::Mesh;
 
 use crate::predicates::orient3d;
 use crate::tet_complex::FastMap;
-use crate::vec3::{cross, dot, sub};
+use crate::vec3::{cross, dist, dot, sub};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Boundary {
@@ -21,7 +21,7 @@ pub(crate) struct Boundary {
     pub points: Vec<[f64; 3]>,
     /// The input node id of every point (kept in the output mesh).
     pub node_ids: Vec<u64>,
-    /// Triangles as indices into `points`, outward oriented.
+    /// Triangles as indices into `points`, oriented out of the domain.
     pub tris: Vec<[u32; 3]>,
     /// The feature edges: the edges whose two triangles form a dihedral
     /// angle below the flat limit (TetGen's `mergefacets`). Coplanar pairs
@@ -112,12 +112,46 @@ impl Boundary {
         Ok(b)
     }
 
-    /// Flip every triangle of a component whose signed volume is negative,
-    /// so each surface encloses its interior on the positive side.
+    /// Move every point by a tiny pseudo-random vector.
+    ///
+    /// The nodes of a sphere or a planar face are co-spherical or coplanar to
+    /// rounding. That is the slow and fragile case of every predicate, and no
+    /// Delaunay tetrahedralization is better than another there. The patches stay
+    /// those of the exact points. The caller puts the nodes back in the end.
+    pub(crate) fn perturb(&mut self) {
+        /// Of the diagonal of the bounding box.
+        const AMOUNT: f64 = 1.0e-10;
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in &self.points {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let far = lo.iter().chain(&hi).fold(0.0f64, |m, x| m.max(x.abs()));
+        let users = edge_users(&self.tris, self.points.len());
+        let shortest = (users.iter())
+            .map(|([a, b], _)| dist(self.points[*a as usize], self.points[*b as usize]))
+            .fold(f64::INFINITY, f64::min);
+        // well above the rounding of the coordinates, well below an edge
+        let amount = (AMOUNT * dist(lo, hi))
+            .max(1.0e-14 * far)
+            .min(1.0e-4 * shortest);
+        for (p, &id) in self.points.iter_mut().zip(&self.node_ids) {
+            for (k, x) in p.iter_mut().enumerate() {
+                *x += amount * noise(id.wrapping_mul(3).wrapping_add(k as u64));
+            }
+        }
+    }
+
+    /// Orient every triangle out of the domain, which lies between a component
+    /// and those nested in it.
     fn orient_outward(&mut self) {
         let n = self.points.len();
         let incident = Corners::new(&self.tris, n);
         let mut done = vec![false; n];
+        let mut components: Vec<Vec<usize>> = Vec::new();
         for s in 0..n {
             if done[s] || incident.of(s).is_empty() {
                 continue;
@@ -130,14 +164,9 @@ impl Boundary {
             while let Some(v) = queue.pop_front() {
                 for &(k, _) in incident.of(v as usize) {
                     tris.push(k);
-                    let t = self.tris[k];
-                    let p = [
-                        self.points[t[0] as usize],
-                        self.points[t[1] as usize],
-                        self.points[t[2] as usize],
-                    ];
+                    let p = self.corners(k);
                     volume6 += dot(p[0], cross(sub(p[1], p[0]), sub(p[2], p[0])));
-                    for &w in &t {
+                    for &w in &self.tris[k] {
                         if !done[w as usize] {
                             done[w as usize] = true;
                             queue.push_back(w);
@@ -145,13 +174,54 @@ impl Boundary {
                     }
                 }
             }
+            tris.sort_unstable();
+            tris.dedup();
             if volume6 < 0.0 {
-                for k in tris {
+                for &k in &tris {
                     self.tris[k].swap(1, 2);
                 }
             }
+            components.push(tris);
+        }
+        let is_nested = |inner: usize| {
+            let p = self.corners(components[inner][0])[0];
+            let around = (0..components.len()).filter(|&c| c != inner).filter(|&c| {
+                let angle: f64 = components[c]
+                    .iter()
+                    .map(|&k| solid_angle(p, self.corners(k)))
+                    .sum();
+                angle.abs() > std::f64::consts::TAU
+            });
+            around.count() % 2 == 1
+        };
+        let nested: Vec<usize> = (0..components.len()).filter(|&c| is_nested(c)).collect();
+        for k in nested.iter().flat_map(|&c| &components[c]) {
+            self.tris[*k].swap(1, 2);
         }
     }
+
+    /// The corners of a triangle.
+    fn corners(&self, tri: usize) -> [[f64; 3]; 3] {
+        self.tris[tri].map(|v| self.points[v as usize])
+    }
+}
+
+/// The solid angle of a triangle seen from `p`, positive from behind (Van
+/// Oosterom and Strackee).
+fn solid_angle(p: [f64; 3], tri: [[f64; 3]; 3]) -> f64 {
+    let [a, b, c] = tri.map(|q| sub(q, p));
+    let [la, lb, lc] = [a, b, c].map(|v| dot(v, v).sqrt());
+    let below = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+    2.0 * dot(a, cross(b, c)).atan2(below)
+}
+
+/// A pseudo-random number between -1 and 1 (SplitMix64).
+fn noise(i: u64) -> f64 {
+    let mut z = i.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
 }
 
 /// The corners of the triangles, grouped by vertex.

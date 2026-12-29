@@ -28,9 +28,9 @@ use crate::delaunay_3d::{Delaunay3D, candidate_is_better, check_mesh_params, qua
 use crate::delaunay_refine;
 use crate::mesh_optimize::{
     Incidence, OptimizeConfig, OptimizeStats, Relocation, TetMeshQualityStats, TetQuality,
-    check_tet_mesh, optimize_rounds, relocate_until_stable, write_back,
+    check_tet_mesh, optimize_rounds, relocate_until_stable, signed_volume_tet, write_back,
 };
-use crate::tet_mesh::TetMesh;
+use crate::tet_mesh::{Tet, TetMesh};
 use crate::tetrahedralize3d::CentroidStarMesher3D;
 use crate::traits::{MeshAlgoError, MeshParams, Mesher3D, OptimizeParams};
 
@@ -191,7 +191,7 @@ impl Mesher3D for Hxt3D {
                 good.violations(&stats).is_empty()
             };
             let fill = || {
-                let mut tets = delaunay_refine::Mesher::fill(surface, size)
+                let (mut tets, first_new) = delaunay_refine::Mesher::fill(surface, size)
                     .map_err(MeshAlgoError::Generation)?;
                 let (config, optimize) = Default::default();
                 let (_, quality) =
@@ -208,6 +208,7 @@ impl Mesher3D for Hxt3D {
                     )?;
                     ok = is_good(quality);
                 }
+                restore(&mut tets, surface, first_new)?;
                 Ok::<_, MeshAlgoError>((tets.to_mesh(), ok))
             };
             return match fill() {
@@ -257,6 +258,29 @@ impl Hxt3D {
             return Ok(base);
         }
         optimized.map(|_| mesh)
+    }
+}
+
+/// Put the nodes of the surface, which `fill` perturbs, back in their place: those
+/// with ids below `first_new`.
+fn restore(tets: &mut TetMesh, surface: &Mesh, first_new: u64) -> Result<(), MeshAlgoError> {
+    for (id, p) in tets.node_ids.iter().zip(&mut tets.nodes) {
+        if *id < first_new {
+            let node = &surface.nodes[id];
+            *p = [node.position.x, node.position.y, node.position.z];
+        }
+    }
+    let nodes = &tets.nodes;
+    let is_sound = |tet: &Tet| {
+        let [a, b, c, d] = tet.nodes.map(|n| nodes[n as usize]);
+        signed_volume_tet(a, b, c, d) > 0.0
+    };
+    if tets.tets.par_iter().all(is_sound) {
+        Ok(())
+    } else {
+        Err(MeshAlgoError::Generation(
+            "a tetrahedron on the surface has no volume".to_string(),
+        ))
     }
 }
 

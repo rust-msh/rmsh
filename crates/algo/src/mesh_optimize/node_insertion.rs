@@ -82,25 +82,31 @@ fn plan(
     let mut cavity = incidence.tets_with(tm, &[a, b]);
     let at = |n: u32| tm.nodes[n as usize];
     let node = tm.nodes.len() as u32;
-    // in the middle of the edge no tetrahedron is inverted
-    let mut p = [0, 1, 2].map(|k| 0.5 * (at(a)[k] + at(b)[k]));
     let mut new = around(tm, &cavity, node);
     if new.iter().any(|tet| tet.contains(&a) && tet.contains(&b)) {
         return None; // the edge is on the boundary
     }
-    let is_flat = |p| new.iter().any(|&tet| quality(points(tm, tet, p)).is_none());
-    if is_flat(p) {
-        // a flat tetrahedron has no room at the edge, but often off it
-        let nodes: Vec<u32> = new
+    // In the middle of the edge no tetrahedron is inverted, but there is no room
+    // when one is flat. There is more towards the centre, which may not see all.
+    let middle = [0, 1, 2].map(|k| 0.5 * (at(a)[k] + at(b)[k]));
+    let around_node = || new.iter().flatten().filter(|&&n| n != node);
+    let sum = around_node().fold([0.0; 3], |s, &n| [0, 1, 2].map(|k| s[k] + at(n)[k]));
+    let centre = sum.map(|x| x / around_node().count() as f64);
+    let worst_angle = |p| {
+        let angles = new
             .iter()
-            .flatten()
-            .copied()
-            .filter(|&n| n != node)
-            .collect();
-        let sum = nodes
-            .iter()
-            .fold([0.0; 3], |s, &n| [0, 1, 2].map(|k| s[k] + at(n)[k]));
-        p = sum.map(|x| x / nodes.len() as f64);
+            .map(|&tet| quality(points(tm, tet, p)).map_or(-1.0, |q| q.0));
+        angles.fold(f64::INFINITY, f64::min)
+    };
+    let starts = [0.0, 0.125, 0.25, 0.5, 1.0]
+        .map(|w| [0, 1, 2].map(|k| middle[k] + w * (centre[k] - middle[k])));
+    let mut p = middle;
+    let mut start_angle = f64::NEG_INFINITY;
+    for start in starts {
+        let angle = worst_angle(start);
+        if angle > start_angle {
+            (p, start_angle) = (start, angle);
+        }
     }
     let mut best: Option<Plan> = None;
     for _ in 0..=MAX_GROWTH {

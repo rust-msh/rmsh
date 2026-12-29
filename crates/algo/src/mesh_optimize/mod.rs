@@ -604,9 +604,6 @@ impl MeshQualityOptimizer {
     }
 }
 
-/// The quality of a tet without a volume, below that of any other.
-const NO_VOLUME: (f64, f64) = (0.0, -1e30);
-
 /// How often [`optimize_rounds`] inserts nodes.
 const MAX_INSERTIONS: usize = 3;
 
@@ -623,9 +620,8 @@ const TETS_PER_TASK: usize = 1 << 10;
 /// once per round with the free nodes; returns the number of moves). Also returns
 /// the quality of every tet, as from [`affected_quality`].
 ///
-/// With `insert_below` above 0 the mesh may have tets without a volume, and where
-/// angles below that many degrees are left in the end, nodes are inserted. The
-/// statistics do not count them.
+/// Where angles below `insert_below` degrees are left in the end, nodes are
+/// inserted. The statistics do not count them.
 pub(crate) fn optimize_rounds(
     tm: &mut TetMesh,
     config: &OptimizeConfig,
@@ -643,17 +639,9 @@ pub(crate) fn optimize_rounds(
         .zip(quality.par_chunks_mut(TETS_PER_TASK))
         .try_for_each(|(tets, quality)| {
             for tet in &mut *tets {
-                let result = orient(nodes, tet);
-                if insert_below <= 0.0 {
-                    result?;
-                }
+                orient(nodes, tet)?;
             }
             write_qualities(nodes, tets, config.metric, quality);
-            if insert_below > 0.0 {
-                for q in quality.iter_mut().filter(|q| q.is_none()) {
-                    *q = Some(NO_VOLUME);
-                }
-            }
             Ok::<_, MeshAlgoError>(())
         })?;
     let mut state = Incidence::with_quality(tm, config.metric, quality);

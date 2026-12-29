@@ -21,7 +21,9 @@
 //!
 //! [`Mesher::fill`] is the parallel alternative to steps 3 and 4 for a given
 //! element size: a lattice in the interior ([`lattice`]) and circumcentres
-//! next to the boundary ([`sizing`]).
+//! next to the boundary ([`sizing`]). Like Gmsh 5 it moves the nodes of the
+//! surface by a tiny amount until the mesh is optimized, as curved and planar
+//! faces are full of co-spherical and coplanar nodes.
 //!
 //! Everything is built on the exact kernel ([`crate::tet_complex`]) and the
 //! exact intersection classification ([`crate::intersect`]), so planar face
@@ -236,16 +238,17 @@ impl Mesher {
 
     /// Fill a closed surface with tetrahedra of the size `h`, smaller only
     /// where the surface triangles are. The result is the same for every
-    /// number of threads. It has slivers: they are left to the optimizer.
-    pub(crate) fn fill(surface: &Mesh, h: f64) -> Result<TetMesh, String> {
+    /// number of threads. It has slivers: they are left to the optimizer. The
+    /// nodes of the surface are perturbed: the caller puts them back after that.
+    /// Also returns the first id of a new node.
+    pub(crate) fn fill(surface: &Mesh, h: f64) -> Result<(TetMesh, u64), String> {
         /// Vertices, and tetrahedra in proportion, fit the 32-bit indices.
         const MAX_POINTS: f64 = 1.5e8;
-        let mut m = Mesher::new(boundary::Boundary::from_mesh(surface)?)?;
+        let mut boundary = boundary::Boundary::from_mesh(surface)?;
+        boundary.perturb();
+        let mut m = Mesher::new(boundary)?;
         recover::recover_boundary(&mut m)?;
         recover::carve(&mut m)?;
-        // The flips that recover the boundary leave long tetrahedra through the
-        // interior, which would keep new points from getting good ones.
-        recover::lawson(&mut m);
         let volume = m.volume();
         let points = lattice::points_per_volume(h) * volume;
         if points > MAX_POINTS {
@@ -273,7 +276,8 @@ impl Mesher {
             place[v] = k;
         }
         let tets: Vec<[u32; 4]> = sized.tets().collect();
-        tet_mesh(&sized.points, &m.node_ids, &by_last_vertex(&tets, &place))
+        let mesh = tet_mesh(&sized.points, &m.node_ids, &by_last_vertex(&tets, &place))?;
+        Ok((mesh, m.first_steiner_id))
     }
 
     fn new(b: boundary::Boundary) -> Result<Self, String> {

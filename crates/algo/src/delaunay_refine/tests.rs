@@ -4,7 +4,10 @@
 
 use std::collections::HashMap;
 
+use super::boundary::Boundary;
 use super::*;
+use crate::hxt_3d::Hxt3D;
+use crate::traits::{MeshParams, Mesher3D};
 use rmsh_model::{Element, ElementType, Mesh, Node};
 
 /// The unit cube surface (8 nodes, 12 triangles).
@@ -688,6 +691,7 @@ fn filling_reaches_the_size_on_any_number_of_threads() {
                 .build()
                 .expect("a pool")
                 .install(|| Mesher::fill(&surface, h).expect("the domain is filled"))
+                .0
                 .to_mesh()
         };
         let mesh = fill(1);
@@ -719,4 +723,63 @@ fn filling_reaches_the_size_on_any_number_of_threads() {
 fn filling_refuses_a_size_that_needs_too_many_elements() {
     let error = Mesher::fill(&cube_surface(), 1.0e-5).expect_err("10^15 elements");
     assert!(error.contains("nodes"), "{error}");
+}
+
+/// The nodes of the sides are co-circular, those of a planar face coplanar: the
+/// flat tetrahedra between them must neither stay nor leave a hole.
+#[test]
+fn structured_surfaces_are_filled_without_losing_volume() {
+    let mut ball = gridded_cube_surface(6);
+    for node in ball.nodes.values_mut() {
+        let d = node.position.coords.map(|x| x - 0.5);
+        node.position.coords = d / (2.0 * d.norm());
+    }
+    let mut plate = gridded_cube_surface(8);
+    for node in plate.nodes.values_mut() {
+        node.position.z *= 0.06;
+    }
+    // new nodes may get the ids of nodes that are not on the surface
+    let last = ball.nodes.keys().copied().max().expect("nodes");
+    for id in last + 1..last + 200 {
+        ball.add_node(Node::new(id, 9.0, 9.0, 9.0));
+    }
+    let mesher = Hxt3D::new().with_quality_gate();
+    for (surface, h) in [(ball, 0.16), (plate, 0.125)] {
+        let mesh = mesher
+            .mesh_3d(&surface, &MeshParams::with_size(h))
+            .expect("a mesh");
+        let (volume, expected) = (tet_volume(&mesh), surface_volume(&surface));
+        assert!(
+            (volume / expected - 1.0).abs() < 1e-9,
+            "{volume} {expected}"
+        );
+        let nodes = surface.nodes.iter().filter(|(_, n)| n.position.x < 9.0);
+        assert!(
+            nodes
+                .into_iter()
+                .all(|(id, n)| mesh.nodes[id].position == n.position)
+        );
+    }
+}
+
+/// The walls of a void point into it.
+#[test]
+fn the_boundary_is_oriented_out_of_the_domain() {
+    let mut surface = cube_surface();
+    let (nodes, elements) = (surface.nodes.len() as u64, surface.elements.len() as u64);
+    let inner = cube_surface();
+    for node in inner.nodes.values() {
+        let p = node.position.coords.map(|x| 0.25 + 0.5 * x);
+        surface.add_node(Node::new(100 * nodes + node.id, p[0], p[1], p[2]));
+    }
+    for e in &inner.elements {
+        let ids = e.node_ids.iter().map(|id| 100 * nodes + id).collect();
+        surface.add_element(Element::new(100 * elements + e.id, e.etype, ids));
+    }
+    let b = Boundary::from_mesh(&surface).expect("two closed surfaces");
+    let volume: f64 = (b.tris.iter())
+        .map(|t| t.map(|v| b.points[v as usize]))
+        .map(|[p, q, r]| volume6([0.0; 3], p, q, r) / 6.0)
+        .sum();
+    assert!((volume.abs() - 0.875).abs() < 1e-12, "{volume}");
 }

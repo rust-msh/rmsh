@@ -232,6 +232,23 @@ fn no_flat_tetrahedra_are_left_along_a_curved_surface() {
 }
 
 #[test]
+fn a_plate_thinner_than_the_elements_keeps_its_volume() {
+    let plate = primitives::box_solid([0.0; 3], [1.0, 0.7, 0.06]).unwrap();
+    // four nodes on opposite faces are often coplanar here
+    for h in [0.04, 0.123, 0.1313] {
+        let (surface, _) = surface_remesh(&plate, &RemeshOptions::with_size(h)).unwrap();
+        let mesh =
+            rmsh_algo::volume_mesh_from_surface(&surface, &MeshParams::with_size(h)).unwrap();
+        let report = rmsh_algo::inspect_volume_mesh(&mesh);
+        assert!(
+            (report.volume / 0.042 - 1.0).abs() < 1e-9,
+            "{h}: {report:?}"
+        );
+        assert!(report.min_dihedral_deg > 20.0, "{h}: {report:?}");
+    }
+}
+
+#[test]
 fn a_sphere_is_filled_at_the_element_size() {
     let sphere = primitives::sphere([0.0; 3], 0.6).unwrap();
     // The fallback, with larger elements inside, has a ratio of 1.26 for both. It

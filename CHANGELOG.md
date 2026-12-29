@@ -119,9 +119,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   most one for 200 tetrahedra. On 60 meshes of a torus the smallest angle rises
   from 5.9 to 23.0 degrees. Such meshes no longer need a second attempt.
 - Some spheres got less than half the tetrahedra, in up to four times the time, as
-  the default mesher gave up: over a tetrahedron without a volume, which the
-  optimizer now repairs, or over long tetrahedra that the recovery of the
-  boundary left inside, which are now flipped away.
+  the default mesher gave up: over a tetrahedron without a volume, or over long
+  tetrahedra that the recovery of the boundary left inside. As in Gmsh 5, the
+  surface nodes are now off their place by a tiny amount until the mesh is
+  optimized, and new points replace the tetrahedra that hide their cavity.
+  Structured surfaces of curved solids, where this happened too, are meshed more
+  than ten times faster.
 - Volume meshing takes about half the time to read the surface and to recover
   it in the tetrahedra. The meshes are the same.
 - `volume_mesh_from_surface` optimizes a poor mesh once more before it tries

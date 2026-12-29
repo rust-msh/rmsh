@@ -17,6 +17,7 @@
 //! are known beforehand are cheaper to insert in blocks, see
 //! [`SizedMesh::insert_blocks`].
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use rayon::iter::Either;
@@ -854,17 +855,18 @@ impl SizedMesh {
         let start = batch.cavity.len();
         batch.marks.clear();
         batch.push(host);
-        let mut size = h;
+        let size = Cell::new(h);
         // whether the vertex `x` leaves room; notes its element size
-        let mut has_room = |x: u32| {
+        let has_room = |x: u32| {
             let (d, s) = (dist(p, self.points[x as usize]), self.size(x));
-            size = size.min(s + GROWTH * d);
-            d >= candidate.clearance.unwrap_or(0.5 * (size + s.min(size)))
+            let near = size.get().min(s + GROWTH * d);
+            size.set(near);
+            d >= candidate.clearance.unwrap_or(0.5 * (near + s.min(near)))
         };
         if !self.tets[host as usize]
             .vertices()
             .into_iter()
-            .all(&mut has_room)
+            .all(&has_room)
         {
             return Err(Refusal::Dropped);
         }
@@ -914,12 +916,35 @@ impl SizedMesh {
                 all_seen = false;
                 break;
             }
-            if blocks(face, size) {
+            if blocks(face, size.get()) {
                 return Err(Refusal::Dropped);
             }
         }
         if all_seen {
-            return Ok(size);
+            return Ok(size.get());
+        }
+        // Tetrahedra that are not Delaunay, which the recovery of the boundary
+        // leaves, can hide a part of the cavity. They join it, or they would stay
+        // and make long ones around `p`.
+        let mut next = start;
+        while next < batch.cavity.len() {
+            let tet = &self.tets[batch.cavity[next] as usize];
+            next += 1;
+            let v = tet.vertices();
+            for i in 0..4 {
+                let across = tet.adjacent(i);
+                if across == NONE || batch.marks.contains(across / 4) || sees(face(v, i))? {
+                    continue;
+                }
+                let x = self.opposite(across);
+                if !inside(x) {
+                    return Err(Refusal::Conflict);
+                }
+                if !has_room(x) {
+                    return Err(Refusal::Dropped);
+                }
+                batch.push(across / 4);
+            }
         }
         // Drop the tetrahedra behind a face that `p` does not see.
         loop {
@@ -939,14 +964,14 @@ impl SizedMesh {
                         hidden.push(t);
                         break;
                     }
-                    if blocks(&face, size) {
+                    if blocks(&face, size.get()) {
                         return Err(Refusal::Dropped);
                     }
                     batch.faces.push(face);
                 }
             }
             if hidden.is_empty() {
-                return Ok(size);
+                return Ok(size.get());
             }
             if hidden.contains(&host) {
                 return Err(Refusal::Dropped);

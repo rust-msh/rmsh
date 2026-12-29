@@ -1837,9 +1837,13 @@ impl PlanarRegion {
     }
 }
 
-/// Every face of the complex that lies in the patch's plane with its interior
-/// in the patch's region, as a tetrahedron and the index of the face; fails
-/// unless they cover the region.
+/// The faces of the complex between the planar patch and the tetrahedra under
+/// it, as such a tetrahedron and the index of the face; fails unless they cover
+/// the region of the patch.
+///
+/// The vertices of the patch may be off the plane by a tiny amount. Then there
+/// are tetrahedra of almost no volume with all vertices in the patch. They count
+/// as outside.
 ///
 /// The faces are found from the patch's own vertices outward: whatever covers
 /// the region is connected to them.
@@ -1850,57 +1854,56 @@ fn patch_cover(m: &Mesher, patch: &[usize]) -> Result<Vec<(TetId, usize)>, Strin
             .map(|&i| m.cx.face_points(m.facets[i]))
             .collect(),
     );
+    let outward = region.tris.iter().fold([0.0; 3], |sum, t| {
+        let c = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        [0, 1, 2].map(|k| sum[k] + c[k])
+    });
     let [a, b, c] = region.tris[0];
-    let mut known: FastMap<u32, bool> = FastMap::default();
-    let mut in_plane =
-        |v: u32| *(known.entry(v)).or_insert_with(|| orient3d(a, b, c, m.cx.pos(v)) == Some(0));
-    let own: FastSet<[u32; 3]> = patch.iter().map(|&i| face_key(m.facets[i])).collect();
     let mut front: Vec<u32> = patch.iter().flat_map(|&i| m.facets[i]).collect();
+    front.sort_unstable();
+    front.dedup();
+    let mut in_plane: FastMap<u32, bool> = front.iter().map(|&v| (v, true)).collect();
     let mut reached: FastSet<u32> = front.iter().copied().collect();
     let mut seen: FastSet<[u32; 3]> = FastSet::default();
     let mut covered: Vec<(TetId, usize)> = Vec::new();
     let mut area = 0.0;
-    front.sort_unstable();
-    front.dedup();
-    // the vertices faces of the cover may have
-    let mut possible: FastMap<u32, bool> = front.iter().map(|&v| (v, true)).collect();
     while let Some(v) = front.pop() {
+        let mut is_used = false;
         for t in m.cx.star(v) {
             // most tetrahedra have two vertices elsewhere, and no such face
             let mut elsewhere = None;
             let mut count = 0;
             for (i, x) in m.cx.vertices_of(t).into_iter().enumerate() {
-                if x != v && !*(possible.entry(x)).or_insert_with(|| in_plane(x)) {
-                    elsewhere = Some(i);
+                let is_in_plane = *(in_plane.entry(x))
+                    .or_insert_with(|| orient3d(a, b, c, m.cx.pos(x)) == Some(0));
+                if !is_in_plane {
+                    elsewhere = Some((i, x));
                     count += 1;
                     if count > 1 {
                         break;
                     }
                 }
             }
-            if count > 1 {
+            let Some((i, apex)) = elsewhere.filter(|_| count == 1) else {
+                continue;
+            };
+            if dot(sub(m.cx.pos(apex), m.cx.pos(v)), outward) >= 0.0 {
                 continue;
             }
-            for i in elsewhere.map_or(0..4, |i| i..i + 1) {
-                // (the tetrahedron on the other side has the face too)
-                if m.cx.face_neighbor(t, i).is_some_and(|nb| nb < t) {
-                    continue;
-                }
-                let face = m.cx.face(t, i);
-                let key = face_key(face);
-                if !face.contains(&v) || m.cx.face_constrained(t, i) || !seen.insert(key) {
-                    continue;
-                }
-                let fp = m.cx.face_points(face);
-                if !own.contains(&key)
-                    && !(face.into_iter().all(&mut in_plane) && region.contains(centroid(&fp)))
-                {
-                    continue;
-                }
+            let face = m.cx.face(t, i);
+            let fp = m.cx.face_points(face);
+            if !region.contains(centroid(&fp)) {
+                continue;
+            }
+            is_used = true;
+            if seen.insert(face_key(face)) {
                 covered.push((t, i));
                 area += tri_area(&fp);
                 front.extend(face.into_iter().filter(|&x| reached.insert(x)));
             }
+        }
+        if !is_used {
+            return Err("a node of a planar boundary region is not on it".to_string());
         }
     }
     let want: f64 = region.tris.iter().map(tri_area).sum();
