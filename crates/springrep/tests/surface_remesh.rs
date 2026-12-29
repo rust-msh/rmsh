@@ -232,6 +232,22 @@ fn no_flat_tetrahedra_are_left_along_a_curved_surface() {
 }
 
 #[test]
+fn a_sphere_is_filled_at_the_element_size() {
+    let sphere = primitives::sphere([0.0; 3], 0.6).unwrap();
+    // The fallback, with larger elements inside, has a ratio of 1.26 for both. It
+    // was used because of a tetrahedron without a volume, and of long ones.
+    for h in [0.0645, 0.1055] {
+        let (surface, _) = surface_remesh(&sphere, &RemeshOptions::with_size(h)).unwrap();
+        let mesh =
+            rmsh_algo::volume_mesh_from_surface(&surface, &MeshParams::with_size(h)).unwrap();
+        let report = rmsh_algo::inspect_volume_mesh(&mesh);
+        assert!(report.min_dihedral_deg > 20.0, "{h}: {report:?}");
+        assert!(report.p95_radius_edge < 1.2, "{h}: {report:?}");
+        assert!((report.volume - surface_volume(&surface)).abs() < 1e-9);
+    }
+}
+
+#[test]
 fn the_default_sizing_does_not_depend_on_the_units() {
     let count = |k: f64| {
         let torus = primitives::torus([0.0; 3], [0.0, 0.0, 1.0], k, 0.35 * k).unwrap();

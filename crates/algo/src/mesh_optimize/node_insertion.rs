@@ -88,6 +88,20 @@ fn plan(
     if new.iter().any(|tet| tet.contains(&a) && tet.contains(&b)) {
         return None; // the edge is on the boundary
     }
+    let is_flat = |p| new.iter().any(|&tet| quality(points(tm, tet, p)).is_none());
+    if is_flat(p) {
+        // a flat tetrahedron has no room at the edge, but often off it
+        let nodes: Vec<u32> = new
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&n| n != node)
+            .collect();
+        let sum = nodes
+            .iter()
+            .fold([0.0; 3], |s, &n| [0, 1, 2].map(|k| s[k] + at(n)[k]));
+        p = sum.map(|x| x / nodes.len() as f64);
+    }
     let mut best: Option<Plan> = None;
     for _ in 0..=MAX_GROWTH {
         let mut angle = 0.0;

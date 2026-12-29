@@ -243,6 +243,9 @@ impl Mesher {
         let mut m = Mesher::new(boundary::Boundary::from_mesh(surface)?)?;
         recover::recover_boundary(&mut m)?;
         recover::carve(&mut m)?;
+        // The flips that recover the boundary leave long tetrahedra through the
+        // interior, which would keep new points from getting good ones.
+        recover::lawson(&mut m);
         let volume = m.volume();
         let points = lattice::points_per_volume(h) * volume;
         if points > MAX_POINTS {

@@ -1172,17 +1172,15 @@ fn new_face_hits_segment(
 /// The segments among the edges of a cavity: the only ones its replacement
 /// can drop.
 fn cavity_segments(m: &Mesher, cavity: &[TetId]) -> Vec<[u32; 2]> {
-    let mut out: Vec<[u32; 2]> = Vec::new();
-    for &t in cavity {
-        let v = m.cx.vertices_of(t);
-        for i in 0..4 {
-            for j in (i + 1)..4 {
-                if m.is_segment(v[i], v[j]) {
-                    out.push(super::key2(v[i], v[j]));
-                }
-            }
-        }
-    }
+    const EDGES: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
+    let mut out: Vec<[u32; 2]> = (cavity.par_iter().with_min_len(1024))
+        .flat_map_iter(|&t| {
+            let v = m.cx.vertices_of(t);
+            let edges = EDGES.into_iter().map(move |[i, j]| (v[i], v[j]));
+            edges.filter(|&(a, b)| m.is_segment(a, b))
+        })
+        .map(|(a, b)| super::key2(a, b))
+        .collect();
     out.sort_unstable();
     out.dedup();
     out
